@@ -274,6 +274,33 @@ describe('旧桌面端格式转换提示只在真正入库时出现', () => {
     expect(allNoticeText).toContain('重复 1');
   });
 
+  it('图片重复命中回收站：明确说明未应用所选修改，绝不声称已合并', async () => {
+    setup({
+      accepted: 0,
+      duplicates: 1,
+      duplicate_skipped: 1,
+      failed: [],
+      items: [],
+      warnings: ['相同图片已在回收站，未应用标签/文件夹/备注改动，请先恢复后再重试'],
+    });
+    const observed: Observed = { notices: [], finishes: [] };
+    const { runSaveTask } = await import('../src/lib/saveTasks');
+    const finish = await runSaveTask(
+      { ...imageTask, options: { tags: ['新标签'], note: '新备注' } },
+      hooks(observed),
+    );
+    expect(finish).toMatchObject({ outcome: 'saved', duplicate: true });
+    expect(finish.detail).toContain('未应用');
+    expect(finish.detail).toContain('回收站');
+    expect(finish.detail).toContain('重复 1');
+    expect(finish.detail).not.toContain('已合并所选标签');
+    const allNoticeText = observed.notices
+      .map((entry) => `${entry.notice.title ?? ''} ${entry.notice.sub ?? ''} ${entry.message}`)
+      .join(' ');
+    expect(allNoticeText).toContain('未应用');
+    expect(allNoticeText).not.toContain('已合并所选标签');
+  });
+
   it('图片重复且未选新元数据：明确说明未新增条目且现有信息不变', async () => {
     setup({ accepted: 0, duplicates: 2, failed: [], items: [] });
     const observed: Observed = { notices: [], finishes: [] };

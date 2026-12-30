@@ -1222,6 +1222,7 @@ impl Index {
     }
 
     /// 文章去重候选：规范化 URL + markdown sha256（含回收站，是否可用由上层按条目类型筛选）。
+    /// 同时兼容升级前写入的旧 `source_url_norm`（不改写旧记录/不重建旧索引）。
     pub(crate) fn article_ids_by_source_url_and_sha(
         &self,
         source_url_norm: &str,
@@ -1231,13 +1232,19 @@ impl Index {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare(
-            "SELECT id FROM items
-             WHERE kind='article' AND source_url_norm=?1 AND sha256=?2",
+            "SELECT id, source_url_norm FROM items
+             WHERE kind='article' AND sha256=?1 AND source_url_norm != ''
+             ORDER BY deleted_at IS NOT NULL, added_at DESC",
         )?;
-        let rows = stmt.query_map(params![source_url_norm, sha256], |row| row.get::<_, ItemId>(0))?;
+        let rows = stmt.query_map(params![sha256], |row| {
+            Ok((row.get::<_, ItemId>(0)?, row.get::<_, String>(1)?))
+        })?;
         let mut out = Vec::new();
         for row in rows {
-            out.push(row?);
+            let (id, stored_norm) = row?;
+            if article::source_url_norms_equivalent(&stored_norm, source_url_norm) {
+                out.push(id);
+            }
         }
         Ok(out)
     }
@@ -1247,7 +1254,7 @@ impl Index {
         if source_url_norm.is_empty() {
             return Ok(None);
         }
-        Ok(self
+        let exact: Option<ItemId> = self
             .conn
             .query_row(
                 "SELECT id FROM items
@@ -1256,7 +1263,25 @@ impl Index {
                 params![source_url_norm],
                 |row| row.get(0),
             )
-            .optional()?)
+            .optional()?;
+        if exact.is_some() {
+            return Ok(exact);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id, source_url_norm FROM items
+             WHERE kind='video' AND source_url_norm != ''
+             ORDER BY deleted_at IS NOT NULL, added_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, ItemId>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, stored_norm) = row?;
+            if article::source_url_norms_equivalent(&stored_norm, source_url_norm) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     /// 同来源 URL 的全部文章条目（非回收站优先、新条目在前）：供 AI 对话续存按范围筛选。
@@ -1265,14 +1290,19 @@ impl Index {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare(
-            "SELECT id FROM items
-             WHERE kind='article' AND source_url_norm=?1
+            "SELECT id, source_url_norm FROM items
+             WHERE kind='article' AND source_url_norm != ''
              ORDER BY deleted_at IS NOT NULL, added_at DESC",
         )?;
-        let rows = stmt.query_map(params![source_url_norm], |row| row.get::<_, ItemId>(0))?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, ItemId>(0)?, row.get::<_, String>(1)?))
+        })?;
         let mut out = Vec::new();
         for row in rows {
-            out.push(row?);
+            let (id, stored_norm) = row?;
+            if article::source_url_norms_equivalent(&stored_norm, source_url_norm) {
+                out.push(id);
+            }
         }
         Ok(out)
     }
@@ -1282,7 +1312,7 @@ impl Index {
         if source_url_norm.is_empty() {
             return Ok(None);
         }
-        Ok(self
+        let exact: Option<ItemId> = self
             .conn
             .query_row(
                 "SELECT id FROM items
@@ -1292,7 +1322,25 @@ impl Index {
                 params![source_url_norm],
                 |row| row.get(0),
             )
-            .optional()?)
+            .optional()?;
+        if exact.is_some() {
+            return Ok(exact);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT id, source_url_norm FROM items
+             WHERE deleted_at IS NULL AND source_url_norm != ''
+             ORDER BY CASE WHEN kind='article' THEN 0 ELSE 1 END, added_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, ItemId>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, stored_norm) = row?;
+            if article::source_url_norms_equivalent(&stored_norm, source_url_norm) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     /// 只更新可编辑字段，避免重复写 colors。

@@ -337,16 +337,18 @@ export function cleanPinterestUrl(raw: string): string {
 }
 
 function renderPinterest(content: PinterestContent, pageUrl: string): ExtractedArticle {
+  const kind = pinterestPageKind(pageUrl);
+  const isPin = kind === 'pin' && content.mediaKind !== 'video';
   const parts: string[] = [];
-  if (content.description) parts.push(content.description, '');
+  if (isPin && content.description) parts.push(content.description, '');
   for (const url of content.images) parts.push(`![](${url})`, '');
   const markdown = parts.join('\n').trim();
   return {
     title: content.title,
-    author: content.author,
-    ...(content.authorAvatarUrl ? { authorAvatarUrl: content.authorAvatarUrl } : {}),
+    author: isPin ? content.author : null,
+    ...(isPin && content.authorAvatarUrl ? { authorAvatarUrl: content.authorAvatarUrl } : {}),
     published_at: null,
-    excerpt: content.description.slice(0, 120) || null,
+    excerpt: isPin ? content.description.slice(0, 120) || null : null,
     site: 'pinterest.com',
     cover: content.images[0] ?? null,
     markdown,
@@ -354,7 +356,8 @@ function renderPinterest(content: PinterestContent, pageUrl: string): ExtractedA
     text: markdown,
     inlineImages: content.images,
     wordCount: markdown.length,
-    sourceUrl: cleanPinterestUrl(pageUrl),
+    // 图板/列表页不是单作品页：禁止写板页来源或板主作者。
+    sourceUrl: isPin ? cleanPinterestUrl(pageUrl) : '',
   };
 }
 
@@ -423,6 +426,7 @@ export const pinterestSiteAdapter: SiteAdapter = {
         pageTitle: content.title,
         author: content.author,
         sourceUrl: cleanPinterestUrl(url),
+        excerpt: content.description.slice(0, 120) || null,
         images: [],
       };
     }
@@ -484,6 +488,7 @@ export const pinterestSiteAdapter: SiteAdapter = {
       pageTitle: content.title,
       ...(kind === 'pin' && content.author ? { author: content.author } : {}),
       ...(kind === 'pin' ? { sourceUrl: cleanPinterestUrl(url) } : {}),
+      ...(kind === 'pin' ? { excerpt: content.description.slice(0, 120) || null } : {}),
       images,
     };
   },
@@ -638,13 +643,15 @@ export function parsePinterestCard(card: Element, pageUrl: string): PinterestPin
     '.pin-description',
     '.richPinDescription',
   ]);
-  const author =
-    pinterestCardText(card, [
-      '[data-testid="creator-profile-name"]',
-      '[data-testid="pin-author"]',
-      '.creator',
-      '[class*="creator" i]',
-    ]).replace(/^@+/, '') || null;
+  // 卡片没有独立 pin 链接时不读取作者，避免把图板板主当成每张作品作者。
+  const author = sourceUrl
+    ? pinterestCardText(card, [
+        '[data-testid="creator-profile-name"]',
+        '[data-testid="pin-author"]',
+        '.creator',
+        '[class*="creator" i]',
+      ]).replace(/^@+/, '') || null
+    : null;
   return {
     image,
     sourceUrl,
@@ -713,7 +720,7 @@ export function buildPinterestPinArticle(candidate: PinterestPinCandidate): Extr
     title,
     author: candidate.author,
     published_at: null,
-    excerpt: (candidate.description || title).slice(0, 120) || null,
+    excerpt: candidate.description.slice(0, 120) || null,
     site: 'pinterest.com',
     cover: candidate.image,
     markdown,

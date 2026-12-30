@@ -177,6 +177,7 @@ describe('图片来源站统一策略', () => {
       url: 'https://unsplash.com/photos/canal-MR5PWA0d8Ic',
       title: 'Canal at night',
       author: 'Alice',
+      excerpt: 'Evening canal',
     });
     expect(payload.images).toHaveLength(1);
     expect(payload.images[0]).toMatchObject({
@@ -201,13 +202,72 @@ describe('图片来源站统一策略', () => {
     ).toBe(true);
     expect(
       isImageSiteOriginalUrl(
-        'https://images.unsplash.com/premium_photo-1661962296434?auto=format&fit=max&w=2000',
+        'https://images.unsplash.com/premium_photo-1661962296434',
       ),
     ).toBe(true);
+    expect(
+      isImageSiteOriginalUrl(
+        'https://images.unsplash.com/premium_vector-1720000000000-abcdef?auto=format&fit=max&w=1200',
+      ),
+    ).toBe(false);
+    expect(
+      isImageSiteOriginalUrl(
+        'https://images.unsplash.com/premium_photo-1661962296434?auto=format&fit=max&w=2000',
+      ),
+    ).toBe(false);
     expect(
       isImageSiteOriginalUrl('https://images.unsplash.com/photo-123?w=400&fit=crop'),
     ).toBe(false);
     expect(isImageSiteOriginalUrl('https://unsplash.com/s/photos/canal')).toBe(false);
+  });
+
+  it('非内联图片任务（右键/拖拽/快选取图）透传来源摘要到载荷', async () => {
+    bridge.probeBridge.mockResolvedValue({
+      ok: true,
+      port: 47800,
+      health: { app: 'fullfold', protocol: 4, library: '测试库', capabilities: { original_preview: true } },
+    });
+    session.loadToken.mockResolvedValue('token-1');
+    bridge.sendCapture.mockResolvedValue({
+      ok: true,
+      report: { accepted: 1, duplicates: 0, failed: [], items: ['cap-2'] },
+    });
+    const result = await runSaveTask(
+      {
+        taskId: 'plain-image-1',
+        kind: 'images',
+        tabId: 7,
+        pageUrl: 'https://unsplash.com/photos/canal-MR5PWA0d8Ic',
+        pageTitle: 'Canal at night',
+        label: '已保存原图',
+        options: {},
+        images: [
+          {
+            url: 'https://images.unsplash.com/photo-123?ixid=abc',
+            alt: 'Canal',
+            caption: '',
+            width: 1200,
+            height: 800,
+            sourceUrl: 'https://unsplash.com/photos/canal-MR5PWA0d8Ic',
+            author: 'Alice',
+            publishedAt: '2026-01-02',
+          },
+        ],
+        source: {
+          url: 'https://unsplash.com/photos/canal-MR5PWA0d8Ic',
+          title: 'Canal at night',
+          author: 'Alice',
+          published_at: '2026-01-02',
+          excerpt: 'Evening canal',
+        },
+      } as ImagesSaveTask,
+      noopHooks(),
+    );
+    expect(result).toMatchObject({ outcome: 'saved', savedIds: ['cap-2'] });
+    const payload = bridge.sendCapture.mock.calls[0]?.[2] as {
+      source: { excerpt?: string | null; author?: string | null };
+    };
+    expect(payload.source.excerpt).toBe('Evening canal');
   });
 
   it('页内图片提取失败时明确失败，绝不降级发送文章', async () => {

@@ -694,7 +694,22 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
   );
   const duplicateOnly = report.accepted === 0 && report.duplicates > 0;
   const duplicateCount = tf('重复 {0}', report.duplicates);
+  const skippedDuplicates = Math.min(
+    report.duplicates,
+    Math.max(0, Math.trunc(report.duplicate_skipped ?? 0)),
+  );
+  const appliedDuplicates = Math.max(0, report.duplicates - skippedDuplicates);
   const mergedNote = `${t('这些图片已经在库里；已合并所选标签、文件夹或备注。')} ${duplicateCount}`;
+  const skippedNote = `${t('这些图片在回收站或不可合并，未应用本次所选标签、文件夹或备注；请先恢复后重试。')} ${duplicateCount}`;
+  const partialMergedNote = `${tf('已在 {0} 条重复图片上应用所选标签、文件夹或备注；{1} 条未应用。', appliedDuplicates, skippedDuplicates)} ${duplicateCount}`;
+  const duplicateDetailNote =
+    skippedDuplicates <= 0
+      ? mergedOptions
+        ? mergedNote
+        : `${t('这些图片已经在库里；本次未新增条目，现有信息保持不变。')} ${duplicateCount}`
+      : appliedDuplicates > 0
+        ? partialMergedNote
+        : skippedNote;
   const detailBase = hasNew
     ? tf(
         '已写入 Fullfold。{0}',
@@ -706,7 +721,7 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
           .join(' '),
       ).trim()
     : duplicateOnly
-      ? `${task.truncationNote ?? (mergedOptions ? mergedNote : `${t('这些图片已经在库里；本次未新增条目，现有信息保持不变。')} ${duplicateCount}`)}`
+      ? `${task.truncationNote ?? duplicateDetailNote}`
       : `${task.truncationNote ?? t('桌面端没有新增内容。')}`;
   const detail = `${detailBase}${degradationNote ? ` ${degradationNote}` : ''}`;
   const noticeBase = hasNew
@@ -714,7 +729,11 @@ async function runImagesTask(task: ImagesSaveTask, hooks: SaveTaskHooks): Promis
       ? counts
       : t('图片已写入 Fullfold。')
     : duplicateOnly
-      ? `${mergedOptions ? mergedNote : t('这些图片已经在库里。')}`
+      ? skippedDuplicates > 0
+        ? appliedDuplicates > 0
+          ? partialMergedNote
+          : t('这些图片已经在库里；本次未应用所选修改。')
+        : `${mergedOptions ? mergedNote : t('这些图片已经在库里。')}`
       : task.truncationNote ?? t('桌面端没有新增内容。');
   const noticeDetail = degradationNote ? `${noticeBase} ${degradationNote}` : noticeBase;
   await hooks.announce(

@@ -1037,6 +1037,7 @@ export const unsplashSiteAdapter: SiteAdapter = {
         parsed.kind === 'photo'
           ? parsed.items[0]?.sourceUrl ?? cleanPageUrl(url)
           : cleanPageUrl(url),
+      excerpt: parsed.kind === 'photo' ? parsed.description || null : null,
       images,
     };
   },

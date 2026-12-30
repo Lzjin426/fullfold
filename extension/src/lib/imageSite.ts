@@ -50,9 +50,6 @@ export function isImageSiteOriginalUrl(raw: string): boolean {
     if (host === 'plus.unsplash.com') {
       return /^\/(?:premium_photo|premium_vector)-[^/]+/i.test(pathname);
     }
-    if (host === 'images.unsplash.com' && /^\/premium_(?:photo|vector)-[^/]+/i.test(pathname)) {
-      return true;
-    }
     if (['w', 'h', 'ar', 'rect', 'crop', 'fit', 'dpr', 'trim'].some((key) => searchParams.has(key))) {
       return false;
     }

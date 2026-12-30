@@ -1489,6 +1489,8 @@ pub struct CaptureReport {
     pub failed: Vec<(String, String)>,
     /// 新增条目 ID。
     pub items: Vec<ItemId>,
+    /// 命中重复但未应用本次所选标签/文件夹/备注的条目数（如重复项在回收站）。
+    pub duplicate_skipped: usize,
     /// 已保存但需要明确告知用户的情况（如来源不可确认而留空、字段未能合并）。
     pub warnings: Vec<String>,
 }

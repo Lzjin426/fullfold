@@ -882,7 +882,7 @@ function attachXSnapshot(
       title: article.title,
       author: article.author,
       publishedAt: article.published_at,
-      sourceUrl: article.sourceUrl || pageUrl,
+      sourceUrl: article.sourceUrl ?? '',
       notice: article.xMeta?.notice ?? null,
       truncated: article.xMeta?.truncated ?? false,
     });
@@ -967,7 +967,9 @@ export async function extractArticleFromLiveDocumentAsync(
       onProgress as ((progress: { stage: string; count?: number }) => void) | undefined,
     );
     if (adapted.ok) {
-      if (!adapted.article.sourceUrl) {
+      // 适配器显式给空串表示「当前页不是单作品/规范内容页」，绝不回填列表页；
+      // 只有完全未声明的适配器才按页面 canonical 补齐。
+      if (adapted.article.sourceUrl === undefined) {
         adapted.article.sourceUrl = canonicalPageUrl(liveDoc, pageUrl);
       }
       applyOriginalImageFallbacks(

@@ -52,7 +52,7 @@ import type { ArticleSaveTask, ImagesSaveTask, SaveFinish, SaveTask } from './li
 import { captureFailureNotice, captureSuccessNotice, noticeBadge, notifyCapture, offlineQueuedNotice, savingNotice, unpairedNotice } from './lib/notify';
 import type { Notice } from './lib/notify';
 import { withHardTimeout } from './lib/timeout';
-import { TRACKING_PARAM_RE } from './lib/canonicalUrl';
+import { canonicalXDetailUrl, isXCanonicalHost, normalizeShareUrl, TRACKING_PARAM_RE } from './lib/canonicalUrl';
 import { deliverCaptureWithReport } from './lib/captureFlow';
 import { buildAiChatImagePayload, buildAiChatPayload } from './lib/aiChat/payload';
 import { detectAiChatSite, normalizeAiChatUrl } from './lib/aiChat/sites';
@@ -959,18 +959,17 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
             if (/(?:^|\.)(?:x\.com|twitter\.com)$/i.test(host)) {
               const article = el.closest('article[data-testid="tweet"], [data-testid="tweet"], [role="article"]');
               if (!article) return {};
-              const links = Array.from(article.querySelectorAll('a[href*="/status/"]'));
+              const links = Array.from(article.querySelectorAll('a[href*="/status/"], a[href*="/statuses/"]'));
               const timeLink = links.find((anchor) => anchor.querySelector('time[datetime]'));
               const link = timeLink ?? links[0];
+              // 只回传原始作品链接，由后台用共享 canonical 实现统一规范化，
+              // 不再在注入脚本里复制第二套 X handle/status 正则。
               const rawHref = link?.getAttribute('href') ?? '';
-              const match = rawHref.match(/\/(?:i\/web|[A-Za-z0-9_]{1,20})\/status(?:es)?\/(\d+)/i);
-              if (!match) return {};
-              const handleMatch = rawHref.match(/\/([A-Za-z0-9_]{1,20})\/status(?:es)?\/\d+/i);
-              const handle = handleMatch?.[1] ?? 'i';
+              if (!rawHref) return {};
               const authorText = (article.querySelector('[data-testid="User-Name"]')?.textContent ?? '').replace(/\s+/g, ' ').trim();
               const publishedAt = link?.querySelector('time[datetime]')?.getAttribute('datetime') ?? undefined;
               return {
-                sourceUrl: `https://x.com/${handle}/status/${match[1]}`,
+                sourceUrl: rawHref,
                 ...(authorText ? { author: authorText } : {}),
                 ...(publishedAt ? { publishedAt } : {}),
               };
@@ -1069,7 +1068,32 @@ async function lookupImage(tabId: number, srcUrl: string): Promise<ImageLookup |
         };
       },
     });
-    return (injection?.result as ImageLookup | null) ?? null;
+    const result = (injection?.result as ImageLookup | null) ?? null;
+    if (!result) return null;
+    if (result.sourceUrl) {
+      const base = result.baseUrl || result.pageUrl || '';
+      let absolute = result.sourceUrl;
+      try {
+        absolute = base ? new URL(result.sourceUrl, base).href : new URL(result.sourceUrl).href;
+      } catch {
+        // 保留原始值交给共享规范化兜底。
+      }
+      if (isXCanonicalHost(absolute)) {
+        const canonical = canonicalXDetailUrl(absolute);
+        if (canonical) {
+          result.sourceUrl = canonical;
+          if (!result.author) {
+            const handle = /^https:\/\/x\.com\/([^/]+)\/(?:status|article|articles)\//i.exec(canonical)?.[1];
+            if (handle && handle.toLowerCase() !== 'i') result.author = `@${handle}`;
+          }
+        } else {
+          delete result.sourceUrl;
+        }
+      } else {
+        result.sourceUrl = normalizeShareUrl(absolute) || absolute;
+      }
+    }
+    return result;
   } catch {
     return null;
   }
@@ -1371,6 +1395,7 @@ async function siteImageImageMeta(
   image?: import('./lib/collect').CollectedPageImage;
   sourceUrl?: string;
   author?: string | null;
+  excerpt?: string | null;
   title?: string;
 } | null> {
   if (typeof tabId !== 'number') return null;
@@ -1395,6 +1420,7 @@ async function siteImageImageMeta(
     ...(matched ? { image: matched } : {}),
     ...(collected.sourceUrl ? { sourceUrl: collected.sourceUrl } : {}),
     ...(collected.author ? { author: collected.author } : {}),
+    ...(collected.excerpt ? { excerpt: collected.excerpt } : {}),
     ...(collected.pageTitle ? { title: collected.pageTitle } : {}),
   };
 }
@@ -1434,6 +1460,8 @@ async function handleSavePageImageMessage(
     if (author) source.author = author;
     const publishedAt = (matched?.publishedAt || msg.publishedAt || '').trim();
     if (publishedAt) source.published_at = publishedAt;
+    const excerpt = (siteMeta?.excerpt ?? '').trim();
+    if (excerpt) source.excerpt = excerpt;
     const imageSourceUrl = matched?.sourceUrl || inlineSource;
     const rawPayload = buildImagesPayload(
       source,
@@ -1619,6 +1647,13 @@ async function handleGallerySave(
     label: tf('已保存 {0} 张图片', images.length),
     options: sanitizeCaptureOptions(msg.options),
     images,
+    source: {
+      url: pageUrl,
+      title: pageTitle,
+      ...(typeof msg.excerpt === 'string' && msg.excerpt.trim()
+        ? { excerpt: msg.excerpt.trim() }
+        : {}),
+    },
     truncationNote,
     // 画廊自身在页面内展示保存中和最终结果，后台不再注入第二份页内/系统提示。
     silentNotice: true,
@@ -1711,6 +1746,8 @@ async function handleSaveImage(srcUrl: string, tab: chrome.tabs.Tab): Promise<vo
     if (author) source.author = author;
     const publishedAt = (matched?.publishedAt || details?.publishedAt || '').trim();
     if (publishedAt) source.published_at = publishedAt;
+    const excerpt = (siteMeta?.excerpt ?? '').trim();
+    if (excerpt) source.excerpt = excerpt;
     const imageSourceUrl = matched?.sourceUrl || details?.sourceUrl;
     const rawPayload = buildImagesPayload(
       source,
@@ -1821,6 +1858,7 @@ async function saveImageSiteDetail(tab: chrome.tabs.Tab, pageUrl: string): Promi
       url: sourceUrl,
       title: pageTitle,
       ...(result.author ? { author: result.author } : {}),
+      ...(result.excerpt ? { excerpt: result.excerpt } : {}),
       ...(result.images.find((image) => image.publishedAt)?.publishedAt
         ? { published_at: result.images.find((image) => image.publishedAt)!.publishedAt }
         : {}),

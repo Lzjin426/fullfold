@@ -2919,5 +2919,17 @@
     "duplicateImageUnchanged": {
         "message": "这些图片已经在库里；本次未新增条目，现有信息保持不变。",
         "description": "Duplicate image unchanged"
+    },
+    "duplicateImageSkipped": {
+        "message": "这些图片在回收站或不可合并，未应用本次所选标签、文件夹或备注；请先恢复后重试。",
+        "description": "Duplicate image rework"
+    },
+    "duplicateImagePartiallyMerged": {
+        "message": "已在 {0} 条重复图片上应用所选标签、文件夹或备注；{1} 条未应用。",
+        "description": "Duplicate image rework"
+    },
+    "duplicateImageNotApplied": {
+        "message": "这些图片已经在库里；本次未应用所选修改。",
+        "description": "Duplicate image meta not applied"
     }
 }

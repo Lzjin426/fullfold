@@ -434,6 +434,7 @@ export function openGallery(payload: GalleryPayload): { ok: boolean } {
         pageUrl: payload.pageUrl || location.href,
         pageTitle: payload.pageTitle || document.title,
         images: imagesToSave,
+        ...(payload.excerpt ? { excerpt: payload.excerpt } : {}),
         options: payload.options,
       })
       .then((result: ActionResult | undefined) => {

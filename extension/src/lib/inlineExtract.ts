@@ -6,7 +6,7 @@
  * 所有分支都只读目标节点，不碰相邻推文、推荐流与评论区。
  */
 import { t, tf } from './i18n';
-import { canonicalXStatusUrl } from './canonicalUrl';
+import { canonicalXArticleUrl, canonicalXStatusUrl } from './canonicalUrl';
 import { attachSnapshotDocument, type ExtractedArticle } from './article';
 import type { InlineCaptureKind, InlineSite } from './inlineClip';
 import {
@@ -250,7 +250,7 @@ function attachXInlineSnapshot(
       title: article.title,
       author: article.author,
       publishedAt: article.published_at,
-      sourceUrl,
+      sourceUrl: article.sourceUrl ?? '',
       notice: article.xMeta?.notice ?? null,
       truncated: article.xMeta?.truncated ?? false,
     });
@@ -282,9 +282,13 @@ async function extractXInline(
     const extracted = extractXArticleFromDocument(pageUrl, doc, true);
     if (!extracted) return { ok: false, error: xEmptyStateMessage(doc, pageUrl) };
     attachXMediaViewerImages(extracted, doc, pageUrl);
-    if (!extracted.sourceUrl) extracted.sourceUrl = pageUrl;
+    // 只有规范长文章/推文内容 URL 才能作为来源；x.com/home、搜索、个人页或
+    // 列表弹层里的文章 DOM 一律留空（由桌面端回传明确警告），绝不回退 pageUrl。
+    if (!extracted.sourceUrl) {
+      extracted.sourceUrl = canonicalXArticleUrl(pageUrl) ?? canonicalXStatusUrl(pageUrl) ?? '';
+    }
     const slice = captureXArticleSlice(doc, pageUrl);
-    attachXInlineSnapshot(extracted, doc, extracted.sourceUrl, slice ? [slice] : [], 'article');
+    attachXInlineSnapshot(extracted, doc, pageUrl, slice ? [slice] : [], 'article');
     return {
       ok: true,
       article: extracted,

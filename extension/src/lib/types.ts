@@ -161,6 +161,8 @@ export type CapturePayload = ImagesCapturePayload | ArticleCapturePayload;
 export interface CaptureReport {
   accepted: number;
   duplicates: number;
+  /** 命中重复但未应用所选标签/文件夹/备注的条目数（如回收站条目）。 */
+  duplicate_skipped?: number;
   failed: Array<{ url: string; reason: string }>;
   items: string[];
   /** 已保存但需要明确告知用户的提示（来源留空、字段未合并等）。 */

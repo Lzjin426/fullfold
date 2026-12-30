@@ -146,6 +146,55 @@ pub(crate) fn canonical_x_detail_url(raw: &str) -> Option<String> {
     Url::parse(raw.trim()).ok().and_then(|url| normalize_x_url(&url))
 }
 
+/// X 详情内容的身份键（忽略 handle / i-web / query / photo 等变体）。
+fn x_detail_identity(raw: &str) -> Option<String> {
+    let url = Url::parse(raw.trim()).ok()?;
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    if !is_x_host(&host) {
+        return None;
+    }
+    let segments: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+    if let Some(idx) = segments
+        .iter()
+        .position(|seg| matches!(seg.to_ascii_lowercase().as_str(), "status" | "statuses"))
+        && let Some(id) = segments.get(idx + 1)
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Some(format!("status:{id}"));
+    }
+    if let Some(idx) = segments
+        .iter()
+        .position(|seg| matches!(seg.to_ascii_lowercase().as_str(), "article" | "articles"))
+        && let Some(id) = segments.get(idx + 1)
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Some(format!("article:{id}"));
+    }
+    None
+}
+
+/// 存量旧 `source_url_norm` 与新规范化 URL 是否指向同一内容（只读比较，不改旧记录）。
+///
+/// 兼容旧规则保留的 utm/分享参数、query 顺序、X query/photo/twitter/i-web 变体与
+/// 小红书 xsec token 变体；用于新捕获命中旧索引条目时避免新建重复。
+pub(crate) fn source_url_norms_equivalent(stored_norm: &str, new_norm: &str) -> bool {
+    let stored = stored_norm.trim();
+    let new = new_norm.trim();
+    if stored.is_empty() || new.is_empty() {
+        return false;
+    }
+    if stored == new {
+        return true;
+    }
+    if normalize_url(Some(stored)) == new {
+        return true;
+    }
+    match (x_detail_identity(stored), x_detail_identity(new)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
 /// 写入 `item.source_url` 的展示清洗：去 fragment/追踪参数并规范化 X 详情链接，
 /// 保留原有路径尾斜杠与查询参数顺序（去重仍走 `normalize_url`）。
 pub(crate) fn clean_source_url(raw: &str) -> String {

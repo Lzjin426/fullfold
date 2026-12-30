@@ -1,5 +1,9 @@
 //! 事项 296：剪藏与收图来源、字段与重复保存修复回归（隔离临时库，不访问真实站点）。
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use fullfold_core::video::VideoClippingRequest;
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource, Exif,
     Fullfold, ItemKind,
@@ -84,6 +88,42 @@ fn article_payload(source_url: &str, marker: &str) -> CapturePayload {
         }),
         ..Default::default()
     }
+}
+
+
+fn item_dir_of(root: &Path, id: &str) -> PathBuf {
+    for year in fs::read_dir(root).unwrap().flatten() {
+        if !year.file_type().unwrap().is_dir() {
+            continue;
+        }
+        for month in fs::read_dir(year.path()).unwrap().flatten() {
+            if !month.file_type().unwrap().is_dir() {
+                continue;
+            }
+            for entry in fs::read_dir(month.path()).unwrap().flatten() {
+                if entry.path().join("item.json").is_file() {
+                    let json: serde_json::Value =
+                        serde_json::from_slice(&fs::read(entry.path().join("item.json")).unwrap())
+                            .unwrap();
+                    if json["id"].as_str() == Some(id) {
+                        return entry.path();
+                    }
+                }
+            }
+        }
+    }
+    panic!("找不到条目目录 {id}");
+}
+
+fn set_legacy_source_url_norm(root: &Path, id: &str, dirty_norm: &str) {
+    let conn = rusqlite::Connection::open(root.join(".fullfold/index.db")).unwrap();
+    let changed = conn
+        .execute(
+            "UPDATE items SET source_url_norm=?1 WHERE id=?2",
+            rusqlite::params![dirty_norm, id],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "old item row must exist");
 }
 
 #[test]
@@ -565,4 +605,286 @@ fn export_markdown_has_publish_date_and_manifest_keeps_author_and_exif() {
     assert!(markdown.contains("- 发布时间：2021-07-08"), "markdown={markdown}");
     assert!(markdown.contains("- 作者：Alice"), "markdown={markdown}");
     assert!(markdown.contains("- 来源：<https://unsplash.com/photos/export-ABC>"), "markdown={markdown}");
+}
+
+
+#[test]
+fn legacy_dirty_source_url_norms_still_dedupe_articles_and_videos_without_rewriting_old_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+
+    // Legacy article rows can carry pre-fix dirty source_url_norm values (utm/share or X variants).
+    let first = lib
+        .save_capture(
+            &article_payload("https://example.com/legacy-post", "旧文章正文稳定"),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(first.accepted, 1);
+    let article_id = first.items[0].clone();
+    let article_dir = item_dir_of(&root, &article_id);
+
+    for dirty in [
+        "https://example.com/legacy-post/?utm_source=weibo&utm_medium=share",
+        "https://example.com/legacy-post?fbclid=legacy#old",
+        "https://example.com/legacy-post?share_from=old&spm=abc",
+    ] {
+        set_legacy_source_url_norm(&root, &article_id, dirty);
+        let before = fs::read(article_dir.join("item.json")).unwrap();
+        let dup = lib
+            .save_capture(
+                &article_payload(
+                    "https://example.com/legacy-post?utm_source=new&utm_campaign=x",
+                    "旧文章正文稳定",
+                ),
+                &mut |_| {},
+            )
+            .unwrap();
+        assert_eq!(dup.accepted, 0, "dirty legacy norm {dirty} must hit old article");
+        assert_eq!(dup.duplicates, 1, "dirty legacy norm {dirty}");
+        assert_eq!(dup.items, vec![article_id.clone()]);
+        assert_eq!(
+            fs::read(article_dir.join("item.json")).unwrap(),
+            before,
+            "old item.json bytes must stay unchanged for {dirty}"
+        );
+    }
+
+    // X legacy foreign-host / photo / query variants also match the canonical new URL.
+    let x_first = lib
+        .save_capture(
+            &article_payload("https://x.com/alice/status/770", "旧推文正文稳定"),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(x_first.accepted, 1);
+    let x_id = x_first.items[0].clone();
+    let x_dir = item_dir_of(&root, &x_id);
+    for dirty in [
+        "https://twitter.com/alice/status/770?s=20&t=legacy",
+        "https://x.com/alice/status/770/photo/1?ref_src=twsrc%5Etfw",
+        "https://x.com/i/web/status/770?utm_source=share",
+    ] {
+        set_legacy_source_url_norm(&root, &x_id, dirty);
+        let before = fs::read(x_dir.join("item.json")).unwrap();
+        let dup = lib
+            .save_capture(
+                &article_payload("https://x.com/alice/status/770?s=20&t=new", "旧推文正文稳定"),
+                &mut |_| {},
+            )
+            .unwrap();
+        assert_eq!(dup.accepted, 0, "X dirty legacy norm {dirty} must hit old article");
+        assert_eq!(dup.duplicates, 1, "X dirty legacy norm {dirty}");
+        assert_eq!(
+            fs::read(x_dir.join("item.json")).unwrap(),
+            before,
+            "old X item bytes must stay unchanged"
+        );
+    }
+
+    // Same legacy source URL but changed body content must not be swallowed by URL alone (SHA dedupe).
+    set_legacy_source_url_norm(&root, &article_id, "https://example.com/legacy-post?utm_source=old");
+    let changed = lib
+        .save_capture(
+            &article_payload("https://example.com/legacy-post", "新的正文内容不同"),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(changed.accepted, 1);
+    assert_eq!(changed.duplicates, 0);
+
+    // Video duplicate matching also accepts legacy dirty norms and leaves old bytes untouched.
+    let video_request = |page_url: &str| VideoClippingRequest {
+        page_url: page_url.to_string(),
+        media_url: None,
+        title: "测试视频".to_string(),
+        poster: None,
+        platform: None,
+        captured_at: None,
+        duration_ms: Some(12_500),
+        expected_bytes: Some(1_000_000),
+        tags: Vec::new(),
+        folders: Vec::new(),
+    };
+    let saved = lib
+        .save_video_clipping(&video_request("https://x.com/alice/status/880"))
+        .unwrap();
+    assert!(!saved.duplicate);
+    let video_dir = item_dir_of(&root, &saved.id);
+    for dirty in [
+        "https://twitter.com/alice/status/880?s=20&t=legacy",
+        "https://x.com/alice/status/880/photo/1?ref_src=twsrc%5Etfw&utm_source=share",
+    ] {
+        set_legacy_source_url_norm(&root, &saved.id, dirty);
+        let before = fs::read(video_dir.join("item.json")).unwrap();
+        let dup = lib
+            .save_video_clipping(&video_request("https://x.com/alice/status/880"))
+            .unwrap();
+        assert!(dup.duplicate, "dirty legacy video norm {dirty} must hit old video");
+        assert_eq!(dup.id, saved.id);
+        assert_eq!(
+            fs::read(video_dir.join("item.json")).unwrap(),
+            before,
+            "old video bytes must stay unchanged for {dirty}"
+        );
+    }
+}
+
+#[test]
+fn duplicate_trashed_image_reports_not_applied_and_keeps_old_meta() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open(dir.path().join("library")).unwrap();
+    let f1 = lib.create_folder("旧文件夹", None).unwrap();
+    let f2 = lib.create_folder("新文件夹", None).unwrap();
+    let bytes = tiny_png_data_url([44, 155, 200, 255]);
+    let first = CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://unsplash.com/photos/trash-dup-ABC".to_string(),
+            title: "旧标题".to_string(),
+            site: "unsplash.com".to_string(),
+            ..Default::default()
+        },
+        tags: vec!["旧标签".to_string()],
+        folders: vec![f1.id.clone()],
+        note: "旧备注".to_string(),
+        images: vec![CaptureImage {
+            url: "https://images.unsplash.com/photo-trash-dup".to_string(),
+            alt: "测试图".to_string(),
+            data_base64: Some(bytes.clone()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = lib.save_capture(&first, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    lib.trash(std::slice::from_ref(&id)).unwrap();
+
+    let second = CapturePayload {
+        kind: CaptureKind::Images,
+        source: first.source.clone(),
+        tags: vec!["新标签".to_string()],
+        folders: vec![f2.id.clone()],
+        note: "新备注".to_string(),
+        images: vec![CaptureImage {
+            url: "https://images.unsplash.com/photo-trash-dup".to_string(),
+            alt: "测试图".to_string(),
+            data_base64: Some(bytes),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let dup = lib.save_capture(&second, &mut |_| {}).unwrap();
+    assert_eq!(dup.accepted, 0);
+    assert_eq!(dup.duplicates, 1);
+    assert_eq!(dup.duplicate_skipped, 1, "trashed duplicate must report skipped meta");
+    assert!(dup.items.is_empty());
+    assert!(
+        dup.warnings.iter().any(|w| w.contains("回收站") && w.contains("未应用")),
+        "warnings={:?}",
+        dup.warnings
+    );
+    let item = lib.item(&id).unwrap();
+    assert!(item.tags.contains(&"旧标签".to_string()));
+    assert!(!item.tags.contains(&"新标签".to_string()), "trashed old tags must stay unchanged");
+    assert_eq!(item.folders, vec![f1.id.clone()], "trashed folders must stay unchanged");
+    assert_eq!(item.note, "旧备注", "trashed note must stay unchanged");
+    assert!(item.deleted_at.is_some(), "must remain in trash");
+}
+
+#[test]
+fn duplicate_article_appends_note_and_warns_for_invalid_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open(dir.path().join("library")).unwrap();
+    let f1 = lib.create_folder("旧文件夹", None).unwrap();
+    let f2 = lib.create_folder("新文件夹", None).unwrap();
+    let first = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/note-merge".to_string(),
+            title: "备注合并文章".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        folders: vec![f1.id.clone()],
+        note: "第一段文章备注".to_string(),
+        article: Some(CaptureArticle {
+            markdown: "# 备注合并文章\n\n正文稳定\n".to_string(),
+            html: "<h1>备注合并文章</h1><p>正文稳定</p>".to_string(),
+            text: "正文稳定".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&first, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+
+    let second = CapturePayload {
+        kind: CaptureKind::Article,
+        source: first.source.clone(),
+        tags: vec!["新标签".to_string()],
+        folders: vec![f2.id.clone(), "fld_missing".to_string()],
+        note: "第二段文章备注".to_string(),
+        article: first.article.clone(),
+        ..Default::default()
+    };
+    let dup = lib.save_capture(&second, &mut |_| {}).unwrap();
+    assert_eq!(dup.accepted, 0);
+    assert_eq!(dup.duplicates, 1);
+    assert!(dup.items.iter().any(|item| item == &id));
+    assert!(
+        dup.warnings.iter().any(|w| w.contains("文件夹") && w.contains("未应用")),
+        "warnings={:?}",
+        dup.warnings
+    );
+    let item = lib.item(&id).unwrap();
+    assert!(item.note.contains("第一段文章备注") && item.note.contains("第二段文章备注"), "note={}", item.note);
+    assert!(item.tags.contains(&"新标签".to_string()));
+    assert!(item.folders.contains(&f1.id));
+    assert!(item.folders.contains(&f2.id));
+    assert!(!item.folders.contains(&"fld_missing".to_string()));
+}
+
+#[test]
+fn x_listing_article_capture_leaves_source_empty_with_warning_and_keeps_by_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open(dir.path().join("library")).unwrap();
+    let report = lib
+        .save_capture(
+            &article_payload("https://x.com/home", "列表弹层中的长文正文"),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(report.accepted, 1);
+    assert!(
+        report.warnings.iter().any(|w| w.contains("首页或列表页") && w.contains("来源已留空")),
+        "warnings={:?}",
+        report.warnings
+    );
+    let item = lib.item(&report.items[0]).unwrap();
+    assert_eq!(item.source_url, None);
+
+    // "By the Sea" is a title, not a byline; it must not be rejected as caption/author line.
+    let payload = CapturePayload {
+        kind: CaptureKind::Images,
+        source: CaptureSource {
+            url: "https://example.com/sea".to_string(),
+            title: String::new(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        images: vec![CaptureImage {
+            url: "https://example.com/files/sea.jpeg".to_string(),
+            alt: String::new(),
+            caption: "By the Sea".to_string(),
+            data_base64: Some(tiny_png_data_url([11, 99, 177, 255])),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    let item = lib.item(&report.items[0]).unwrap();
+    assert_eq!(item.title, "By the Sea", "title must not be misclassified as byline");
 }

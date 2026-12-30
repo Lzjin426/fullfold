@@ -845,6 +845,7 @@ pub(crate) fn report_json(report: &CaptureReport) -> Value {
     json!({
         "accepted": report.accepted,
         "duplicates": report.duplicates,
+        "duplicate_skipped": report.duplicate_skipped,
         "failed": report.failed.iter().map(|(url, reason)| {
             json!({"url": url, "reason": reason})
         }).collect::<Vec<_>>(),

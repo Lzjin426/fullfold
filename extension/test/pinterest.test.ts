@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { pinterestFallbackUrls } from '../src/lib/imageFetch';
 import { findAdapter } from '../src/lib/sites/registry';
 import {
+  buildPinterestPinArticle,
   cleanPinterestUrl,
+  parsePinterestCard,
   parsePinterestContent,
   parsePinterestPinDetail,
   pinterestPageKind,
@@ -147,6 +149,11 @@ describe('Pinterest 适配', () => {
     );
     expect(result.article.snapshotHtml).not.toContain('avatar.jpg');
     expect(result.article.snapshotHtml).not.toContain('related.jpg');
+    expect(result.article.excerpt).toBe('暖色木质与浅灰布艺的组合。');
+    const collected = await pinterestSiteAdapter.collectImages?.(document, window, PIN_URL, {});
+    expect(collected?.excerpt).toBe('暖色木质与浅灰布艺的组合。');
+    expect(collected?.author).toBe('Alice');
+    expect(collected?.sourceUrl).toBe(PIN_URL);
   });
 
   it('新版图片作品 closeup 容器：只读当前主图升级原图，忽略 og/预览/相关推荐/广告/视频/头像', async () => {
@@ -285,6 +292,36 @@ describe('Pinterest 适配', () => {
     expect(result.article.markdown).toContain('https://i.pinimg.com/originals/bb/33/44/pin2.jpg');
     expect(result.article.snapshotHtml).toContain('https://i.pinimg.com/originals/bb/33/44/pin2.jpg');
     expect(cleanPinterestUrl(`${PIN_URL}?nic=1`)).toBe(PIN_URL);
+  });
+
+  it('图板卡缺 pin 链接：即使卡片有板主/作者节点，作者也必须为空且不写板页来源', async () => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = `
+      <h1>家居装饰</h1>
+      <a class="creator" href="/alice/">Alice BoardOwner</a>
+      <div data-testid="grid">
+        <div data-testid="pin">
+          <img src="https://i.pinimg.com/236x/aa/bb/cc/pin-degraded.jpg" alt="客厅">
+          <a class="creator" href="/alice/">Alice BoardOwner</a>
+        </div>
+      </div>`;
+    const card = document.querySelector('[data-testid="pin"]')!;
+    const candidate = parsePinterestCard(card, BOARD_URL);
+    expect(candidate?.author).toBeNull();
+    expect(candidate?.sourceUrl).toBeNull();
+    const article = buildPinterestPinArticle(candidate!);
+    expect(article.author).toBeNull();
+    expect(article.sourceUrl).toBeUndefined();
+    const board = await pinterestSiteAdapter.collectImages?.(document, window, BOARD_URL, {});
+    expect(board?.images[0]?.author).toBeUndefined();
+    expect(board?.images[0]?.sourceUrl).toBeUndefined();
+    expect(board?.author).toBeUndefined();
+    expect(board?.sourceUrl).toBeUndefined();
+    const extracted = await pinterestSiteAdapter.extractArticle(document, window, BOARD_URL, {});
+    expect(extracted.ok).toBe(true);
+    if (!extracted.ok) return;
+    expect(extracted.article.author).toBeNull();
+    expect(extracted.article.sourceUrl).toBe('');
   });
 
   it('单 pin collectImages 只收当前作品并带标题/作者/原链；图板逐卡保留各自来源且跳过视频卡', async () => {

@@ -9,6 +9,7 @@ import {
 } from '../src/lib/sites/unsplash';
 import { runInlineExtraction } from '../src/lib/inlineExtract';
 import { unsplashFallbackUrls, upgradeImageUrl } from '../src/lib/imageFetch';
+import { unsplashPhotoToken } from '../src/lib/sites/unsplashUrl';
 
 function setBody(html: string): void {
   document.body.innerHTML = html;
@@ -120,6 +121,47 @@ describe('Unsplash 适配', () => {
     expect(unsplashPageKind('https://unsplash.com/collections/1/x')).toBe('collection');
     expect(unsplashPageKind('https://unsplash.com/zh/photos/abc')).toBe('photo');
     expect(unsplashPageKind('https://unsplash.com/zh/s/photos/mountain')).toBe('gallery');
+  });
+
+  it('Unsplash+ premium_photo / premium_vector 各签名/尺寸变体 token 一致', () => {
+    expect(
+      unsplashPhotoToken(
+        'https://plus.unsplash.com/premium_vector-1720000000000-abcdef?w=800&fit=max&s=xyz&ixid=1',
+      ),
+    ).toBe('premium_vector-1720000000000-abcdef');
+    expect(
+      unsplashPhotoToken(
+        'https://images.unsplash.com/premium_photo-1661962296434-9d5f0f2f0d1a?w=200&h=200&crop=faces&signed=abc',
+      ),
+    ).toBe('premium_photo-1661962296434-9d5f0f2f0d1a');
+    expect(
+      unsplashPhotoToken(
+        'https://images.unsplash.com/premium_vector-1720000000000-abcdef?auto=format&fit=max&w=1200',
+      ),
+    ).toBe('premium_vector-1720000000000-abcdef');
+    expect(
+      unsplashPhotoToken(
+        'https://images.unsplash.com/premium_photo-1661962296434-9d5f0f2f0d1a?auto=format&w=2400&q=90',
+      ),
+    ).toBe('premium_photo-1661962296434-9d5f0f2f0d1a');
+  });
+
+  it('作品详情摘要进入 SiteCollectedImages.collectImages 和正文 excerpt', async () => {
+    document.head.innerHTML = '';
+    setBody(`
+      <main data-testid="photos-route">
+        <img width="6000" height="4000" alt="Canal at night"
+          src="https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?w=1200">
+        <figcaption>Evening canal along the old town</figcaption>
+      </main>`);
+    const url = 'https://unsplash.com/photos/canal-night-MR5PWA0d8Ic';
+    const collected = await unsplashSiteAdapter.collectImages?.(document, window, url, {});
+    expect(collected?.excerpt).toBe('Evening canal along the old town');
+    expect(collected?.sourceUrl).toBe(url);
+    const article = await unsplashSiteAdapter.extractArticle(document, window, url, {});
+    expect(article.ok).toBe(true);
+    if (!article.ok) return;
+    expect(article.article.excerpt).toBe('Evening canal along the old town');
   });
 
   it('保存为作品卡时 html 为空并带摄影师与原页', async () => {

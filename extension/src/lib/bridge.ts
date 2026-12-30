@@ -554,6 +554,7 @@ export async function sendCapture(
         const report: CaptureReport = {
           accepted: v.accepted,
           duplicates: typeof v.duplicates === 'number' ? v.duplicates : 0,
+          ...(typeof v.duplicate_skipped === 'number' ? { duplicate_skipped: v.duplicate_skipped } : {}),
           failed: Array.isArray(v.failed) ? (v.failed as CaptureReport['failed']) : [],
           items: Array.isArray(v.items) ? (v.items as string[]) : [],
           ...(Array.isArray(v.warnings)

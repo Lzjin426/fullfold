@@ -58,6 +58,8 @@ export interface SiteCollectedImages {
   pageTitle: string;
   author?: string | null;
   sourceUrl?: string | null;
+  /** 作品详情页摘要/描述；与 inline 提取入口保持同一摘要口径。 */
+  excerpt?: string | null;
   images: CollectedPageImage[];
 }
 

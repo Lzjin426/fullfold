@@ -36,6 +36,8 @@ export interface CollectPageImagesResult {
   author?: string | null;
   /** 站点识别出的规范来源页（照片原页 / pin 原页）；无则缺省。 */
   sourceUrl?: string | null;
+  /** 站点识别出的详情摘要（Unsplash/Pinterest 作品描述）；无则缺省。 */
+  excerpt?: string | null;
   images: CollectedPageImage[];
 }
 

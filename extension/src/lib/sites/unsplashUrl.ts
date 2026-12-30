@@ -16,8 +16,8 @@ const COLLECTION_RE = /(?:^|\/)collections(?:\/|$)/i;
 const PHOTO_PATH_RE = /(?:^|\/)(?:photos|premium_photo|premium_photos|premium_vector|premium_vectors)\/[^/]+/i;
 const PREMIUM_FLAT_RE = /(?:^|\/)premium_(?:photo|vector)(?:s)?[-_][^/]+/i;
 
-/** 照片页里的主作品 token（`photo-<id>-<hash>`），用于跨 URL 变体识别同一张作品。 */
-const PHOTO_TOKEN_RE = /photo-[A-Za-z0-9]+-[A-Za-z0-9]+/;
+/** 照片/Unsplash+ 插画作品 token（`photo-...` / `premium_photo-...` / `premium_vector-...`），用于跨 URL/尺寸变体识别同一张作品。 */
+const PHOTO_TOKEN_RE = /(?:premium_(?:photo|vector)|photo)-[A-Za-z0-9]+-[A-Za-z0-9]+/;
 
 export function unsplashPhotoToken(url: string): string | null {
   return url.match(PHOTO_TOKEN_RE)?.[0] ?? null;

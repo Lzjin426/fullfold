@@ -2919,5 +2919,17 @@
     "duplicateImageUnchanged": {
         "message": "These images are already in your library; no new items were added and existing details were left unchanged.",
         "description": "Duplicate image unchanged"
+    },
+    "duplicateImageSkipped": {
+        "message": "These images are in the trash or cannot be merged; the selected tags, folders, or notes were not applied. Restore them and try again.",
+        "description": "Duplicate image rework"
+    },
+    "duplicateImagePartiallyMerged": {
+        "message": "Applied the selected tags, folders, or notes to {0} duplicate image(s); {1} duplicate(s) were not merged.",
+        "description": "Duplicate image rework"
+    },
+    "duplicateImageNotApplied": {
+        "message": "These images are already in your library; the selected changes were not applied.",
+        "description": "Duplicate image meta not applied"
     }
 }

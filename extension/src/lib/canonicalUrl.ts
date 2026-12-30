@@ -127,6 +127,10 @@ export function canonicalXStatusUrl(
     if (!match) return null;
     const [, iWeb, pathHandle, id] = match;
     const fallback = (fallbackHandle ?? '').replace(/^@/, '').trim();
+    // `/web/status/<id>` 不是合法 handle，统一归到未知 handle 的 i/web 形式。
+    if (pathHandle?.toLowerCase() === 'web') {
+      return `https://x.com/i/web/status/${id}`;
+    }
     const handle = pathHandle || (iWeb ? '' : fallback) || fallback || 'i';
     if (iWeb && !fallback) {
       return `https://x.com/i/web/status/${id}`;

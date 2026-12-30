@@ -92,6 +92,7 @@ interface QuickPickState {
   selected: Set<string>;
   pageUrl: string;
   pageTitle: string;
+  excerpt: string;
 }
 
 type OpState =
@@ -236,6 +237,7 @@ const state: State = {
     selected: new Set(),
     pageUrl: '',
     pageTitle: '',
+    excerpt: '',
   },
 };
 
@@ -2150,6 +2152,7 @@ async function handleOpenGallery(): Promise<void> {
       images: result.images,
       pageUrl: result.pageUrl || state.pageUrl,
       pageTitle: result.pageTitle || state.pageTitle,
+      ...(result.excerpt ? { excerpt: result.excerpt } : {}),
     });
     if (!opened || opened.ok !== true) {
       setOp({
@@ -2204,6 +2207,7 @@ async function scanQuickPick(force = false): Promise<void> {
     if (result.pageTitle) state.pageTitle = result.pageTitle;
     state.pick.pageUrl = pageUrl;
     state.pick.pageTitle = pageTitle;
+    state.pick.excerpt = (result.excerpt ?? '').trim();
     state.pick.rawImages = result.images;
     state.pick.validImages = quickPickImages(result.images);
     state.pick.selected = new Set<string>();
@@ -2265,6 +2269,7 @@ async function handleOpenGalleryFromPick(): Promise<void> {
       images: pick.rawImages,
       pageUrl: pick.pageUrl || state.pageUrl,
       pageTitle: pick.pageTitle || state.pageTitle,
+      ...(pick.excerpt ? { excerpt: pick.excerpt } : {}),
     });
     if (!opened || opened.ok !== true) {
       state.retry = () => {
@@ -2319,6 +2324,15 @@ async function handleSaveQuickPick(): Promise<void> {
     label: tf('已保存 {0} 张图片', chosen.length),
     options: captureOptionsFrom(els.folderSelect, els.tagsInput),
     images: chosen,
+    ...(state.pick.excerpt
+      ? {
+          source: {
+            url: state.pick.pageUrl || state.pageUrl || tab.url || '',
+            title: state.pick.pageTitle || state.pageTitle || tab.title || '',
+            excerpt: state.pick.excerpt,
+          },
+        }
+      : {}),
   });
 }
 
@@ -2599,6 +2613,7 @@ async function handleSaveArticle(): Promise<void> {
           url: result.sourceUrl || pageUrl,
           title: pageTitle,
           author: result.author,
+          ...(result.excerpt ? { excerpt: result.excerpt } : {}),
           ...(result.images[0]?.publishedAt ? { published_at: result.images[0].publishedAt } : {}),
         },
       });

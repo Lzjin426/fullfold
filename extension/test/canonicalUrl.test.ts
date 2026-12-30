@@ -59,6 +59,13 @@ describe('来源 URL 规范化（事项 296 P0）', () => {
     expect(canonicalXStatusUrl('https://x.com/i/web/status/456', '@bob')).toBe(
       'https://x.com/bob/status/456',
     );
+    expect(canonicalXStatusUrl('https://x.com/i/web/status/20')).toBe(
+      'https://x.com/i/web/status/20',
+    );
+    expect(canonicalXStatusUrl('https://x.com/web/status/20')).toBe(
+      'https://x.com/i/web/status/20',
+    );
+    expect(canonicalXStatusUrl('https://x.com/alice/status/20?s=20&t=abc')).not.toContain('/web/status/');
     expect(canonicalXStatusUrl('https://x.com/home')).toBeNull();
     expect(canonicalXArticleUrl('https://x.com/alice/article/9100?s=20')).toBe(
       'https://x.com/alice/article/9100',
@@ -202,6 +209,31 @@ describe('Unsplash / Pinterest 缺单图来源不回退列表页（事项 296 P0
     expect(collected?.images[0]?.author).toBeUndefined();
     expect(collected?.author).toBeUndefined();
     expect(collected?.sourceUrl).toBeUndefined();
+  });
+
+  it('Pinterest 降级图板页：有板主作者节点也不写板页来源/板主作者；正文/收图作者为空', async () => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = `
+      <h1>家居装饰</h1>
+      <div class="board-owner"><a class="creator">Alice BoardOwner</a></div>
+      <div data-testid="grid">
+        <div data-testid="pin">
+          <img src="https://i.pinimg.com/236x/aa/bb/cc/pin-a.jpg" alt="客厅 A">
+          <a class="creator" href="/alice/">Alice BoardOwner</a>
+        </div>
+      </div>`;
+    const url = 'https://www.pinterest.com/alice/home-decor/';
+    const article = await pinterestSiteAdapter.extractArticle(document, window, url, {});
+    expect(article.ok).toBe(true);
+    if (!article.ok) return;
+    expect(article.article.author).toBeNull();
+    expect(article.article.sourceUrl).toBe('');
+    expect(article.article.markdown).not.toContain('pinterest.com/alice/home-decor');
+    const collected = await pinterestSiteAdapter.collectImages?.(document, window, url, {});
+    expect(collected?.author).toBeUndefined();
+    expect(collected?.sourceUrl).toBeUndefined();
+    expect(collected?.images[0]?.author).toBeUndefined();
+    expect(collected?.images[0]?.sourceUrl).toBeUndefined();
   });
 
   it('Unsplash 列表文章不把搜索页写进来源/链接；未知或空 DOM 明确报错不静默存默认值', async () => {

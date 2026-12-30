@@ -118,6 +118,7 @@ export interface GallerySaveMessage {
   pageUrl: string;
   pageTitle: string;
   images: CollectedPageImage[];
+  excerpt?: string;
   options?: CaptureOptions;
 }
 
@@ -136,6 +137,7 @@ export interface OpenGalleryMessage {
   images: CollectedPageImage[];
   pageUrl: string;
   pageTitle: string;
+  excerpt?: string;
   options?: CaptureOptions;
 }
 

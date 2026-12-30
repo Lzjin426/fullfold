@@ -133,6 +133,7 @@ describe('挑图画廊（页面内浮层）', () => {
       images: images(),
       pageUrl: 'https://example.com/post',
       pageTitle: '示例文章',
+      excerpt: '作品详情摘要',
     });
     const root = shadow();
     const items = () => Array.from(root.querySelectorAll<HTMLButtonElement>('.ff-pk-item'));
@@ -167,6 +168,7 @@ describe('挑图画廊（页面内浮层）', () => {
     saveBtn().click();
     await vi.waitFor(() => expect(sent.some((msg) => msg.type === MSG_GALLERY_SAVE)).toBe(true));
     const message = sent.find((msg) => msg.type === MSG_GALLERY_SAVE)!;
+    expect(message.excerpt).toBe('作品详情摘要');
     const selectedImages = message.images as CollectedPageImage[];
     expect(selectedImages.map((img) => img.url)).toEqual([
       'https://example.com/a.jpg',

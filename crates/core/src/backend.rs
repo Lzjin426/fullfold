@@ -454,6 +454,24 @@ impl Fullfold {
             .unwrap_or(0))
     }
 
+    /// 过滤并去重捕获载荷里的目标文件夹 ID，并对被忽略的不存在 ID 追加明确警告。
+    pub(crate) fn valid_capture_folders_with_warnings(
+        &self,
+        folders: &[FolderId],
+        warnings: &mut Vec<String>,
+    ) -> Result<Vec<FolderId>> {
+        let valid = self.valid_capture_folders(folders)?;
+        let requested: std::collections::HashSet<&str> =
+            folders.iter().map(String::as_str).collect();
+        if valid.len() < requested.len() {
+            push_capture_warning(
+                warnings,
+                "部分所选文件夹已不存在，未应用到本次保存",
+            );
+        }
+        Ok(valid)
+    }
+
     /// 过滤并去重捕获载荷里的目标文件夹 ID，忽略不存在的 ID 防止破坏捕获流程。
     pub(crate) fn valid_capture_folders(&self, folders: &[FolderId]) -> Result<Vec<FolderId>> {
         if folders.is_empty() {
@@ -1331,7 +1349,11 @@ impl Backend for Fullfold {
                 if let Some(existing) = duplicate
                     && !payload.refresh
                 {
-                    self.apply_duplicate_article_meta_locked(&existing, payload)?;
+                    let mut warnings =
+                        self.apply_duplicate_article_meta_locked(&existing, payload)?;
+                    if let Some(warning) = article_source_warning(payload.source.url.trim()) {
+                        push_capture_warning(&mut warnings, warning);
+                    }
                     drop(guard);
                     let title = {
                         let from_source = payload.source.title.trim();
@@ -1352,6 +1374,7 @@ impl Backend for Fullfold {
                     return Ok(CaptureReport {
                         duplicates: 1,
                         items: vec![existing],
+                        warnings,
                         ..Default::default()
                     });
                 }
@@ -2645,6 +2668,12 @@ fn fullfold_image_ext(ext: &str) -> bool {
         || crate::quiet_gallery::is_image_ext(&lower)
 }
 
+enum DuplicateImageMerge {
+    Applied,
+    Trashed,
+    Skipped,
+}
+
 enum ImportOutcome {
     Imported(ItemId),
     /// 静态图已保存，但伴生实况视频未保存：必须向调用方明确上报部分失败。
@@ -2906,9 +2935,17 @@ impl Fullfold {
         tags: &[String],
         folders: &[FolderId],
         note: &str,
-    ) -> Result<bool> {
-        let upgraded = if let Some(live) = live {
-            self.upgrade_existing_live(
+    ) -> Result<DuplicateImageMerge> {
+        let located = self.locate(existing)?;
+        if located.trashed {
+            return Ok(DuplicateImageMerge::Trashed);
+        }
+        let existing_item = read_item_json(&located.dir)?;
+        if existing_item.kind != ItemKind::Image {
+            return Ok(DuplicateImageMerge::Skipped);
+        }
+        if let Some(live) = live {
+            let upgraded = self.upgrade_existing_live(
                 existing,
                 LiveUpgradeSource::Bytes {
                     bytes: &live.bytes,
@@ -2917,21 +2954,12 @@ impl Fullfold {
                 tags,
                 folders,
                 note,
-            )?
-        } else {
-            true
-        };
-        if !upgraded {
-            return Ok(false);
-        }
-        let located = self.locate(existing)?;
-        if located.trashed {
-            return Ok(false);
+            )?;
+            if !upgraded {
+                return Ok(DuplicateImageMerge::Trashed);
+            }
         }
         let mut item = read_item_json(&located.dir)?;
-        if item.kind != ItemKind::Image {
-            return Ok(false);
-        }
         let changed = merge_duplicate_image_fields(
             &mut item,
             image,
@@ -2947,7 +2975,7 @@ impl Fullfold {
             self.db()?.update_fields(&item, false)?;
             self.finish_mutation(was_dirty)?;
         }
-        Ok(true)
+        Ok(DuplicateImageMerge::Applied)
     }
 
     /// 重复静态图命中时，把本次带上的伴生视频升级为实况：
@@ -3551,15 +3579,8 @@ impl Fullfold {
         let total = payload.images.len();
         let mut report = CaptureReport::default();
         let tags = normalize_tags(&payload.tags);
-        let folders = self.valid_capture_folders(&payload.folders)?;
-        let requested_folders: std::collections::HashSet<&str> =
-            payload.folders.iter().map(String::as_str).collect();
-        if folders.len() < requested_folders.len() {
-            push_capture_warning(
-                &mut report.warnings,
-                "部分所选文件夹已不存在，未应用到本次保存",
-            );
-        }
+        let folders =
+            self.valid_capture_folders_with_warnings(&payload.folders, &mut report.warnings)?;
         let note = payload.note.trim().to_string();
 
         for (index, image) in payload.images.iter().enumerate() {
@@ -3600,11 +3621,29 @@ impl Fullfold {
                             &folders,
                             &note,
                         ) {
-                            Ok(merged) => {
+                            Ok(merge) => {
                                 report.duplicates += 1;
-                                main_saved = merged;
-                                if merged && let Some(warning) = source_warning {
-                                    push_capture_warning(&mut report.warnings, warning);
+                                match merge {
+                                    DuplicateImageMerge::Applied => {
+                                        main_saved = true;
+                                        if let Some(warning) = source_warning {
+                                            push_capture_warning(&mut report.warnings, warning);
+                                        }
+                                    }
+                                    DuplicateImageMerge::Trashed => {
+                                        report.duplicate_skipped += 1;
+                                        push_capture_warning(
+                                            &mut report.warnings,
+                                            "相同图片已在回收站，未应用标签/文件夹/备注改动，请先恢复后再重试",
+                                        );
+                                    }
+                                    DuplicateImageMerge::Skipped => {
+                                        report.duplicate_skipped += 1;
+                                        push_capture_warning(
+                                            &mut report.warnings,
+                                            "相同图片对应的已有条目不可合并，未应用标签/文件夹/备注改动",
+                                        );
+                                    }
                                 }
                             }
                             Err(error) => report.failed.push((image.url.clone(), reason(&error))),
@@ -3784,9 +3823,16 @@ impl Fullfold {
     }
 
     /// 命中重复时把本次剪藏的标签/文件夹/备注并进已有文章（不白抓一遍全扔掉）。
-    fn apply_duplicate_article_meta_locked(&self, id: &ItemId, payload: &CapturePayload) -> Result<()> {
+    /// 返回未应用项/无效文件夹等明确警告，供扩展结果卡与通知如实展示。
+    fn apply_duplicate_article_meta_locked(
+        &self,
+        id: &ItemId,
+        payload: &CapturePayload,
+    ) -> Result<Vec<String>> {
+        let mut warnings = Vec::new();
         let tags = normalize_tags(&payload.tags);
-        let folders = self.valid_capture_folders(&payload.folders)?;
+        let folders =
+            self.valid_capture_folders_with_warnings(&payload.folders, &mut warnings)?;
         let note = payload.note.trim();
         if tags.is_empty()
             && folders.is_empty()
@@ -3794,11 +3840,15 @@ impl Fullfold {
             && payload.video.is_none()
             && payload.videos.is_empty()
         {
-            return Ok(());
+            return Ok(warnings);
         }
         let located = self.locate(id)?;
         if located.trashed {
-            return Ok(());
+            push_capture_warning(
+                &mut warnings,
+                "相同文章已在回收站，未应用标签/文件夹/备注改动，请先恢复后再重试",
+            );
+            return Ok(warnings);
         }
         let mut item = read_item_json(&located.dir)?;
         let mut changed = false;
@@ -3815,8 +3865,7 @@ impl Fullfold {
                 changed = true;
             }
         }
-        if !note.is_empty() && item.note.trim().is_empty() {
-            item.note = note.to_string();
+        if merge_note_text(&mut item.note, note) {
             changed = true;
         }
         if item.status == ItemStatus::Inbox && !item.folders.is_empty() {
@@ -3824,14 +3873,14 @@ impl Fullfold {
             changed = true;
         }
         if !changed {
-            return Ok(());
+            return Ok(warnings);
         }
         let was_dirty = self.mark_dirty()?;
         attach_video_metadata(&located.dir, &mut item, &payload.effective_videos())?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, false)?;
         self.finish_mutation(was_dirty)?;
-        Ok(())
+        Ok(warnings)
     }
 
     /// 「强制重抓」：正文相同（重复）时只补上次没抓到的图片/快照与分类标签，
@@ -3868,6 +3917,10 @@ impl Fullfold {
             ));
         }
         let source_url = payload.source.url.trim();
+        let mut report = CaptureReport::default();
+        if let Some(warning) = article_source_warning(source_url) {
+            push_capture_warning(&mut report.warnings, warning);
+        }
         // 在同卷独立目录组装整套新资源（先复制旧文件，再覆盖本次抓到的资源），
         // 全部校验通过后才以目录切换提交，失败/崩溃不会留下「新正文 + 旧快照」拼接体。
         let stamp = crate::util::new_ulid();
@@ -3877,7 +3930,6 @@ impl Fullfold {
             path: stage_root.clone(),
         };
         crate::recapture::copy_tree(&located.dir.join("files"), &files)?;
-        let mut report = CaptureReport::default();
         let mut mapping: HashMap<String, String> = HashMap::new();
         let mut cover: Option<(String, u32, u32, Vec<String>)> = None;
         let mut inline_images: Vec<crate::model::ItemInlineImage> = Vec::new();
@@ -4145,15 +4197,15 @@ impl Fullfold {
                 item.tags.push(tag);
             }
         }
-        for folder in self.valid_capture_folders(&payload.folders)? {
+        let folders =
+            self.valid_capture_folders_with_warnings(&payload.folders, &mut report.warnings)?;
+        for folder in folders {
             if !item.folders.contains(&folder) {
                 item.folders.push(folder);
             }
         }
         let note = payload.note.trim();
-        if !note.is_empty() && item.note.trim().is_empty() {
-            item.note = note.to_string();
-        }
+        merge_note_text(&mut item.note, note);
         if item.status == ItemStatus::Inbox && !item.folders.is_empty() {
             item.status = ItemStatus::Filed;
         }
@@ -4678,7 +4730,7 @@ impl Fullfold {
         }
         let new_markdown = crate::chat::render_markdown(&merged);
         if appended == 0 && mapping.is_empty() && new_markdown == old_markdown {
-            self.apply_duplicate_article_meta_locked(existing, payload)?;
+            let warnings = self.apply_duplicate_article_meta_locked(existing, payload)?;
             progress(ImportProgress {
                 done: 1,
                 total: 1,
@@ -4689,6 +4741,7 @@ impl Fullfold {
             return Ok(CaptureReport {
                 duplicates: 1,
                 items: vec![existing.clone()],
+                warnings,
                 ..Default::default()
             });
         }
@@ -4717,15 +4770,15 @@ impl Fullfold {
                 item.tags.push(tag);
             }
         }
-        for folder in self.valid_capture_folders(&payload.folders)? {
+        let folders =
+            self.valid_capture_folders_with_warnings(&payload.folders, &mut report.warnings)?;
+        for folder in folders {
             if !item.folders.contains(&folder) {
                 item.folders.push(folder);
             }
         }
         let note = payload.note.trim();
-        if !note.is_empty() && item.note.trim().is_empty() {
-            item.note = note.to_string();
-        }
+        merge_note_text(&mut item.note, note);
         if item.status == ItemStatus::Inbox && !item.folders.is_empty() {
             item.status = ItemStatus::Filed;
         }
@@ -4767,6 +4820,7 @@ impl Fullfold {
             accepted: 1,
             failed: report.failed,
             items: vec![existing.clone()],
+            warnings: report.warnings,
             ..Default::default()
         })
     }
@@ -4891,6 +4945,8 @@ impl Fullfold {
             Some(norm) => norm.clone(),
             None => article::normalize_url(Some(source_url)),
         };
+        let (stored_source_url, source_warning) =
+            resolve_article_source_url(source_url, chat_source_url.as_deref());
         // 同对话 URL 原地续存：仅整场归档参与，优先匹配已存在的整场对话条目。
         if let Some(chat) = article.chat.as_ref()
             && chat.scope == "whole"
@@ -4942,7 +4998,11 @@ impl Fullfold {
                 if payload.refresh && article.chat.is_none() {
                     return self.refresh_duplicate_article(&existing, payload, resolved, progress);
                 }
-                self.apply_duplicate_article_meta_locked(&existing, payload)?;
+                let mut warnings =
+                    self.apply_duplicate_article_meta_locked(&existing, payload)?;
+                if let Some(warning) = source_warning.as_ref() {
+                    push_capture_warning(&mut warnings, warning.clone());
+                }
                 progress(ImportProgress {
                     done: 1,
                     total: 1,
@@ -4953,20 +5013,25 @@ impl Fullfold {
                 return Ok(CaptureReport {
                     duplicates: 1,
                     items: vec![existing],
+                    warnings,
                     ..Default::default()
                 });
             }
         }
 
         let tags = normalize_tags(&payload.tags);
-        let folders = self.valid_capture_folders(&payload.folders)?;
+        let mut report = CaptureReport::default();
+        if let Some(warning) = source_warning.as_ref() {
+            push_capture_warning(&mut report.warnings, warning.clone());
+        }
+        let folders =
+            self.valid_capture_folders_with_warnings(&payload.folders, &mut report.warnings)?;
         let note = payload.note.trim().to_string();
 
         let id = new_id("cap");
         let added_at = now_ms();
         let staged = StagedItem::new(&self.meta_dir, &id, "article-capture")?;
         let final_dir = item_dir(&self.root, added_at, &id);
-        let mut report = CaptureReport::default();
         let mut mapping: HashMap<String, String> = HashMap::new();
         let mut cover: Option<(String, u32, u32, Vec<String>)> = None;
         let mut moved = false;
@@ -5309,10 +5374,7 @@ impl Fullfold {
                 palette,
                 palette_version: palette::VERSION,
                 source_path: None,
-                source_url: match chat_source_url.as_deref() {
-                    Some(canonical) => clean_option(Some(canonical)),
-                    None => clean_option(Some(crate::article::clean_source_url(source_url).as_str())),
-                },
+                source_url: stored_source_url.clone(),
                 author: clean_option(payload.source.author.as_deref()),
                 published_at: clean_option(payload.source.published_at.as_deref()),
                 excerpt,
@@ -6465,6 +6527,56 @@ fn push_capture_warning(warnings: &mut Vec<String>, warning: impl Into<String>) 
     }
 }
 
+/// 文章来源为空或落在站点首页/列表页时的明确警告；不把列表页写进来源。
+fn article_source_warning(source_url: &str) -> Option<String> {
+    let trimmed = source_url.trim();
+    if trimmed.is_empty() {
+        return Some("未找到该文章对应的规范内容页，来源已留空".to_string());
+    }
+    if is_listing_or_home_source_url(trimmed) {
+        return Some("当前页面是站点首页或列表页，未找到该文章对应的规范内容页，来源已留空".to_string());
+    }
+    None
+}
+
+/// 重复保存备注合并：旧备注为空则写入；已有不同内容则追加，不丢新备注、重复保存幂等。
+fn merge_note_text(existing: &mut String, incoming: &str) -> bool {
+    let note = incoming.trim();
+    if note.is_empty() {
+        return false;
+    }
+    let current = existing.trim();
+    if current.is_empty() {
+        *existing = note.to_string();
+        return true;
+    }
+    if current == note || current.contains(note) {
+        return false;
+    }
+    *existing = format!("{current}\n\n{note}");
+    true
+}
+
+fn resolve_article_source_url(
+    raw: &str,
+    chat_source_url: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    if let Some(canonical) = chat_source_url {
+        return (clean_option(Some(canonical)), None);
+    }
+    if let Some(warning) = article_source_warning(raw) {
+        return (None, Some(warning));
+    }
+    let cleaned = crate::article::clean_source_url(raw);
+    if cleaned.is_empty() {
+        return (
+            None,
+            Some("未找到该文章对应的规范内容页，来源已留空".to_string()),
+        );
+    }
+    (Some(cleaned), None)
+}
+
 fn is_unsplash_work_path(path: &str) -> bool {
     let trimmed = path.trim_start_matches('/');
     let first = trimmed.split('/').next().unwrap_or("");
@@ -6605,7 +6717,7 @@ fn is_byline_caption(value: &str) -> bool {
         || normalized.starts_with("photographer:")
         || normalized.starts_with("author:")
         || normalized.starts_with("photo by ")
-        || normalized.starts_with("by ")
+        || normalized.starts_with("by @")
 }
 
 fn clear_title_candidate(value: &str, author: Option<&str>) -> Option<String> {
@@ -6725,16 +6837,8 @@ fn merge_duplicate_image_fields(
             changed = true;
         }
     }
-    let note = note.trim();
-    if !note.is_empty() {
-        let existing = item.note.trim();
-        if existing.is_empty() {
-            item.note = note.to_string();
-            changed = true;
-        } else if existing != note && !existing.contains(note) {
-            item.note = format!("{existing}\n\n{note}");
-            changed = true;
-        }
+    if merge_note_text(&mut item.note, note) {
+        changed = true;
     }
     if item.status == ItemStatus::Inbox && !item.folders.is_empty() {
         item.status = ItemStatus::Filed;

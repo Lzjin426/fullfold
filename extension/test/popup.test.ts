@@ -74,6 +74,7 @@ interface Control {
   previewInfo?: Record<string, unknown> | null;
   pageUrl?: string;
   siteProbe?: Record<string, unknown> | null;
+  siteExcerpt?: string | null;
   xTweetBody?: unknown;
   xTweetBodies?: Record<string, unknown>;
   articleInlineImages?: string[];
@@ -236,6 +237,7 @@ function installChrome(control: Control): void {
               result: {
                 pageUrl: control.pageUrl ?? 'https://example.com/post',
                 pageTitle: '示例文章',
+                ...(control.siteExcerpt ? { excerpt: control.siteExcerpt } : {}),
                 images: control.siteImages ?? control.images,
               },
             },
@@ -1335,6 +1337,72 @@ describe('弹窗：三站点主动适配', () => {
     click('save-article-btn');
     await vi.waitFor(() => expect(control.captureBodies?.[0]?.kind).toBe('images'), { timeout: 5000 });
     expect(control.captureCalls).toBe(1);
+  });
+
+  it('详情单图保存与挑图画廊消息都携带站点摘要 excerpt', async () => {
+    const detail = newControl({
+      pageUrl: 'https://unsplash.com/photos/canal-MR5PWA0d8Ic',
+      images: [{ ...pageImages(1)[0], url: 'https://images.unsplash.com/photo-1' }],
+      captureBodies: [],
+      siteExcerpt: 'Evening canal',
+      siteProbe: { siteId: 'unsplash', pageKind: 'photo', siteLabel: 'unsplash', description: '', badgeText: 'unsplash' },
+    });
+    await loadPopup(detail);
+    click('save-article-btn');
+    await vi.waitFor(() => expect(detail.captureBodies?.[0]?.kind).toBe('images'), { timeout: 5000 });
+    expect((detail.captureBodies?.[0]?.source as Record<string, unknown>).excerpt).toBe('Evening canal');
+
+    document.body.innerHTML = '';
+    const listImages = pageImages(2).map((image, index) => ({
+      ...image,
+      url: `https://images.unsplash.com/photo-list-${index}`,
+    }));
+    const list = newControl({
+      pageUrl: 'https://unsplash.com/s/photos/canal',
+      images: listImages,
+      captureBodies: [],
+      siteExcerpt: 'List description',
+      siteProbe: { siteId: 'unsplash', pageKind: 'gallery', siteLabel: 'unsplash', description: '', badgeText: 'unsplash' },
+    });
+    await loadPopup(list);
+    vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    click('open-gallery');
+    await vi.waitFor(
+      () => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(2),
+      { timeout: 4000 },
+    );
+    click('pick-view-all');
+    await vi.waitFor(
+      () => expect(list.contentMessages?.some((item) => item.message.type === 'fullfold-open-gallery')).toBe(true),
+      { timeout: 4000 },
+    );
+    const openMsg = list.contentMessages?.find((item) => item.message.type === 'fullfold-open-gallery')?.message;
+    expect(openMsg?.excerpt).toBe('List description');
+  });
+
+  it('列表快选保存携带站点摘要 excerpt', async () => {
+    const listImages = pageImages(2).map((image, index) => ({
+      ...image,
+      url: `https://images.unsplash.com/photo-list-${index}`,
+    }));
+    const control = newControl({
+      pageUrl: 'https://unsplash.com/s/photos/canal',
+      images: listImages,
+      captureBodies: [],
+      siteExcerpt: 'List description',
+      siteProbe: { siteId: 'unsplash', pageKind: 'gallery', siteLabel: 'unsplash', description: '', badgeText: 'unsplash' },
+    });
+    await loadPopup(control);
+    click('open-gallery');
+    await vi.waitFor(
+      () => expect(document.querySelectorAll('#pick-grid .pick-item')).toHaveLength(2),
+      { timeout: 4000 },
+    );
+    document.querySelector<HTMLButtonElement>('#pick-grid .pick-item')!.click();
+    click('save-article-btn');
+    await vi.waitFor(() => expect(control.captureCalls).toBe(1), { timeout: 6000 });
+    const body = control.captureBodies?.[0] as { source?: Record<string, unknown> };
+    expect(body.source?.excerpt).toBe('List description');
   });
 
   it('详情没有原图时不提交文章或图片', async () => {

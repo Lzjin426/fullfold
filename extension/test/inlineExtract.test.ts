@@ -14,6 +14,7 @@ import {
   runInlineExtraction,
 } from '../src/lib/inlineExtract';
 import { buildArticlePayload, buildExtractedArticlePayload, sourceFromPage } from '../src/lib/payload';
+import { buildXArticleLongformPage, X_ARTICLE_TITLE } from './capture-quality/x-fixtures';
 
 function parse(html: string): Document {
   return new DOMParser().parseFromString(
@@ -158,6 +159,30 @@ describe('X 页内一键提取', () => {
     if (failed.ok) return;
     expect(failed.error).toBe(INLINE_X_COLLAPSED_MESSAGE);
     expect(failed.error).toContain('内容已折叠，请点进原帖后一键收全');
+  });
+
+  it('x.com/home 上的长文章 DOM：来源留空并给明确警告，不回填列表页', async () => {
+    const doc = parse(buildXArticleLongformPage());
+    const selector = mark(doc, 'article[data-testid="tweet"]');
+    const result = await runInlineExtraction(doc, window, {
+      site: 'x',
+      kind: 'x-tweet',
+      selector,
+      pageUrl: 'https://x.com/home',
+      pageTitle: 'Home / X',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.article.title).toBe(X_ARTICLE_TITLE);
+    expect(result.article.sourceUrl).toBe('');
+    expect(result.url).toBe('');
+    expect(result.article.snapshotHtml ?? '').not.toContain('x.com/home');
+    const payload = buildExtractedArticlePayload(
+      result.article,
+      { url: 'https://x.com/home', title: 'Home / X' },
+      { url: 'https://x.com/home', title: 'Home / X' },
+    );
+    expect(payload.source.url).toBe('');
   });
 
   it('X Article 卡片不尝试保存半截并给出折叠提示', async () => {
