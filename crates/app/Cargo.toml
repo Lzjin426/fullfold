@@ -98,15 +98,20 @@ objc = "0.2.7"
 # macOS 网页快照冻结帧 / PDF 打印主线程调用：与 wry 0.53.5 共用同一批 objc2 / block2 版本，不引入新外部 crate。
 objc2 = "0.6.5"
 block2 = "0.6.2"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSGraphicsContext", "NSImage", "NSImageRep", "NSColor", "NSView", "NSPrintInfo", "NSPrintOperation", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSColor", "NSResponder", "NSView", "NSWindow", "NSPrintInfo", "NSPrintOperation", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
+    "block2",
+    "NSDate",
     "NSError",
+    "NSGeometry",
     "NSString",
     "NSArray",
     "NSDictionary",
+    "NSRunLoop",
+    "NSTimer",
     "NSURL",
     "NSValue",
 ] }
