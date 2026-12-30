@@ -2,16 +2,89 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SNAPSHOT_COPY_PREFIX: &str = "fullfold-snapshot-open-";
 const LEGACY_SNAPSHOT_FILE_PREFIX: &str = "fullfold-snapshot-";
 const CLEANUP_DELAY: Duration = Duration::from_secs(30);
+const STALE_COPY_AGE: Duration = Duration::from_secs(10 * 60);
 
 static COPY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+fn now_epoch_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_millis())
+        .unwrap_or(0)
+}
+
+fn process_copy_stamp() -> u128 {
+    static STAMP: OnceLock<u128> = OnceLock::new();
+    *STAMP.get_or_init(now_epoch_ms)
+}
+
+fn process_copy_dir_name() -> String {
+    format!(
+        "{SNAPSHOT_COPY_PREFIX}{}-{}",
+        std::process::id(),
+        process_copy_stamp()
+    )
+}
+
 fn process_copy_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("{SNAPSHOT_COPY_PREFIX}{}", std::process::id()))
+    std::env::temp_dir().join(process_copy_dir_name())
+}
+
+fn entry_is_older_than(path: &Path, age: Duration) -> bool {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|elapsed| elapsed >= age)
+}
+
+fn copy_dir_timestamp(name: &str) -> Option<u128> {
+    let rest = name.strip_prefix(SNAPSHOT_COPY_PREFIX)?;
+    let (pid, stamp) = rest.rsplit_once('-')?;
+    if pid.is_empty() || !pid.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    stamp.parse::<u128>().ok()
+}
+
+#[cfg(unix)]
+fn create_private_copy_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn create_private_copy_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+#[cfg(unix)]
+fn write_private_copy(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all().ok();
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_private_copy(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, bytes)
 }
 
 fn remove_copy_entry(path: &Path) {
@@ -22,9 +95,12 @@ fn remove_copy_entry(path: &Path) {
     }
 }
 
-/// 启动/再次外开时回收其他进程遗留的旧式快照临时文件与目录，避免 token 副本滞留。
+/// 启动/再次外开时回收超过年龄阈值且无活跃标记的其他进程副本，避免与并发实例互删
+/// 刚创建但浏览器尚未读取的临时文件，同时防止崩溃残留 token 副本无限滞留。
 pub(crate) fn cleanup_stale_snapshot_open_copies() {
-    let current_name = format!("{SNAPSHOT_COPY_PREFIX}{}", std::process::id());
+    let current_name = process_copy_dir_name();
+    let now_ms = now_epoch_ms();
+    let stale_ms = STALE_COPY_AGE.as_millis();
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
     };
@@ -33,10 +109,19 @@ pub(crate) fn cleanup_stale_snapshot_open_copies() {
         if name == current_name {
             continue;
         }
+        if let Some(stamp_ms) = copy_dir_timestamp(&name) {
+            if now_ms.saturating_sub(stamp_ms) < stale_ms {
+                continue;
+            }
+            remove_copy_entry(&entry.path());
+            continue;
+        }
         if name.starts_with(SNAPSHOT_COPY_PREFIX)
             || (name.starts_with(LEGACY_SNAPSHOT_FILE_PREFIX) && name.ends_with(".html"))
         {
-            remove_copy_entry(&entry.path());
+            if entry_is_older_than(&entry.path(), STALE_COPY_AGE) {
+                remove_copy_entry(&entry.path());
+            }
         }
     }
 }
@@ -71,14 +156,14 @@ pub(crate) fn sanitized_snapshot_open_path(path: &Path) -> Result<PathBuf, Strin
         .map_err(|err| format!("读取快照失败：{err}"))?;
     let cleaned = fullfold_core::sanitize_public_snapshot_html(&html);
     let dir = process_copy_dir();
-    std::fs::create_dir_all(&dir).map_err(|err| format!("创建快照临时目录失败：{err}"))?;
+    create_private_copy_dir(&dir).map_err(|err| format!("创建快照临时目录失败：{err}"))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_nanos())
         .unwrap_or(0);
     let counter = COPY_COUNTER.fetch_add(1, Ordering::Relaxed);
     let temp = dir.join(format!("snapshot-{stamp}-{counter}.html"));
-    if let Err(err) = std::fs::write(&temp, cleaned.as_bytes()) {
+    if let Err(err) = write_private_copy(&temp, cleaned.as_bytes()) {
         let _ = std::fs::remove_file(&temp);
         return Err(format!("写入快照临时副本失败：{err}"));
     }

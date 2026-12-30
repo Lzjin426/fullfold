@@ -68,16 +68,13 @@ fn is_sensitive_xsec_param(key: &str) -> bool {
 pub(crate) enum ParamDropMode {
     None,
     Sensitive,
-    SensitiveOnce,
     Tracking,
 }
 
 pub(crate) fn should_drop_param_key(key: &str, mode: ParamDropMode) -> bool {
     match mode {
         ParamDropMode::None => false,
-        ParamDropMode::Sensitive | ParamDropMode::SensitiveOnce => {
-            is_sensitive_xsec_param(key)
-        }
+        ParamDropMode::Sensitive => is_sensitive_xsec_param(key),
         ParamDropMode::Tracking => is_tracking_param(key),
     }
 }
@@ -367,6 +364,30 @@ fn html_named_entity(name: &str) -> Option<char> {
         "sol" => Some('/'),
         _ => None,
     }
+}
+
+fn html_entity_at(raw: &str, pos: usize) -> Option<(char, usize)> {
+    if raw.as_bytes().get(pos) != Some(&b'&') {
+        return None;
+    }
+    let tail = &raw[pos + 1..];
+    if let Some((ch, consumed)) = html_numeric_entity(tail) {
+        return Some((ch, 1 + consumed));
+    }
+    let semi = tail.find(';').filter(|index| *index <= 32)?;
+    html_named_entity(&tail[..semi]).map(|ch| (ch, 1 + semi + 1))
+}
+
+fn ends_with_html_entity(value: &str) -> bool {
+    let Some(pos) = value.rfind('&') else {
+        return false;
+    };
+    let tail = &value[pos + 1..];
+    if let Some((_, consumed)) = html_numeric_entity(tail) {
+        return consumed == tail.len();
+    }
+    tail.strip_suffix(';')
+        .is_some_and(|name| html_named_entity(name).is_some())
 }
 
 fn hex_nibble(byte: u8) -> Option<u8> {
@@ -711,6 +732,9 @@ fn scan_url_end(raw: &str, start: usize, quote: Option<QuoteTerminator>) -> (usi
             ch,
             '.' | ',' | '!' | '?' | ';' | ':' | '_' | '~' | '*'
         ) {
+            if ch == ';' && ends_with_html_entity(&raw[start..suffix_start]) {
+                break;
+            }
             suffix_start -= ch.len_utf8();
         } else {
             break;
@@ -735,7 +759,7 @@ fn scrub_nested_query_value(
     if layered != raw {
         return (layered, true);
     }
-    if matches!(mode, ParamDropMode::None | ParamDropMode::SensitiveOnce) {
+    if mode == ParamDropMode::None {
         return (raw.to_string(), false);
     }
     let mut current = raw.to_string();
@@ -774,24 +798,38 @@ fn scrub_query_parts(raw: &str, mode: ParamDropMode, depth: usize) -> (String, b
     if raw.is_empty() {
         return (String::new(), false);
     }
-    let mut tokens: Vec<(&str, char)> = Vec::new();
-    let mut part_start = 0usize;
-    let mut sep_before = '\0';
-    for (index, byte) in raw.bytes().enumerate() {
-        if byte == b'&' || byte == b';' {
-            tokens.push((&raw[part_start..index], sep_before));
-            sep_before = byte as char;
-            part_start = index + 1;
+    let bytes = raw.as_bytes();
+    let mut tokens: Vec<(&str, &str)> = Vec::new();
+    let mut token_start = 0usize;
+    let mut sep_before = "";
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        if let Some((ch, len)) = html_entity_at(raw, pos) {
+            if ch == '&' {
+                tokens.push((&raw[token_start..pos], sep_before));
+                sep_before = &raw[pos..pos + len];
+                pos += len;
+                token_start = pos;
+                continue;
+            }
+            pos += len;
+            continue;
         }
+        if bytes[pos] == b'&' || bytes[pos] == b';' {
+            tokens.push((&raw[token_start..pos], sep_before));
+            sep_before = &raw[pos..pos + 1];
+            pos += 1;
+            token_start = pos;
+            continue;
+        }
+        pos += 1;
     }
-    tokens.push((&raw[part_start..], sep_before));
+    tokens.push((&raw[token_start..], sep_before));
 
-    let mut kept: Vec<(String, char)> = Vec::new();
+    let mut kept: Vec<(String, &str)> = Vec::new();
     let mut changed = false;
-    let mut once_sensitive_dropped = false;
     for (part, sep_before) in tokens {
         if part.is_empty() {
-            kept.push((String::new(), sep_before));
             continue;
         }
         let (key_raw, value_raw) = match part.find('=') {
@@ -800,19 +838,7 @@ fn scrub_query_parts(raw: &str, mode: ParamDropMode, depth: usize) -> (String, b
         };
         if mode != ParamDropMode::None {
             let key = decode_key_for_match(key_raw);
-            let drop_key = if mode == ParamDropMode::SensitiveOnce {
-                let has_outer_suffix = value_raw
-                    .is_some_and(|value| value.contains('?') || value.contains('#'));
-                if is_sensitive_xsec_param(&key) && !once_sensitive_dropped && !has_outer_suffix {
-                    once_sensitive_dropped = true;
-                    true
-                } else {
-                    false
-                }
-            } else {
-                should_drop_param_key(&key, mode)
-            };
-            if drop_key {
+            if should_drop_param_key(&key, mode) {
                 changed = true;
                 continue;
             }
@@ -823,15 +849,10 @@ fn scrub_query_parts(raw: &str, mode: ParamDropMode, depth: usize) -> (String, b
             kept.push((direct_part, sep_before));
             continue;
         }
-        let nested_mode = if mode == ParamDropMode::SensitiveOnce {
-            ParamDropMode::None
-        } else {
-            mode
-        };
         match value_raw {
             Some(value) => {
                 let (cleaned_value, value_changed) =
-                    scrub_nested_query_value(value, depth + 1, nested_mode);
+                    scrub_nested_query_value(value, depth + 1, mode);
                 if value_changed {
                     changed = true;
                     kept.push((format!("{key_raw}={cleaned_value}"), sep_before));
@@ -841,7 +862,7 @@ fn scrub_query_parts(raw: &str, mode: ParamDropMode, depth: usize) -> (String, b
             }
             None => {
                 let (cleaned_part, part_changed) =
-                    scrub_nested_query_value(part, depth + 1, nested_mode);
+                    scrub_nested_query_value(part, depth + 1, mode);
                 if part_changed {
                     changed = true;
                     kept.push((cleaned_part, sep_before));
@@ -860,7 +881,7 @@ fn scrub_query_parts(raw: &str, mode: ParamDropMode, depth: usize) -> (String, b
             continue;
         }
         if !out.is_empty() {
-            out.push(if sep_before == '\0' { '&' } else { sep_before });
+            out.push_str(if sep_before.is_empty() { "&" } else { sep_before });
         }
         out.push_str(&part);
     }
@@ -1097,9 +1118,20 @@ fn collect_query_param_deletions(
     let bytes = decoded.as_bytes();
     let mut tokens: Vec<(usize, usize, Option<usize>)> = Vec::new();
     let mut part_start = content_start;
-    let mut sep_start = None;
+    let mut sep_start: Option<usize> = None;
     let mut i = content_start;
     while i < content_end {
+        if let Some((ch, len)) = html_entity_at(decoded, i).filter(|(_, len)| i + *len <= content_end) {
+            if ch == '&' {
+                tokens.push((part_start, i, sep_start));
+                sep_start = Some(i);
+                i += len;
+                part_start = i;
+                continue;
+            }
+            i += len;
+            continue;
+        }
         if bytes[i] == b'&' || bytes[i] == b';' {
             tokens.push((part_start, i, sep_start));
             sep_start = Some(i);
@@ -1112,7 +1144,6 @@ fn collect_query_param_deletions(
         return;
     }
     let mut dropped = vec![false; tokens.len()];
-    let mut once_sensitive_dropped = false;
     for (index, (start, end, _)) in tokens.iter().enumerate() {
         if *start >= *end {
             dropped[index] = true;
@@ -1124,20 +1155,7 @@ fn collect_query_param_deletions(
             None => part,
         };
         let key = decode_key_for_match(key);
-        let drop = if mode == ParamDropMode::SensitiveOnce {
-            let has_outer_suffix = part
-                .find('=')
-                .is_some_and(|eq| part[eq + 1..].contains('?') || part[eq + 1..].contains('#'));
-            if is_sensitive_xsec_param(&key) && !once_sensitive_dropped && !has_outer_suffix {
-                once_sensitive_dropped = true;
-                true
-            } else {
-                false
-            }
-        } else {
-            should_drop_param_key(&key, mode)
-        };
-        if drop {
+        if should_drop_param_key(&key, mode) {
             dropped[index] = true;
         }
     }
@@ -1192,18 +1210,26 @@ fn collect_decoded_candidate_redactions(
     end: usize,
     depth: usize,
     out: &mut Vec<(usize, usize)>,
+    allow_bare: bool,
 ) {
     if depth > 30 || start >= end {
         return;
     }
     let candidate = &decoded[start..end];
     let lower = candidate.to_ascii_lowercase();
-    let rest_rel = if candidate.starts_with("//") {
-        2usize
+    let single_slash = candidate.starts_with('/') && !candidate.starts_with("//");
+    let (rest_rel, bare) = if candidate.starts_with("//") {
+        (2usize, false)
     } else if lower.starts_with("http://") {
-        7usize
+        (7usize, false)
     } else if lower.starts_with("https://") {
-        8usize
+        (8usize, false)
+    } else if lower.starts_with("https:/") {
+        (7usize, false)
+    } else if lower.starts_with("http:/") {
+        (6usize, false)
+    } else if single_slash {
+        (1usize, false)
     } else if let Some(pos) = candidate.find("://") {
         let scheme = &candidate[..pos];
         if scheme.is_empty()
@@ -1214,7 +1240,9 @@ fn collect_decoded_candidate_redactions(
         {
             return;
         }
-        pos + 3
+        (pos + 3, false)
+    } else if allow_bare {
+        (0usize, true)
     } else {
         return;
     };
@@ -1222,22 +1250,30 @@ fn collect_decoded_candidate_redactions(
     if rest_start >= end {
         return;
     }
-    let authority_end_rel = decoded[rest_start..end]
-        .find(['/', '?', '#', '\\'])
-        .unwrap_or(end - rest_start);
-    let authority_end = rest_start + authority_end_rel;
+    let authority_end = find_raw_delimiter_outside_entities(
+        &decoded[rest_start..end],
+        &['/', '?', '#', '\\'],
+    )
+    .map(|rel| rest_start + rel)
+    .unwrap_or(end);
     let authority = &decoded[rest_start..authority_end];
     let host_class = classify_host(extract_host_raw(authority));
+    if (bare || single_slash) && host_class != HostClass::Xhs {
+        return;
+    }
     let mut before_fragment_end = end;
     let mut fragment: Option<(usize, usize)> = None;
-    if let Some(rel) = decoded[authority_end..end].find('#') {
+    if let Some(rel) = find_raw_delimiter_outside_entities(&decoded[authority_end..end], &['#']) {
         let hash = authority_end + rel;
         before_fragment_end = hash;
         fragment = Some((hash + 1, end));
     }
     let mut path_end = before_fragment_end;
     let mut query: Option<(usize, usize)> = None;
-    if let Some(rel) = decoded[authority_end..before_fragment_end].find('?') {
+    if let Some(rel) = find_raw_delimiter_outside_entities(
+        &decoded[authority_end..before_fragment_end],
+        &['?'],
+    ) {
         let question = authority_end + rel;
         path_end = question;
         query = Some((question + 1, before_fragment_end));
@@ -1247,7 +1283,7 @@ fn collect_decoded_candidate_redactions(
     let mode = match host_class {
         HostClass::Xhs => ParamDropMode::Tracking,
         HostClass::Uncertain => ParamDropMode::Sensitive,
-        HostClass::Other if path_mentions => ParamDropMode::SensitiveOnce,
+        HostClass::Other if path_mentions => ParamDropMode::Sensitive,
         HostClass::Other => ParamDropMode::None,
     };
     if mode == ParamDropMode::None {
@@ -1309,6 +1345,19 @@ fn collect_decoded_url_redactions_origin(
     let bytes = decoded.as_bytes();
     let lower = decoded.to_ascii_lowercase();
     let lower_bytes = lower.as_bytes();
+    let allowed_for = |st: usize, candidate_end: usize| -> bool {
+        match origin {
+            Some((raw, map)) if st < candidate_end && candidate_end <= map.len() => {
+                let raw_start = map[st].start;
+                let raw_end = map[candidate_end - 1].end;
+                raw_end > raw_start
+                    && raw
+                        .get(raw_start..raw_end)
+                        .is_some_and(|slice| slice.contains('\\'))
+            }
+            _ => true,
+        }
+    };
     let mut i = 0usize;
     while i < bytes.len() {
         let mut start = None;
@@ -1322,10 +1371,28 @@ fn collect_decoded_url_redactions_origin(
             && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
         {
             start = Some(i);
+        } else if i + 7 <= bytes.len()
+            && &lower_bytes[i..i + 7] == b"https:/"
+            && !(i + 8 <= bytes.len() && &lower_bytes[i..i + 8] == b"https://")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            start = Some(i);
+        } else if i + 6 <= bytes.len()
+            && &lower_bytes[i..i + 6] == b"http:/"
+            && !(i + 7 <= bytes.len() && &lower_bytes[i..i + 7] == b"http://")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            start = Some(i);
         } else if i + 2 < bytes.len()
             && bytes[i] == b'/'
             && bytes[i + 1] == b'/'
             && bytes[i + 2] != b'/'
+        {
+            start = Some(i);
+        } else if i + 1 < bytes.len()
+            && bytes[i] == b'/'
+            && bytes[i + 1] != b'/'
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
         {
             start = Some(i);
         }
@@ -1333,23 +1400,52 @@ fn collect_decoded_url_redactions_origin(
             let (suffix_start, _) =
                 scan_url_end(decoded, st, quote_terminator_before(decoded, st));
             let candidate_end = suffix_start.max(st + 1).min(bytes.len());
-            let allowed = match origin {
-                Some((raw, map)) if st < candidate_end && candidate_end <= map.len() => {
-                    let raw_start = map[st].start;
-                    let prefix_end = (st + 24).min(candidate_end);
-                    let raw_end = map[prefix_end - 1].end;
-                    raw_end > raw_start
-                        && raw
-                            .get(raw_start..raw_end)
-                            .is_some_and(|slice| slice.contains('\\'))
-                }
-                _ => true,
-            };
-            if allowed {
-                collect_decoded_candidate_redactions(decoded, st, candidate_end, depth + 1, out);
+            if allowed_for(st, candidate_end) {
+                collect_decoded_candidate_redactions(decoded, st, candidate_end, depth + 1, out, false);
             }
         }
         i += 1;
+    }
+    // Bare XHS hosts in decoded layers (including trailing dot/port and mixed encodings).
+    let needle = "xiaohongshu.com";
+    let mut search = 0usize;
+    while search + needle.len() <= lower_bytes.len() {
+        let Some(rel) = lower[search..].find(needle) else {
+            break;
+        };
+        let at = search + rel;
+        let mut host_start = at;
+        while host_start > 0 {
+            let prev = bytes[host_start - 1];
+            if prev.is_ascii_alphanumeric() || matches!(prev, b'.' | b'-' | b'_' | b'%') {
+                host_start -= 1;
+            } else {
+                break;
+            }
+        }
+        if host_start > 0 {
+            let prev = bytes[host_start - 1];
+            if prev.is_ascii_alphanumeric()
+                || matches!(prev, b'/' | b':' | b'@' | b'.' | b'-' | b'_' | b'%')
+            {
+                search = at + needle.len();
+                continue;
+            }
+        }
+        let quote = quote_terminator_before(decoded, host_start);
+        let (suffix_start, _) = scan_url_end(decoded, host_start, quote);
+        let candidate_end = suffix_start.max(host_start + 1).min(bytes.len());
+        if allowed_for(host_start, candidate_end) {
+            collect_decoded_candidate_redactions(
+                decoded,
+                host_start,
+                candidate_end,
+                depth + 1,
+                out,
+                true,
+            );
+        }
+        search = at + needle.len();
     }
 }
 
@@ -1459,25 +1555,6 @@ fn scrub_layered_percent_urls_with(
     apply_raw_spans(raw, raw_spans)
 }
 
-fn find_entity_form_ci(raw: &str, forms: &[&str]) -> Option<String> {
-    let bytes = raw.as_bytes();
-    for form in forms {
-        let needle = form.as_bytes();
-        if needle.is_empty() || bytes.len() < needle.len() {
-            continue;
-        }
-        for index in 0..=bytes.len() - needle.len() {
-            if bytes[index..index + needle.len()]
-                .iter()
-                .zip(needle.iter())
-                .all(|(left, right)| left.eq_ignore_ascii_case(right))
-            {
-                return Some(raw[index..index + needle.len()].to_string());
-            }
-        }
-    }
-    None
-}
 
 fn percent_encode_all_bytes(input: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -1551,6 +1628,46 @@ fn is_encoded_candidate_boundary(raw: &str, pos: usize) -> bool {
     !(prev.is_ascii_alphanumeric() || prev == b'%' || prev == b'.')
 }
 
+fn prefix_cleanable_candidate(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("http:/")
+        || lower.starts_with("https:/")
+        || text.starts_with("//")
+    {
+        return true;
+    }
+    let rest = text.strip_prefix('/').unwrap_or(text);
+    let end = rest
+        .find(['/', '?', '#', '\\', ' ', '"', '\'', '<', '>', '`', '|'])
+        .unwrap_or(rest.len());
+    if end == 0 {
+        return false;
+    }
+    let authority = &rest[..end];
+    classify_host(extract_host_raw(authority)) == HostClass::Xhs
+}
+
+fn decoded_prefix_cleanable(raw: &str, start: usize) -> bool {
+    let mut end = (start + 512).min(raw.len());
+    while end > start && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut current = decode_html_entities(&raw[start..end]);
+    for _ in 0..12 {
+        if prefix_cleanable_candidate(&current) {
+            return true;
+        }
+        let next = percent_decode_once(&current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    false
+}
+
 fn scrub_encoded_candidates_top(raw: &str, depth: usize) -> String {
     if raw.len() < 5 || !raw.contains('%') || depth > 30 {
         return raw.to_string();
@@ -1562,21 +1679,61 @@ fn scrub_encoded_candidates_top(raw: &str, depth: usize) -> String {
     let mut i = 0usize;
     while i + 2 < bytes.len() {
         if bytes[i] != b'%'
-            || !is_encoded_candidate_boundary(raw, i)
             || hex_nibble(bytes[i + 1]).is_none()
             || hex_nibble(bytes[i + 2]).is_none()
         {
             i += 1;
             continue;
         }
-        let quote = quote_terminator_before(raw, i);
-        let (suffix_start, raw_end) = scan_url_end(raw, i, quote);
-        if suffix_start <= i {
+        let mut start = i;
+        if !is_encoded_candidate_boundary(raw, i) {
+            let mut j = i;
+            while j > 0 {
+                let prev = bytes[j - 1];
+                if prev.is_ascii_alphanumeric() || matches!(prev, b'.' | b'-' | b'_' | b'%') {
+                    j -= 1;
+                } else {
+                    break;
+                }
+            }
+            if j == i {
+                i += 1;
+                continue;
+            }
+            if j > 0 {
+                let before = bytes[j - 1];
+                if before.is_ascii_alphanumeric()
+                    || matches!(before, b'.' | b'-' | b'_' | b'%')
+                {
+                    i += 1;
+                    continue;
+                }
+            }
+            if !decoded_prefix_cleanable(raw, j) {
+                i += 1;
+                continue;
+            }
+            start = j;
+        }
+        let quote = quote_terminator_before(raw, start);
+        let (suffix_start, raw_end) = scan_url_end(raw, start, quote);
+        if suffix_start <= start {
             i += 1;
             continue;
         }
-        let candidate = &raw[i..suffix_start];
-        let suffix = &raw[suffix_start..raw_end];
+        let mut candidate_end = suffix_start;
+        let candidate_preview = &raw[start..suffix_start];
+        if let Some(sep_rel) = candidate_preview.find(['&', ';']) {
+            if !candidate_preview[..sep_rel].contains('?') {
+                candidate_end = start + sep_rel;
+            }
+        }
+        if candidate_end <= start {
+            i += 1;
+            continue;
+        }
+        let candidate = &raw[start..candidate_end];
+        let suffix = &raw[candidate_end..raw_end];
         let cleaned = if candidate.len() > TOP_ENCODED_MAPPING_LIMIT {
             clean_large_encoded_candidate(candidate, depth)
         } else {
@@ -1588,7 +1745,7 @@ fn scrub_encoded_candidates_top(raw: &str, depth: usize) -> String {
                 changed = true;
                 out.reserve(raw.len());
             }
-            out.push_str(&raw[cursor..i]);
+            out.push_str(&raw[cursor..start]);
             out.push_str(&cleaned);
             out.push_str(suffix);
             cursor = raw_end;
@@ -1649,9 +1806,21 @@ fn scrub_bare_xhs_hosts_top(raw: &str, depth: usize) -> String {
                 continue;
             }
         }
-        let host_end = i + HOST_NEEDLE.len();
+        let mut host_end = i + HOST_NEEDLE.len();
+        while host_end < bytes.len() && bytes[host_end] == b'.' {
+            host_end += 1;
+        }
+        if host_end < bytes.len() && bytes[host_end] == b':' {
+            let mut port_end = host_end + 1;
+            while port_end < bytes.len() && bytes[port_end].is_ascii_digit() {
+                port_end += 1;
+            }
+            if port_end > host_end + 1 {
+                host_end = port_end;
+            }
+        }
         let host = &raw[host_start..host_end];
-        if classify_host(host) != HostClass::Xhs {
+        if classify_host(extract_host_raw(host)) != HostClass::Xhs {
             i += HOST_NEEDLE.len();
             continue;
         }
@@ -1702,49 +1871,91 @@ fn scrub_bare_xhs_hosts_top(raw: &str, depth: usize) -> String {
 /// 清洗单个 URL 候选：接受任意 scheme（含 IDN/非 HTTP 外层以递归清洗内部嵌套）；
 /// 规范识别尾点/百分号/Unicode/大小写 XHS host；路径/query/fragment 全递归清洗；
 /// 未发生更改返回 `None`。
-fn clean_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> {
-    if candidate_raw.trim().is_empty() || depth > 30 {
-        return None;
-    }
-    let decoded = decode_html_entities(candidate_raw);
-    let lower = decoded.to_ascii_lowercase();
-    let (prefix, rest) = if let Some(after) = decoded.strip_prefix("//") {
-        ("//".to_string(), after)
-    } else if lower.starts_with("https%3a//") {
-        ("https://".to_string(), &decoded["https%3a//".len()..])
-    } else if lower.starts_with("http%3a//") {
-        ("http://".to_string(), &decoded["http%3a//".len()..])
-    } else if let Some(pos) = decoded.find("://") {
-        let scheme = &decoded[..pos];
-        if scheme.is_empty()
-            || !scheme.as_bytes()[0].is_ascii_alphabetic()
-            || !scheme
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
-        {
-            return None;
+fn find_raw_delimiter_outside_entities(raw: &str, delims: &[char]) -> Option<usize> {
+    let mut index = 0usize;
+    while index < raw.len() {
+        if let Some((_, len)) = html_entity_at(raw, index) {
+            index += len;
+            continue;
         }
-        let lower_scheme = scheme.to_ascii_lowercase();
-        let prefix = if matches!(lower_scheme.as_str(), "http" | "https") {
-            format!("{lower_scheme}://")
-        } else {
-            format!("{scheme}://")
-        };
-        (prefix, &decoded[pos + 3..])
-    } else {
-        return None;
-    };
-    // 特殊 scheme 下反斜杠等同路径分隔；仍需保留原文路径中的反斜杠。
-    let authority_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+        let ch = raw[index..].chars().next()?;
+        if delims.contains(&ch) {
+            return Some(index);
+        }
+        index += ch.len_utf8();
+    }
+    None
+}
+
+fn split_raw_url_prefix(candidate: &str) -> Option<(String, &str)> {
+    if let Some(rest) = candidate.strip_prefix("//") {
+        return Some(("//".to_string(), rest));
+    }
+    let lower = candidate.to_ascii_lowercase();
+    if lower.starts_with("https:/") && !lower.starts_with("https://") {
+        return Some((candidate[..7].to_string(), &candidate[7..]));
+    }
+    if lower.starts_with("http:/") && !lower.starts_with("http://") {
+        return Some((candidate[..6].to_string(), &candidate[6..]));
+    }
+    if let Some(pos) = candidate.find("//") {
+        if pos > 0 && pos <= 48 {
+            let scheme_raw = &candidate[..pos];
+            let mut decoded = decode_html_entities(scheme_raw);
+            for _ in 0..4 {
+                let next = percent_decode_once(&decoded);
+                if next == decoded {
+                    break;
+                }
+                decoded = next;
+            }
+            let scheme = decoded.strip_suffix(':').unwrap_or(&decoded);
+            if !scheme.is_empty()
+                && scheme.as_bytes()[0].is_ascii_alphabetic()
+                && scheme
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+            {
+                return Some((candidate[..pos + 2].to_string(), &candidate[pos + 2..]));
+            }
+        }
+    }
+    if let Some(pos) = candidate.find(":/") {
+        if pos > 0 && pos <= 48 {
+            let scheme_raw = &candidate[..pos];
+            let mut decoded = decode_html_entities(scheme_raw);
+            for _ in 0..4 {
+                let next = percent_decode_once(&decoded);
+                if next == decoded {
+                    break;
+                }
+                decoded = next;
+            }
+            if !decoded.is_empty()
+                && decoded.as_bytes()[0].is_ascii_alphabetic()
+                && decoded
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+            {
+                return Some((candidate[..pos + 2].to_string(), &candidate[pos + 2..]));
+            }
+        }
+    }
+    None
+}
+
+fn clean_raw_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> {
+    let (prefix, rest) = split_raw_url_prefix(candidate_raw)?;
+    let authority_end = find_raw_delimiter_outside_entities(rest, &['/', '?', '#', '\\']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let host_class = classify_host(extract_host_raw(authority));
     let is_xhs = host_class == HostClass::Xhs;
     let after_authority = &rest[authority_end..];
-    let (before_fragment, fragment) = match after_authority.find('#') {
+    let (before_fragment, fragment) = match find_raw_delimiter_outside_entities(after_authority, &['#']) {
         Some(index) => (&after_authority[..index], Some(&after_authority[index + 1..])),
         None => (after_authority, None),
     };
-    let (path, query) = match before_fragment.find('?') {
+    let (path, query) = match find_raw_delimiter_outside_entities(before_fragment, &['?']) {
         Some(index) => (&before_fragment[..index], Some(&before_fragment[index + 1..])),
         None => (before_fragment, None),
     };
@@ -1764,15 +1975,12 @@ fn clean_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> {
         let changed = direct != path || layered != direct;
         (layered, changed)
     };
-    // 只有确认 XHS 才删全部追踪参数；不确定 host 仅对 xsec_token/xsec_source
-    // fail-closed；非 XHS 保留自身合法参数（即使含嵌套 XHS URL，也只递归清洗
-    // 嵌套子 URL 或路径内首个敏感 xsec 参数，不删外层 utm/share 等）。
     let drop_mode = if is_xhs {
         ParamDropMode::Tracking
     } else if host_class == HostClass::Uncertain {
         ParamDropMode::Sensitive
     } else if path_mentions_xhs {
-        ParamDropMode::SensitiveOnce
+        ParamDropMode::Sensitive
     } else {
         ParamDropMode::None
     };
@@ -1790,7 +1998,7 @@ fn clean_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> {
     if !changed {
         return None;
     }
-    let mut out = String::with_capacity(decoded.len());
+    let mut out = String::with_capacity(candidate_raw.len());
     out.push_str(&prefix);
     out.push_str(authority);
     out.push_str(&cleaned_path);
@@ -1806,27 +2014,14 @@ fn clean_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> {
         out.push('#');
         out.push_str(&f);
     }
-    let lower_raw = candidate_raw.to_ascii_lowercase();
-    if lower_raw.contains("&amp;") {
-        out = out.replace('&', "&amp;");
-    }
-    if lower_raw.contains("&quot;") || lower_raw.contains("&#34") {
-        out = out.replace('"', "&quot;");
-    }
-    if lower_raw.contains("&apos;") || lower_raw.contains("&#39") {
-        out = out.replace('\'', "&#39;");
-    }
-    if lower_raw.contains("&lt;") || lower_raw.contains("&#60") || lower_raw.contains("&#x3c") {
-        if let Some(form) = find_entity_form_ci(candidate_raw, &["&lt;", "&#60;", "&#x3c;"]) {
-            out = out.replace('<', &form);
-        }
-    }
-    if lower_raw.contains("&gt;") || lower_raw.contains("&#62") || lower_raw.contains("&#x3e") {
-        if let Some(form) = find_entity_form_ci(candidate_raw, &["&gt;", "&#62;", "&#x3e;"]) {
-            out = out.replace('>', &form);
-        }
-    }
     Some(out)
+}
+
+fn clean_url_candidate(candidate_raw: &str, depth: usize) -> Option<String> {
+    if candidate_raw.trim().is_empty() || depth > 30 {
+        return None;
+    }
+    clean_raw_url_candidate(candidate_raw, depth)
 }
 
 fn candidate_parses_as_url(raw_candidate: &str) -> bool {
@@ -1835,6 +2030,8 @@ fn candidate_parses_as_url(raw_candidate: &str) -> bool {
     if decoded.starts_with("//")
         || lower.starts_with("http://")
         || lower.starts_with("https://")
+        || lower.starts_with("http:/")
+        || lower.starts_with("https:/")
         || lower.starts_with("http%3a//")
         || lower.starts_with("https%3a//")
     {
@@ -1866,6 +2063,8 @@ fn clean_candidate_with_layers(candidate_raw: &str, depth: usize) -> Option<Stri
     if decoded_entities.starts_with("//")
         || lower.starts_with("http://")
         || lower.starts_with("https://")
+        || lower.starts_with("http:/")
+        || lower.starts_with("https:/")
         || lower.starts_with("http%3a//")
         || lower.starts_with("https%3a//")
     {
@@ -2016,7 +2215,11 @@ fn scrub_share_token_urls_in_text_depth(raw: &str, depth: usize) -> String {
 /// 扫描字符串中的所有 URL（含协议相对、实体/百分号编码 scheme、嵌套 URL、Markdown/HTML/CSS
 /// 属性与可见文本），仅替换小红书敏感参数与嵌套 URL 中的敏感参数；未命中内容逐字保留。
 pub(crate) fn scrub_share_token_urls_in_text(raw: &str) -> String {
-    let mut cleaned = scrub_share_token_urls_in_text_depth(raw, 0);
+    let mut cleaned = raw.to_string();
+    if cleaned.contains('\\') {
+        cleaned = scrub_escaped_urls(&cleaned, 0);
+    }
+    cleaned = scrub_share_token_urls_in_text_depth(&cleaned, 0);
     cleaned = scrub_encoded_candidates_top(&cleaned, 0);
     cleaned = scrub_bare_xhs_hosts_top(&cleaned, 0);
     if cleaned.contains('\\') {
@@ -2024,7 +2227,6 @@ pub(crate) fn scrub_share_token_urls_in_text(raw: &str) -> String {
     }
     cleaned
 }
-
 /// 对公开读取/展示/复制/快照应答的文本做统一脱敏（不写回磁盘原文件）。
 pub fn sanitize_public_text(raw: &str) -> String {
     scrub_share_token_urls_in_text(raw)
@@ -4688,12 +4890,12 @@ mod tests {
             (
                 "https&#58;//www.xiaohongshu.com/explore/64f1a2b3c4d5e6f708091a2b?xsec_token=TOK"
                     .to_string(),
-                note.to_string(),
+                "https&#58;//www.xiaohongshu.com/explore/64f1a2b3c4d5e6f708091a2b".to_string(),
             ),
             (
                 "https%3A//www.xiaohongshu.com/explore/64f1a2b3c4d5e6f708091a2b?xsec_token=TOK"
                     .to_string(),
-                note.to_string(),
+                "https%3A//www.xiaohongshu.com/explore/64f1a2b3c4d5e6f708091a2b".to_string(),
             ),
             (
                 "https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F64f1a2b3c4d5e6f708091a2b%3Fxsec_token%3DTOK"
@@ -5095,7 +5297,7 @@ mod tests {
             (
                 "NESTED_OUTER_XSEC",
                 format!("https://example.com/redirect/{clean}?xsec_token=SECRET_INNER&xsec_token=KEEP_OUTER?x"),
-                format!("https://example.com/redirect/{clean}?xsec_token=KEEP_OUTER?x"),
+                format!("https://example.com/redirect/{clean}"),
             ),
             (
                 "PATH_RAW_NESTED_OUTER_UTM",
@@ -5164,6 +5366,200 @@ mod tests {
             format!("{line_a}\n{clean_line_b}\n")
         );
         assert_eq!(scrub(line_a), line_a);
+    }
+
+    #[test]
+    fn scrub_round7_escape_origin_all_sensitive_encoded_bare_and_entities() {
+        let scrub = scrub_share_token_urls_in_text;
+        let id = "6b2a736d000000000902d745";
+        let clean = format!("https://www.xiaohongshu.com/explore/{id}");
+        let cases: Vec<(&str, String, String)> = vec![
+            (
+                "ESC_LATE_JSON",
+                format!(r"{clean}/some/very/long/path\u003fxsec_token\u003dSECRET_ESC_LATE"),
+                format!("{clean}/some/very/long/path"),
+            ),
+            (
+                "ESC_LATE_CSS",
+                format!(r"{clean}/some/very/long/path\3F xsec_token=SECRET_ESC_CSS"),
+                format!("{clean}/some/very/long/path"),
+            ),
+            (
+                "ESC_CSS_KEY",
+                format!(r"{clean}?xsec_token\3D SECRET_CSS_KEY"),
+                clean.clone(),
+            ),
+            (
+                "ESC_CSS_SHORT",
+                format!(r"{clean}\3F xsec_token=SECRET_ESC_SHORT"),
+                clean.clone(),
+            ),
+            (
+                "ESC_JSON_SHORT",
+                format!(r"{clean}\u003fxsec_token\u003dSECRET_JSON_SHORT"),
+                clean.clone(),
+            ),
+            (
+                "MULTI_XSEC",
+                format!("https://example.com/redirect/{clean}?xsec_token=SECRET_A&xsec_token=SECRET_B"),
+                format!("https://example.com/redirect/{clean}"),
+            ),
+            (
+                "MULTI_XSEC_FOO",
+                format!("https://example.com/redirect/{clean}?xsec_token=SECRET_A&foo=1&xsec_token=SECRET_B?x"),
+                format!("https://example.com/redirect/{clean}?foo=1"),
+            ),
+            (
+                "FIRST_SUFFIX",
+                format!("https://example.com/redirect/{clean}?xsec_token=SECRET_A?x&foo=1"),
+                format!("https://example.com/redirect/{clean}?foo=1"),
+            ),
+            (
+                "FIRST_SUFFIX_ONLY",
+                format!("https://example.com/redirect/{clean}?xsec_token=SECRET_A?x"),
+                format!("https://example.com/redirect/{clean}"),
+            ),
+            (
+                "MULTI_SRC",
+                format!("https://example.com/redirect/{clean}?xsec_token=SECRET_A&xsec_source=SECRET_SRC&foo=1&xsec_token=SECRET_B?x"),
+                format!("https://example.com/redirect/{clean}?foo=1"),
+            ),
+            (
+                "PATH_OUTER_UTM",
+                format!("https://example.com/redirect/{clean}?xsec_token=SECRET_PN&utm_source=outer_keep"),
+                format!("https://example.com/redirect/{clean}?utm_source=outer_keep"),
+            ),
+            (
+                "BARE_DOT",
+                format!("www.xiaohongshu.com./explore/{id}?xsec_token=SECRET_BD"),
+                format!("www.xiaohongshu.com./explore/{id}"),
+            ),
+            (
+                "BARE_PORT",
+                format!("www.xiaohongshu.com:443/explore/{id}?xsec_token=SECRET_BP"),
+                format!("www.xiaohongshu.com:443/explore/{id}"),
+            ),
+            (
+                "BARE_DOT_PORT",
+                format!("www.xiaohongshu.com.:443/explore/{id}?xsec_token=SECRET_BDP"),
+                format!("www.xiaohongshu.com.:443/explore/{id}"),
+            ),
+            (
+                "BARE_CASE_PORT",
+                format!("WWW.XIAOHONGSHU.COM:443/explore/{id}?xsec_token=SECRET_BCP"),
+                format!("WWW.XIAOHONGSHU.COM:443/explore/{id}"),
+            ),
+            (
+                "BARE_ENC_ALL",
+                format!("%77ww.xiaohongshu.com%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_BE"),
+                format!("%77ww.xiaohongshu.com%2Fexplore%2F{id}"),
+            ),
+            (
+                "BARE_ENC_DOTS",
+                format!("www%2Exiaohongshu%2Ecom%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_BED"),
+                format!("www%2Exiaohongshu%2Ecom%2Fexplore%2F{id}"),
+            ),
+            (
+                "MIXED_SCHEME",
+                format!("h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_HT"),
+                format!("h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}"),
+            ),
+            (
+                "MIXED_SCHEME2",
+                format!("ht%74ps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_HT2"),
+                format!("ht%74ps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{id}"),
+            ),
+            (
+                "MIXED_LITERAL",
+                format!("h%74tps://www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_HT3"),
+                format!("h%74tps://www.xiaohongshu.com/explore/{id}"),
+            ),
+            (
+                "ONE_SLASH",
+                format!("%2Fwww.xiaohongshu.com%2Fexplore%2F{id}%3Fxsec_token%3DSECRET_OS"),
+                format!("%2Fwww.xiaohongshu.com%2Fexplore%2F{id}"),
+            ),
+            (
+                "LIT_ONE_SLASH",
+                format!("https:/www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_LOS"),
+                format!("https:/www.xiaohongshu.com/explore/{id}"),
+            ),
+            (
+                "ENC_ONE_SLASH_SCHEME",
+                format!("https%3A%2Fwww.xiaohongshu.com/explore/{id}%3Fxsec_token%3DSECRET_EOSS"),
+                format!("https%3A%2Fwww.xiaohongshu.com/explore/{id}"),
+            ),
+            (
+                "SCHEME_ENTITY",
+                format!("https&#58;//www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_SE"),
+                format!("https&#58;//www.xiaohongshu.com/explore/{id}"),
+            ),
+            (
+                "SCHEME_PCT",
+                format!("https%3A//www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_SP"),
+                format!("https%3A//www.xiaohongshu.com/explore/{id}"),
+            ),
+            (
+                "ENTITY_MIX",
+                format!("{clean}?q=&#60;a&lt;b&xsec_token=SECRET_MIX"),
+                format!("{clean}?q=&#60;a&lt;b"),
+            ),
+            (
+                "ENTITY_ONLY",
+                format!("{clean}?xsec_token=SECRET_EO&q=&#60;"),
+                format!("{clean}?q=&#60;"),
+            ),
+            (
+                "ENTITY_AMP",
+                format!("{clean}?foo=1&amp;xsec_token=SECRET_AMP"),
+                format!("{clean}?foo=1"),
+            ),
+            (
+                "ENTITY_AMP2",
+                format!("{clean}?foo=1&amp;bar=2&amp;xsec_token=SECRET_AMP2"),
+                format!("{clean}?foo=1&amp;bar=2"),
+            ),
+        ];
+        for (name, input, expected) in cases {
+            let out = scrub(&input);
+            assert_eq!(out, expected, "{name}: {out}");
+            assert!(!out.contains("SECRET_"), "{name}: {out}");
+        }
+        for keep in [
+            "https://example.com/post?xsec_token=KEEP_NONXHS&utm_source=keep&type=note&source=web",
+            "https://example.com/search?q=xiaohongshu.com&utm_source=keep_sub&xsec_token=KEEP_SUB",
+            "https://例子.com/page?utm_source=keep_idn&xsec_token=KEEP_IDN&tab=notes",
+            "https://xn--bcher-kva.example/page?utm_source=keep_puny&xsec_token=KEEP_PUNY",
+        ] {
+            assert_eq!(scrub(keep), keep);
+        }
+        let line_a = r"- A: https:\3A \2F \2F example.com/x";
+        let line_b = format!(
+            "- B: https://example.com/redirect/{clean}?xsec_token=SECRET_ESC&utm_source=outer_keep"
+        );
+        let expected_doc = format!(
+            "{line_a}\n- B: https://example.com/redirect/{clean}?utm_source=outer_keep\n"
+        );
+        assert_eq!(scrub(&format!("{line_a}\n{line_b}\n")), expected_doc);
+        assert_eq!(scrub(&format!("{line_b}\n{line_a}\n")), format!(
+            "- B: https://example.com/redirect/{clean}?utm_source=outer_keep\n{line_a}\n"
+        ));
+        let escaped_and_literal = format!(
+            r"{clean}/some/very/long/path\u003fxsec_token\u003dSECRET_ESC_LATE
+{line_b}
+"
+        );
+        let out_mixed_doc = scrub(&escaped_and_literal);
+        assert!(!out_mixed_doc.contains("SECRET_"));
+        assert!(out_mixed_doc.contains(&format!(
+            "- B: https://example.com/redirect/{clean}?utm_source=outer_keep"
+        )));
+        // all sensitive params removed repeatedly in one call (idempotent)
+        let once = scrub(&format!(
+            "https://example.com/redirect/{clean}?xsec_token=SECRET_A&xsec_source=SECRET_SRC&foo=1&xsec_token=SECRET_B"
+        ));
+        assert_eq!(once, format!("https://example.com/redirect/{clean}?foo=1"));
+        assert_eq!(scrub(&once), once);
     }
 
 }

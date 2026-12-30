@@ -695,10 +695,10 @@ describe('小红书真页缺陷回归：日期/噪音图/URL 去敏', () => {
     expect(scrubXhsUrlText(`[proto](${proto}?xsec_token=TOK)`)).toBe(`[proto](${proto})`);
     expect(
       scrubXhsUrlText(`https&#58;//www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=TOK`),
-    ).toBe(clean);
+    ).toBe(`https&#58;//www.xiaohongshu.com/explore/${NOTE_ID}`);
     expect(
       scrubXhsUrlText(`https%3A//www.xiaohongshu.com/explore/${NOTE_ID}?xsec_token=TOK`),
-    ).toBe(clean);
+    ).toBe(`https%3A//www.xiaohongshu.com/explore/${NOTE_ID}`);
     expect(
       scrubXhsUrlText(
         `https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${NOTE_ID}%3Fxsec_token%3DTOK`,
@@ -928,7 +928,7 @@ it('scrubXhsUrlText round6 独立编码/裸域名/编码分号/escape 归属与 
     ['CSS_UPPER', String.raw`https\3A \2F \2F www.xiaohongshu.com/explore/${id}\3F xsec_token=TOK_CSSUP`, String.raw`https\3A \2F \2F www.xiaohongshu.com/explore/${id}`],
     ['NONXHS_JSON_ESCAPE', String.raw`https\u003a\u002f\u002fexample.com\u002fpath?xsec_token=KEEP_JSON`, String.raw`https\u003a\u002f\u002fexample.com\u002fpath?xsec_token=KEEP_JSON`],
     ['NONXHS_CSS_ESCAPE', String.raw`https\3a \2f \2f example.com/path?xsec_token=KEEP_CSS`, String.raw`https\3a \2f \2f example.com/path?xsec_token=KEEP_CSS`],
-    ['NESTED_OUTER_XSEC', `https://example.com/redirect/${clean}?xsec_token=TOK_INNER&xsec_token=KEEP_OUTER?x`, `https://example.com/redirect/${clean}?xsec_token=KEEP_OUTER?x`],
+    ['NESTED_OUTER_XSEC', `https://example.com/redirect/${clean}?xsec_token=TOK_INNER&xsec_token=KEEP_OUTER?x`, `https://example.com/redirect/${clean}`],
     ['NESTED_OUTER_UTM', `https://example.com/redirect/${clean}?xsec_token=TOK_PATH_NEST&utm_source=outer_keep`, `https://example.com/redirect/${clean}?utm_source=outer_keep`],
   ];
   for (const [name, input, expected] of cases) {
@@ -972,6 +972,64 @@ it('scrubXhsUrlText round6 独立编码/裸域名/编码分号/escape 归属与 
   const docOut = scrubXhsUrlText(doc);
   expect(docOut).toBe(`${lineA}\n- B: https://example.com/redirect/${clean}?utm_source=outer_keep\n`);
   expect(scrubXhsUrlText(lineA)).toBe(lineA);
+});
+
+
+it('scrubXhsUrlText round7 escape 晚出现/全敏感/编码边界/裸域名与实体保真', () => {
+  const id = '6b2a736d000000000902d745';
+  const clean = `https://www.xiaohongshu.com/explore/${id}`;
+  const cases: Array<[string, string, string]> = [
+    ['ESC_LATE_JSON', String.raw`${clean}/some/very/long/path\u003fxsec_token\u003dTOK_ELJ`, `${clean}/some/very/long/path`],
+    ['ESC_LATE_CSS', String.raw`${clean}/some/very/long/path\3F xsec_token=TOK_ELC`, `${clean}/some/very/long/path`],
+    ['ESC_CSS_KEY', String.raw`${clean}?xsec_token\3D TOK_CSSKEY`, clean],
+    ['ESC_CSS_SHORT', String.raw`${clean}\3F xsec_token=TOK_ECS`, clean],
+    ['MULTI_XSEC', `https://example.com/redirect/${clean}?xsec_token=TOK_M1&xsec_token=TOK_M2`, `https://example.com/redirect/${clean}`],
+    ['MULTI_SRC', `https://example.com/redirect/${clean}?xsec_token=TOK_MS1&xsec_source=TOK_MS2&foo=1&xsec_token=TOK_MS3?x`, `https://example.com/redirect/${clean}?foo=1`],
+    ['FIRST_SUFFIX', `https://example.com/redirect/${clean}?xsec_token=TOK_S?x&foo=1`, `https://example.com/redirect/${clean}?foo=1`],
+    ['FIRST_SUFFIX_ONLY', `https://example.com/redirect/${clean}?xsec_token=TOK_S2?x`, `https://example.com/redirect/${clean}`],
+    ['BARE_DOT', `www.xiaohongshu.com./explore/${id}?xsec_token=TOK_BD`, `www.xiaohongshu.com./explore/${id}`],
+    ['BARE_PORT', `www.xiaohongshu.com:443/explore/${id}?xsec_token=TOK_BP`, `www.xiaohongshu.com:443/explore/${id}`],
+    ['BARE_DOT_PORT', `www.xiaohongshu.com.:443/explore/${id}?xsec_token=TOK_BDP`, `www.xiaohongshu.com.:443/explore/${id}`],
+    ['BARE_ENC_ALL', `%77ww.xiaohongshu.com%2Fexplore%2F${id}%3Fxsec_token%3DTOK_BE`, `%77ww.xiaohongshu.com%2Fexplore%2F${id}`],
+    ['BARE_ENC_DOTS', `www%2Exiaohongshu%2Ecom%2Fexplore%2F${id}%3Fxsec_token%3DTOK_BED`, `www%2Exiaohongshu%2Ecom%2Fexplore%2F${id}`],
+    ['MIXED_SCHEME', `h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%3Fxsec_token%3DTOK_MHT`, `h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}`],
+    ['MIXED_SCHEME2', `ht%74ps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%3Fxsec_token%3DTOK_MHT2`, `ht%74ps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}`],
+    ['MIXED_LITERAL', `h%74tps://www.xiaohongshu.com/explore/${id}?xsec_token=TOK_MHT3`, `h%74tps://www.xiaohongshu.com/explore/${id}`],
+    ['ONE_SLASH', `%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%3Fxsec_token%3DTOK_OS`, `%2Fwww.xiaohongshu.com%2Fexplore%2F${id}`],
+    ['LIT_ONE_SLASH', `https:/www.xiaohongshu.com/explore/${id}?xsec_token=TOK_LOS`, `https:/www.xiaohongshu.com/explore/${id}`],
+    ['ENC_ONE_SLASH_SCHEME', `https%3A%2Fwww.xiaohongshu.com/explore/${id}%3Fxsec_token%3DTOK_EOSS`, `https%3A%2Fwww.xiaohongshu.com/explore/${id}`],
+    ['SCHEME_ENTITY', `https&#58;//www.xiaohongshu.com/explore/${id}?xsec_token=TOK_SE`, `https&#58;//www.xiaohongshu.com/explore/${id}`],
+    ['SCHEME_PCT', `https%3A//www.xiaohongshu.com/explore/${id}?xsec_token=TOK_SP`, `https%3A//www.xiaohongshu.com/explore/${id}`],
+    ['ENTITY_MIX', `${clean}?q=&#60;a&lt;b&xsec_token=TOK_MIX`, `${clean}?q=&#60;a&lt;b`],
+    ['ENTITY_ONLY', `${clean}?xsec_token=TOK_EO&q=&#60;`, `${clean}?q=&#60;`],
+    ['ENTITY_AMP', `${clean}?foo=1&amp;xsec_token=TOK_AMP`, `${clean}?foo=1`],
+    ['ENTITY_AMP2', `${clean}?foo=1&amp;bar=2&amp;xsec_token=TOK_AMP2`, `${clean}?foo=1&amp;bar=2`],
+  ];
+  for (const [name, input, expected] of cases) {
+    const out = scrubXhsUrlText(input);
+    expect(out, name).toBe(expected);
+    expect(out, name).not.toContain('TOK_');
+  }
+  for (const keep of [
+    'https://example.com/post?xsec_token=KEEP_NONXHS&utm_source=keep&type=note&source=web',
+    'https://example.com/search?q=xiaohongshu.com&utm_source=keep_sub&xsec_token=KEEP_SUB',
+    'https://例子.com/page?utm_source=keep_idn&xsec_token=KEEP_IDN&tab=notes',
+  ]) {
+    expect(scrubXhsUrlText(keep), keep).toBe(keep);
+  }
+  const lineA = String.raw`- A: https:\3A \2F \2F example.com/x`;
+  const lineB = `- B: https://example.com/redirect/${clean}?xsec_token=TOK_ESC&utm_source=outer_keep`;
+  expect(scrubXhsUrlText(`${lineA}\n${lineB}\n`)).toBe(
+    `${lineA}\n- B: https://example.com/redirect/${clean}?utm_source=outer_keep\n`,
+  );
+  expect(scrubXhsUrlText(`${lineB}\n${lineA}\n`)).toBe(
+    `- B: https://example.com/redirect/${clean}?utm_source=outer_keep\n${lineA}\n`,
+  );
+  const once = scrubXhsUrlText(
+    `https://example.com/redirect/${clean}?xsec_token=TOK_A&xsec_source=TOK_SRC&foo=1&xsec_token=TOK_B`,
+  );
+  expect(once).toBe(`https://example.com/redirect/${clean}?foo=1`);
+  expect(scrubXhsUrlText(once)).toBe(once);
 });
 
 });

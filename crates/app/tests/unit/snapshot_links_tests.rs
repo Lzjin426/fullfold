@@ -88,13 +88,34 @@ fn sanitized_snapshot_open_path_always_uses_temp_copy_and_cleans_lifecycle() {
     assert_ne!(opened, path);
     assert_eq!(std::fs::read_to_string(&opened).unwrap(), raw);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
-    let stale = std::env::temp_dir().join(format!(
-        "fullfold-snapshot-open-{}/stale-token.html",
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_meta = std::fs::metadata(opened.parent().unwrap()).unwrap();
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+        let file_meta = std::fs::metadata(&opened).unwrap();
+        assert_eq!(file_meta.permissions().mode() & 0o777, 0o600);
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let fresh_other = std::env::temp_dir().join(format!(
+        "fullfold-snapshot-open-{}-{now_ms}/fresh-token.html",
         u32::MAX
+    ));
+    let _ = std::fs::create_dir_all(fresh_other.parent().unwrap());
+    let _ = std::fs::write(&fresh_other, "SECRET_FRESH_OTHER");
+    let stale = std::env::temp_dir().join(format!(
+        "fullfold-snapshot-open-{}-{}/stale-token.html",
+        u32::MAX - 1,
+        now_ms.saturating_sub(20 * 60 * 1000)
     ));
     let _ = std::fs::create_dir_all(stale.parent().unwrap());
     let _ = std::fs::write(&stale, "SECRET_STALE_TOKEN");
     cleanup_snapshot_open_copies();
     assert!(!opened.exists(), "临时副本清理后不得残留");
-    assert!(!stale.exists(), "启动/再次外开回收陈旧副本");
+    assert!(!stale.exists(), "启动/再次外开回收超龄陈旧副本");
+    assert!(fresh_other.exists(), "不得删除其他并发实例刚创建的临时副本");
+    let _ = std::fs::remove_dir_all(fresh_other.parent().unwrap());
 }

@@ -1900,7 +1900,9 @@ fn article_vector_scan_preserves_content_and_export_cleans_versions_and_old_reco
         "{markdown_out}"
     );
     assert!(
-        markdown_out.contains(&format!("[entity]({clean})")),
+        markdown_out.contains(&format!(
+            "[entity](https&#58;//www.xiaohongshu.com/explore/{note_id})"
+        )),
         "{markdown_out}"
     );
     assert!(
@@ -3351,9 +3353,7 @@ fn boundary_round6_public_tree_matrix_scrubs_review6_and_preserves_legit() {
     assert!(!content.contains("SECRET_R6_"), "{content}");
     assert!(content.contains("utm_source=outer_keep"), "{content}");
     assert!(
-        content.contains(&format!(
-            "- NESTED_X: https://example.com/redirect/{clean}?xsec_token=KEEP_R6_X?x"
-        )),
+        content.contains(&format!("- NESTED_X: https://example.com/redirect/{clean}")),
         "{content}"
     );
     assert!(content.contains("KEEP_R6_JSON"), "{content}");
@@ -3602,5 +3602,303 @@ fn export_copy_scrubs_review6_nested_encoded_binary_and_malformed_utf16_lossless
                 path.display()
             );
         }
+    }
+}
+
+#[test]
+fn boundary_round7_public_tree_matrix_scrubs_review7_and_preserves_entities() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let note_id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+    let a = r"- A: https:\3A \2F \2F example.com/x";
+    let b = format!(
+        "- B: https://example.com/redirect/{clean}?xsec_token=SECRET_R7_ESC&utm_source=outer_keep"
+    );
+    let md = format!(
+        "# 第七轮边界\n\n\
+         - ESC_LATE_JSON: {clean}/some/very/long/path\\u003fxsec_token\\u003dSECRET_R7_ELJ\n\
+         - ESC_LATE_CSS: {clean}/some/very/long/path\\3F xsec_token=SECRET_R7_ELC\n\
+         - ESC_CSS_KEY: {clean}?xsec_token\\3D SECRET_R7_CSSKEY\n\
+         - MULTI_XSEC: https://example.com/redirect/{clean}?xsec_token=SECRET_R7_M1&xsec_token=SECRET_R7_M2\n\
+         - MULTI_SRC: https://example.com/redirect/{clean}?xsec_token=SECRET_R7_MS1&xsec_source=SECRET_R7_MS2&foo=1&xsec_token=SECRET_R7_MS3?x\n\
+         - FIRST_SUFFIX: https://example.com/redirect/{clean}?xsec_token=SECRET_R7_S?x&foo=1\n\
+         - BARE_DOT: www.xiaohongshu.com./explore/{note_id}?xsec_token=SECRET_R7_BD\n\
+         - BARE_PORT: www.xiaohongshu.com:443/explore/{note_id}?xsec_token=SECRET_R7_BP\n\
+         - BARE_DOT_PORT: www.xiaohongshu.com.:443/explore/{note_id}?xsec_token=SECRET_R7_BDP\n\
+         - BARE_ENC_ALL: %77ww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R7_BE\n\
+         - BARE_ENC_DOTS: www%2Exiaohongshu%2Ecom%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R7_BED\n\
+         - MIXED_SCHEME: h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R7_MHT\n\
+         - MIXED_SCHEME2: ht%74ps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R7_MHT2\n\
+         - ONE_SLASH: %2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R7_OS\n\
+         - LIT_ONE_SLASH: https:/www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_R7_LOS\n\
+         - ENTITY_ONLY: {clean}?xsec_token=SECRET_R7_EO&q=&#60;\n\
+         - ENTITY_MIX: {clean}?q=&#60;a&lt;b&xsec_token=SECRET_R7_EM\n\
+         - ENTITY_AMP: {clean}?foo=1&amp;bar=2&amp;xsec_token=SECRET_R7_AMP\n\
+         - SCHEME_ENTITY: https&#58;//www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_R7_SE\n\
+         - KEEP: https://example.com/post?xsec_token=KEEP_R7&utm_source=keep&type=note&source=web\n\
+         {a}\n{b}\n"
+    );
+    let html = format!(
+        "<!doctype html><html><body><p>正文保留</p>\
+         <a href=\"{clean}?xsec_token=SECRET_R7_HTML&q=&#60;\">e</a>\
+         <a href=\"www.xiaohongshu.com:443/explore/{note_id}?xsec_token=SECRET_R7_HTML_BP\">bp</a>\
+         </body></html>"
+    );
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/boundary-r7".to_string(),
+            title: "第七轮边界".to_string(),
+            site: "example.com".to_string(),
+            excerpt: Some(format!("{clean}?xsec_token=SECRET_R7_NOTE")),
+            ..Default::default()
+        },
+        note: format!("备注 {clean}?xsec_token=SECRET_R7_NOTE &q=&#60; outer utm_source=outer_keep"),
+        article: Some(CaptureArticle {
+            markdown: md.clone(),
+            html: html.clone(),
+            text: md.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+    let content = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    assert!(!content.contains("SECRET_R7_"), "{content}");
+    for expected in [
+        format!("- ESC_LATE_JSON: {clean}/some/very/long/path"),
+        format!("- ESC_LATE_CSS: {clean}/some/very/long/path"),
+        format!("- ESC_CSS_KEY: {clean}"),
+        format!("- MULTI_XSEC: https://example.com/redirect/{clean}"),
+        format!("- MULTI_SRC: https://example.com/redirect/{clean}?foo=1"),
+        format!("- FIRST_SUFFIX: https://example.com/redirect/{clean}?foo=1"),
+        format!("- BARE_DOT: www.xiaohongshu.com./explore/{note_id}"),
+        format!("- BARE_PORT: www.xiaohongshu.com:443/explore/{note_id}"),
+        format!("- BARE_DOT_PORT: www.xiaohongshu.com.:443/explore/{note_id}"),
+        format!("- BARE_ENC_ALL: %77ww.xiaohongshu.com%2Fexplore%2F{note_id}"),
+        format!("- BARE_ENC_DOTS: www%2Exiaohongshu%2Ecom%2Fexplore%2F{note_id}"),
+        format!("- MIXED_SCHEME: h%74tps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}"),
+        format!("- MIXED_SCHEME2: ht%74ps%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}"),
+        format!("- ONE_SLASH: %2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}"),
+        format!("- LIT_ONE_SLASH: https:/www.xiaohongshu.com/explore/{note_id}"),
+        format!("- ENTITY_ONLY: {clean}?q=&#60;"),
+        format!("- ENTITY_MIX: {clean}?q=&#60;a&lt;b"),
+        format!("- ENTITY_AMP: {clean}?foo=1&amp;bar=2"),
+        format!("- SCHEME_ENTITY: https&#58;//www.xiaohongshu.com/explore/{note_id}"),
+        format!("- B: https://example.com/redirect/{clean}?utm_source=outer_keep"),
+        "KEEP: https://example.com/post?xsec_token=KEEP_R7&utm_source=keep&type=note&source=web".to_string(),
+    ] {
+        assert!(content.contains(&expected), "missing: {expected}\n{content}");
+    }
+    assert!(content.contains(a), "{content}");
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    assert!(!snapshot.contains("SECRET_R7_"), "{snapshot}");
+    assert!(snapshot.contains("正文保留"), "{snapshot}");
+    let item_json_text = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    assert!(!item_json_text.contains("SECRET_R7_"), "{item_json_text}");
+    let quiet_md = lib.export_quiet_markdown(&id, false).unwrap().markdown;
+    let quiet_xml = lib.export_quiet_docxml(&id, false).unwrap().xml;
+    let article_export = lib.article_markdown_for_export(&id, false, "zh-CN").unwrap().unwrap();
+    for output in [quiet_md.as_str(), quiet_xml.as_str(), article_export.as_str()] {
+        assert!(!output.contains("SECRET_R7_"), "public output leaked: {output}");
+    }
+    let legacy_multi = item_dir.join("files/legacy-multi.txt");
+    fs::write(
+        &legacy_multi,
+        format!("https://example.com/redirect/{clean}?xsec_token=SECRET_R7_M1&xsec_token=SECRET_R7_M2\n"),
+    )
+    .unwrap();
+    let legacy_suffix = item_dir.join("files/legacy-suffix.txt");
+    fs::write(
+        &legacy_suffix,
+        format!("https://example.com/redirect/{clean}?xsec_token=SECRET_R7_M3?x&foo=1\n"),
+    )
+    .unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    fn walk(root: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(path) = stack.pop() {
+            if path.is_dir() {
+                for entry in fs::read_dir(&path).unwrap().flatten() {
+                    stack.push(entry.path());
+                }
+            } else if path.is_file() {
+                out.push(path);
+            }
+        }
+        out
+    }
+    for path in walk(&exported.output_dir) {
+        let bytes = fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(b"SECRET_R7_".len()).any(|w| w == b"SECRET_R7_"),
+            "export leaked in {}",
+            path.display()
+        );
+    }
+    let rel = item_dir.strip_prefix(&root).unwrap();
+    let out_legacy_multi = fs::read_to_string(
+        exported.output_dir.join("library").join(rel).join("files/legacy-multi.txt"),
+    )
+    .unwrap();
+    assert_eq!(
+        out_legacy_multi,
+        format!("https://example.com/redirect/{clean}\n")
+    );
+    let out_legacy_suffix = fs::read_to_string(
+        exported.output_dir.join("library").join(rel).join("files/legacy-suffix.txt"),
+    )
+    .unwrap();
+    assert_eq!(
+        out_legacy_suffix,
+        format!("https://example.com/redirect/{clean}?foo=1\n")
+    );
+    let legacy_local_multi = fs::read_to_string(&legacy_multi).unwrap();
+    assert!(legacy_local_multi.contains("SECRET_R7_M2"), "local legacy file must stay untouched");
+}
+
+#[test]
+fn export_copy_scrubs_review7_entity_binary_and_malformed_utf16_without_rewriting_entities() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/bin-r7".to_string(),
+            title: "实体二进制".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "# 实体二进制\n\n正文".to_string(),
+            html: "<p>正文</p>".to_string(),
+            text: "正文".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+    fs::create_dir_all(item_dir.join("files")).unwrap();
+    fs::create_dir_all(item_dir.join("versions")).unwrap();
+    let note_id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+    let files = item_dir.join("files");
+    let versions = item_dir.join("versions");
+    let mut cases: Vec<(String, Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut add_bin = |name: &str, input: Vec<u8>, expected: Vec<u8>| {
+        fs::write(files.join(format!("{name}.bin")), &input).unwrap();
+        cases.push((name.to_string(), input, expected));
+    };
+    let with_prefix = |body: String| {
+        let mut v = vec![0x80u8];
+        v.extend_from_slice(body.as_bytes());
+        v
+    };
+    add_bin(
+        "bin_entity_after",
+        with_prefix(format!("pre {clean}?xsec_token=SECRET_R7_BD&q=&#60; post")),
+        with_prefix(format!("pre {clean}?q=&#60; post")),
+    );
+    add_bin(
+        "bin_entity_two_lt",
+        with_prefix(format!("pre {clean}?q=&lt;a&#60;b&xsec_token=SECRET_R7_BE post")),
+        with_prefix(format!("pre {clean}?q=&lt;a&#60;b post")),
+    );
+    add_bin(
+        "bin_entity_upper",
+        with_prefix(format!("pre {clean}?q=&LT;a&GT;&xsec_token=SECRET_R7_BF post")),
+        with_prefix(format!("pre {clean}?q=&LT;a&GT; post")),
+    );
+    add_bin(
+        "bin_entity_mix",
+        with_prefix(format!("pre {clean}?q=&#60;a&lt;b&xsec_token=SECRET_R7_BG post")),
+        with_prefix(format!("pre {clean}?q=&#60;a&lt;b post")),
+    );
+    add_bin(
+        "bin_suffix_token",
+        with_prefix(format!("pre {clean}?xsec_token=SECRET_R7_S?x&foo=1 post")),
+        with_prefix(format!("pre {clean}?foo=1 post")),
+    );
+    let utf16le = |body: &str| -> Vec<u8> {
+        let mut out = vec![0xFFu8, 0xFE];
+        for unit in body.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    };
+    let v6 = utf16le(&format!("旧 {clean}?xsec_token=SECRET_R7_V6&x=1 中"));
+    let v6_exp = utf16le(&format!("旧 {clean}?x=1 中"));
+    fs::write(versions.join("v6.md"), &v6).unwrap();
+    cases.push(("v6.md".into(), v6, v6_exp));
+    let mut v10 = vec![0xFFu8, 0xFE, 0x00, 0xD8];
+    for unit in format!("旧 {clean}?xsec_token=SECRET_R7_V10&q=&#60; 中").encode_utf16() {
+        v10.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut v10_exp = vec![0xFFu8, 0xFE, 0x00, 0xD8];
+    for unit in format!("旧 {clean}?q=&#60; 中").encode_utf16() {
+        v10_exp.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(versions.join("v10.md"), &v10).unwrap();
+    cases.push(("v10.md".into(), v10, v10_exp));
+    let before: Vec<Vec<u8>> = cases
+        .iter()
+        .map(|(name, _, _)| {
+            if name.ends_with(".md") {
+                fs::read(versions.join(name)).unwrap()
+            } else {
+                fs::read(files.join(format!("{name}.bin"))).unwrap()
+            }
+        })
+        .collect();
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let rel = item_dir.strip_prefix(&root).unwrap();
+    let out_item = exported.output_dir.join("library").join(rel);
+    for (name, input, expected) in &cases {
+        let out = if name.ends_with(".md") {
+            fs::read(out_item.join("versions").join(name)).unwrap()
+        } else {
+            fs::read(out_item.join("files").join(format!("{name}.bin"))).unwrap()
+        };
+        assert_eq!(out, *expected, "exact entity/UTF-16 bytes expected for {name}");
+        assert_eq!(out.len(), expected.len());
+        assert!(
+            !out.windows(b"SECRET_R7_".len()).any(|w| w == b"SECRET_R7_")
+                && !out.windows(b"S\0E\0C\0R\0E\0T\0_\0".len()).any(|w| w == b"S\0E\0C\0R\0E\0T\0_\0"),
+            "token leaked for {name}"
+        );
+        assert!(!out.windows(3).any(|w| w == [0xEF, 0xBF, 0xBD]), "no U+FFFD in {name}");
+    }
+    for (index, (name, _, _)) in cases.iter().enumerate() {
+        let local = if name.ends_with(".md") {
+            fs::read(versions.join(name)).unwrap()
+        } else {
+            fs::read(files.join(format!("{name}.bin"))).unwrap()
+        };
+        assert_eq!(local, before[index], "local bytes unchanged for {name}");
     }
 }
