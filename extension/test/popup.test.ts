@@ -45,6 +45,8 @@ interface Control {
   healthExtensionVersion?: string;
   /** /v1/health 返回的 min_extension_version；不设置表示老桌面端（没有该字段）。 */
   healthMinExtensionVersion?: string;
+  /** /v1/health 返回的 capabilities；不设置表示老桌面端（没有该字段）。 */
+  healthCapabilities?: Record<string, unknown>;
   /** 插件清单版本；默认 0.2.7。 */
   manifestVersion?: string;
   /** 开发构建写入清单的 version_name；用户可见版本优先显示它。 */
@@ -314,6 +316,7 @@ function installChrome(control: Control): void {
         ...(control.healthMinExtensionVersion
           ? { min_extension_version: control.healthMinExtensionVersion }
           : {}),
+        ...(control.healthCapabilities ? { capabilities: control.healthCapabilities } : {}),
       });
     }
     if (url.includes('/v1/pair/request')) {
@@ -384,6 +387,7 @@ function installChrome(control: Control): void {
       const body = JSON.parse(String(init?.body ?? '{}'));
       control.captureBodies?.push(body as Record<string, unknown>);
       if (control.captureStatus === 413) return json({ error: 'payload too large' }, 413);
+      if (control.captureStatus === 426) return json({ error: 'extension_incompatible' }, 426);
       const queued = control.captureReports?.shift();
       if (queued) return json(queued);
       return json({ accepted: 1, duplicates: 0, failed: [], items: [] });
@@ -1588,10 +1592,79 @@ describe('弹窗：用户可见版本', () => {
   });
 });
 
-describe('弹窗：插件最低兼容版本提示', () => {
-  it('低于最低兼容版本才显示可关闭提示，可关闭且本次会话不再出现', async () => {
+describe('弹窗：插件版本提醒（不阻塞 / 不兼容 / 收到新版后清除）', () => {
+  it('兼容但落后随附版本：轻提示且仍可剪藏，重试不改结果，收到新版才消失', async () => {
     const control = newControl({
-      healthExtensionVersion: '0.2.12',
+      healthExtensionVersion: '0.2.14',
+      healthMinExtensionVersion: '0.2.7',
+      manifestVersion: '0.2.13',
+    });
+    await loadPopup(control);
+    await vi.waitFor(
+      () =>
+        expect(document.getElementById('banner-slot')?.textContent ?? '').toContain(
+          '插件可更新至 v0.2.14',
+        ),
+      { timeout: 4000 },
+    );
+    const text = document.getElementById('banner-slot')?.textContent ?? '';
+    expect(text).toContain('当前 v0.2.13，仍可正常剪藏。');
+    expect(text).not.toContain('暂时无法剪藏');
+    expect(document.querySelector('#banner-slot .alert-close')).toBeNull();
+    // 兼容提醒不阻塞主操作：仍能正常发起剪藏。
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
+    expect((document.getElementById('save-article-btn') as HTMLButtonElement).disabled).toBe(false);
+    // 展开更新步骤：商店与手动安装分开说明。
+    const toggle = buttonByText('查看更新');
+    expect(toggle).toBeDefined();
+    toggle!.click();
+    await vi.waitFor(
+      () =>
+        expect(document.getElementById('banner-slot')?.textContent ?? '').toContain(
+          '如果通过商店安装，请在浏览器扩展管理页检查更新。',
+        ),
+      { timeout: 2000 },
+    );
+    const expanded = document.getElementById('banner-slot')?.textContent ?? '';
+    expect(expanded).toContain('如果手动安装，请下载并解压新版离线包，替换原目录后重新加载。');
+    expect(expanded).toContain('只有收到新的版本信息后，更新提醒才会消失。');
+    // 重新检测但版本未变（更新未生效）：提醒继续保留，不伪造成功。
+    const calls = control.healthCalls;
+    click('recheck-btn');
+    await vi.waitFor(() => expect(control.healthCalls).toBeGreaterThan(calls), { timeout: 4000 });
+    await vi.waitFor(
+      () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready'),
+      { timeout: 4000 },
+    );
+    expect(document.getElementById('banner-slot')?.textContent ?? '').toContain(
+      '插件可更新至 v0.2.14',
+    );
+    // 收到新版（清单版本达到随附版本）后，提醒自动消失。
+    const finalCalls = control.healthCalls;
+    control.manifestVersion = '0.2.14';
+    click('recheck-btn');
+    await vi.waitFor(() => expect(control.healthCalls).toBeGreaterThan(finalCalls), {
+      timeout: 4000,
+    });
+    await vi.waitFor(
+      () => {
+        expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready');
+        expect((document.getElementById('recheck-btn') as HTMLButtonElement).disabled).toBe(false);
+      },
+      { timeout: 4000 },
+    );
+    await vi.waitFor(
+      () =>
+        expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain(
+          '插件可更新至',
+        ),
+      { timeout: 4000 },
+    );
+  });
+
+  it('低于最低兼容版本：开关说明、展开步骤、暂停剪藏且不提供关闭；重试仍保留', async () => {
+    const control = newControl({
+      healthExtensionVersion: '0.2.14',
       healthMinExtensionVersion: '0.2.7',
       manifestVersion: '0.2.6',
     });
@@ -1604,55 +1677,201 @@ describe('弹窗：插件最低兼容版本提示', () => {
       { timeout: 4000 },
     );
     const text = document.getElementById('banner-slot')?.textContent ?? '';
-    expect(text).toContain('下载最新离线包');
-    expect(text).not.toContain('商店');
-    const close = document.querySelector('#banner-slot .alert-close') as HTMLButtonElement | null;
-    expect(close).not.toBeNull();
-    close!.click();
+    expect(text).toContain('当前 v0.2.6。更新前暂时无法剪藏网页、图片和视频；原配对仍有效，无需断开连接。');
+    expect(document.querySelector('#banner-slot .alert-close')).toBeNull();
+    // 连接状态与版本提醒独立：仍显示已连接，但剪藏入口改为更新插件。
+    expect(document.getElementById('bridge-badge-text')?.textContent).toBe('已连接');
+    expect(document.getElementById('save-article-label')?.textContent).toBe('更新浏览器插件');
+    expect((document.getElementById('save-article-btn') as HTMLButtonElement).disabled).toBe(false);
+    expect((document.getElementById('shot-region') as HTMLButtonElement).disabled).toBe(true);
+    expect((document.getElementById('open-gallery') as HTMLButtonElement).disabled).toBe(true);
+    expect((document.getElementById('settings-toggle') as HTMLButtonElement).disabled).toBe(false);
+    // 点主按钮只展开更新步骤，不发起剪藏。
+    click('save-article-btn');
     await vi.waitFor(
       () =>
-        expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain(
-          '插件版本过旧',
+        expect(document.getElementById('banner-slot')?.textContent ?? '').toContain(
+          '如果通过商店安装，请在浏览器扩展管理页检查更新。',
         ),
       { timeout: 2000 },
     );
+    expect(control.captureCalls).toBe(0);
+    const expanded = document.getElementById('banner-slot')?.textContent ?? '';
+    expect(expanded).toContain('当前 v0.2.6 / 最低兼容 v0.2.7');
+    expect(expanded).toContain('如果手动安装，请下载并解压新版离线包，替换原目录后重新加载。');
+    expect(expanded).toContain('原来的配对仍然有效，无需断开连接');
+    // 重新检测仍是不兼容旧版：提醒保留。
+    const calls = control.healthCalls;
     click('recheck-btn');
+    await vi.waitFor(() => expect(control.healthCalls).toBeGreaterThan(calls), { timeout: 4000 });
     await vi.waitFor(
       () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready'),
       { timeout: 4000 },
     );
-    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件版本过旧');
+    expect(document.getElementById('banner-slot')?.textContent ?? '').toContain(
+      '插件版本过旧，需更新至 v0.2.7 或以上',
+    );
+    // 升级到兼容线后从「不兼容」降为「可更新」，剪藏恢复可用。
+    const upgradeCalls = control.healthCalls;
+    control.manifestVersion = '0.2.7';
+    click('recheck-btn');
+    await vi.waitFor(() => expect(control.healthCalls).toBeGreaterThan(upgradeCalls), {
+      timeout: 4000,
+    });
+    await vi.waitFor(
+      () => {
+        expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready');
+        expect((document.getElementById('recheck-btn') as HTMLButtonElement).disabled).toBe(false);
+      },
+      { timeout: 4000 },
+    );
+    await vi.waitFor(
+      () =>
+        expect(document.getElementById('banner-slot')?.textContent ?? '').toContain(
+          '插件可更新至 v0.2.14',
+        ),
+      { timeout: 4000 },
+    );
+    expect(document.getElementById('save-article-label')?.textContent).toBe('剪藏当前网页');
+    expect((document.getElementById('shot-region') as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('普通小版本差异、相同/更新版本或老桌面端没有兼容线都不提示', async () => {
-    // 已发布版 0.2.7 落后内置最新 0.2.12，但仍高于最低兼容 0.2.7：不打扰。
+  it('相同 / 更新版本、老桌面端缺少兼容线或读不到清单版本时不误报', async () => {
     await loadPopup(
       newControl({
-        healthExtensionVersion: '0.2.12',
+        healthExtensionVersion: '0.2.14',
         healthMinExtensionVersion: '0.2.7',
-        manifestVersion: '0.2.7',
+        manifestVersion: '0.2.14',
       }),
     );
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件可更新至');
     expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件版本过旧');
 
     document.body.innerHTML = '';
     await loadPopup(
       newControl({
-        healthExtensionVersion: '0.2.12',
+        healthExtensionVersion: '0.2.14',
         healthMinExtensionVersion: '0.2.7',
-        manifestVersion: '0.2.8',
+        manifestVersion: '0.2.15',
       }),
     );
-    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件版本过旧');
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件可更新至');
 
-    // 老桌面端只带 extension_version、不带 min_extension_version：不提示。
+    // 老桌面端只带 extension_version、不带 min_extension_version：无法确认兼容线，不提示。
     document.body.innerHTML = '';
-    await loadPopup(newControl({ healthExtensionVersion: '0.2.12', manifestVersion: '0.2.7' }));
-    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件版本过旧');
+    await loadPopup(
+      newControl({
+        healthExtensionVersion: '0.2.14',
+        manifestVersion: '0.2.13',
+      }),
+    );
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件可更新至');
 
     document.body.innerHTML = '';
     await loadPopup(newControl());
-    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件版本过旧');
+    expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain('插件可更新至');
+  });
+});
+
+describe('弹窗：桌面端过旧与配对码兜底', () => {
+  it('自动连接 404：明确桌面端过旧并保留配对码入口；手动配对后提示更新桌面端，能力恢复后清除', async () => {
+    const control = newControl({
+      healthEdition: 'release',
+      healthExtensionVersion: '0.2.14',
+      healthMinExtensionVersion: '0.2.7',
+      manifestVersion: '0.2.14',
+      hasToken: false,
+      pairCreateStatus: 404,
+      pairCreateError: 'not_found',
+    });
+    await loadPopup(control, 'unpaired');
+    click('save-article-btn');
+    await vi.waitFor(
+      () =>
+        expect(document.getElementById('pair-status')?.textContent ?? '').toContain(
+          '不支持自动连接',
+        ),
+      { timeout: 4000 },
+    );
+    expect(document.getElementById('pair-title')?.textContent).toBe('桌面端过旧，暂不支持自动连接');
+    expect(document.getElementById('pair-code-wrap')?.classList.contains('show')).toBe(true);
+    expect(document.getElementById('save-article-label')?.textContent).toBe('使用配对码连接');
+    expect(await readStorage('Fullfold.desktopNoAutoPair.release')).toBe(true);
+    const requestsBefore = control.pairRequestBodies?.length ?? 0;
+    click('save-article-btn');
+    await sleep(30);
+    expect(control.pairRequestBodies?.length ?? 0).toBe(requestsBefore);
+
+    // 通过 6 位配对码连接旧桌面端：连接可用，同时保留更新桌面端的轻提醒。
+    const input = document.getElementById('pair-code') as HTMLInputElement;
+    input.value = '654321';
+    click('pair-btn');
+    await vi.waitFor(
+      () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready'),
+      { timeout: 5000 },
+    );
+    await vi.waitFor(
+      () =>
+        expect(document.getElementById('banner-slot')?.textContent ?? '').toContain(
+          '桌面端可更新',
+        ),
+      { timeout: 4000 },
+    );
+    expect(document.getElementById('banner-slot')?.textContent ?? '').toContain(
+      '已通过配对码连接',
+    );
+    // 旧桌面端能力位仍缺失：重新检测不清除提醒。
+    const calls = control.healthCalls;
+    click('recheck-btn');
+    await vi.waitFor(() => expect(control.healthCalls).toBeGreaterThan(calls), { timeout: 4000 });
+    await vi.waitFor(
+      () => expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready'),
+      { timeout: 4000 },
+    );
+    expect(document.getElementById('banner-slot')?.textContent ?? '').toContain('桌面端可更新');
+    // 桌面端更新后暴露 auto_pair 能力位：提醒与本地标记一起清除。
+    const capCalls = control.healthCalls;
+    control.healthCapabilities = { auto_pair: true };
+    click('recheck-btn');
+    await vi.waitFor(() => expect(control.healthCalls).toBeGreaterThan(capCalls), {
+      timeout: 4000,
+    });
+    await vi.waitFor(
+      () => {
+        expect(document.getElementById('recheck-btn')?.dataset.conn).toBe('ready');
+        expect((document.getElementById('recheck-btn') as HTMLButtonElement).disabled).toBe(false);
+      },
+      { timeout: 4000 },
+    );
+    await vi.waitFor(
+      () =>
+        expect(document.getElementById('banner-slot')?.textContent ?? '').not.toContain(
+          '桌面端可更新',
+        ),
+      { timeout: 4000 },
+    );
+    expect(await readStorage('Fullfold.desktopNoAutoPair.release')).toBeUndefined();
+  });
+
+  it('开发版与正式版的桌面端能力提醒分开记录', async () => {
+    const control = newControl({
+      healthEdition: 'dev',
+      manifestVersionName: '0.2.14-dev+cafe1234',
+      hasToken: false,
+      pairCreateStatus: 404,
+      pairCreateError: 'not_found',
+    });
+    await loadPopup(control, 'unpaired');
+    click('save-article-btn');
+    await vi.waitFor(
+      () =>
+        expect(document.getElementById('pair-status')?.textContent ?? '').toContain(
+          '不支持自动连接',
+        ),
+      { timeout: 4000 },
+    );
+    expect(await readStorage('Fullfold.desktopNoAutoPair.dev')).toBe(true);
+    expect(await readStorage('Fullfold.desktopNoAutoPair.release')).toBeUndefined();
   });
 });
 

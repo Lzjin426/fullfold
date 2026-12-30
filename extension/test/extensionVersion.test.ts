@@ -156,4 +156,18 @@ describe('插件版本上报', () => {
     stubManifest('0.2.7');
     expect(manifestDisplayVersion()).toBe('0.2.7');
   });
+
+  it('桌面端 426 拒绝不兼容插件时返回明确的版本提醒错误码', async () => {
+    stubManifest('0.2.6');
+    vi.stubGlobal('fetch', async () =>
+      json({ error: 'extension_incompatible', min_extension_version: '0.2.7' }, 426),
+    );
+    const result = await sendCapture(47800, 'token-a', IMAGES_PAYLOAD);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('extension_incompatible');
+      expect(result.httpStatus).toBe(426);
+      expect(result.message).toContain('更新浏览器插件');
+    }
+  });
 });

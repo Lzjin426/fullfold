@@ -13,8 +13,8 @@ import {
   probeBridge,
   requestPairing,
 } from '../lib/bridge';
-import { isOlder } from '../lib/version';
-import type { BridgeFolder } from '../lib/types';
+import { pluginVersionStatus, type PluginVersionStatus } from '../lib/version';
+import type { BridgeFolder, BridgeHealth } from '../lib/types';
 import type { CaptureOptions } from '../lib/payload';
 import type { CollectedPageImage } from '../lib/collect';
 import { collectPagePreview, formatDurationLabel, type PagePreviewInfo } from '../lib/pagePreview';
@@ -46,6 +46,7 @@ import {
   badCodeMessage,
   editionLabel,
   editionOf,
+  extensionEdition,
   pairedMessage,
 } from '../lib/edition';
 import type { BridgeEdition } from '../lib/edition';
@@ -128,8 +129,15 @@ interface State {
   inbox: number;
   /** 桌面端声明的最低兼容插件版本；老桌面端 / 未连上时为 null。 */
   minCompatibleExtension: string | null;
-  /** 本次弹窗会话里用户关掉了「插件需要更新」提示。 */
-  updateHintDismissed: boolean;
+  /** 桌面端随附的最新插件版本；老桌面端 / 未连上时为 null。 */
+  desktopExtensionVersion: string | null;
+  /**
+   * 桌面端是否支持自动连接：true 支持，false 已确认缺少能力（端点 404 或显式不支持），
+   * null 尚未得知（老桌面端没有能力位时只有在实际请求 404 后才判为 false）。
+   */
+  desktopAutoPair: boolean | null;
+  /** 当前展开的更新步骤（插件或桌面端），只展开一个。 */
+  openUpdateGuide: 'plugin' | 'desktop' | null;
   offlineCount: number;
   offlineFailures: number;
   op: OpState | null;
@@ -191,7 +199,9 @@ const state: State = {
   library: null,
   inbox: 0,
   minCompatibleExtension: null,
-  updateHintDismissed: false,
+  desktopExtensionVersion: null,
+  desktopAutoPair: null,
+  openUpdateGuide: null,
   offlineCount: 0,
   offlineFailures: 0,
   op: null,
@@ -686,47 +696,173 @@ function opCard(op: OpState): HTMLElement {
 }
 
 function renderBanners(): void {
+  if (
+    state.openUpdateGuide === 'plugin' &&
+    pluginStatus() !== 'incompatible' &&
+    pluginStatus() !== 'update_available'
+  ) {
+    state.openUpdateGuide = null;
+  }
+  if (state.openUpdateGuide === 'desktop' && state.desktopAutoPair !== false) {
+    state.openUpdateGuide = null;
+  }
   const cards: HTMLElement[] = [];
   if (state.op) {
     cards.push(opCard(state.op));
   } else {
     const conn = connectionCard();
     if (conn) cards.push(conn);
-    const update = extensionUpdateCard();
-    if (update) cards.push(update);
   }
+  // 版本提醒与连接状态、保存结果相互独立：操作结果出现时也不吞掉升级提示。
+  const plugin = pluginUpdateCard();
+  if (plugin) cards.push(plugin);
+  const desktop = desktopUpdateCard();
+  if (desktop) cards.push(desktop);
   els.bannerSlot.replaceChildren(...cards);
 }
 
-/**
- * 仅在当前插件低于桌面端声明的最低兼容版本时给一条可关闭提示；关闭只在本次
- * 弹窗会话生效。普通小版本差异由商店静默更新，不提醒；老桌面端不带兼容线、
- * 清单版本读不到时也不显示。
- */
-function extensionUpdateCard(): HTMLElement | null {
-  if (state.updateHintDismissed) return null;
-  const current = manifestVersion();
-  const minCompatible = state.minCompatibleExtension;
-  if (!current || !minCompatible || !isOlder(current, minCompatible)) return null;
-  const card = alertCard(
-    'warn',
-    tf('插件版本过旧，需更新至 v{0} 或以上', minCompatible),
-    tf(
-      '当前 v{0}。请在桌面端「设置 → 浏览器插件」下载最新离线包更新，更新后重新打开弹窗。',
-      manifestDisplayVersion() ?? current,
-    ),
-  );
-  const close = document.createElement('button');
-  close.type = 'button';
-  close.className = 'alert-close';
-  close.setAttribute('aria-label', t('关闭提示'));
-  close.textContent = '×';
-  close.addEventListener('click', () => {
-    state.updateHintDismissed = true;
-    renderBanners();
-  });
-  card.append(close);
+/** 版本提醒卡片的步骤区：直接列出可执行步骤，不跳审稿页或真实下载。 */
+function versionGuideBlock(lines: string[]): HTMLElement {
+  const guide = document.createElement('div');
+  guide.className = 'version-guide';
+  for (const line of lines) {
+    const row = document.createElement('div');
+    row.className = 'version-guide-line';
+    row.textContent = line;
+    guide.append(row);
+  }
+  return guide;
+}
+
+function versionNoticeCard(options: {
+  kind: CardKind;
+  title: string;
+  desc: string;
+  lines: string[];
+  guideOpen: boolean;
+  toggleLabel: string;
+  onToggle: () => void;
+}): HTMLElement {
+  const card = document.createElement('div');
+  card.className = `alert-card ${options.kind}`;
+
+  const icon = document.createElement('span');
+  icon.className = 'alert-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  card.append(icon);
+
+  const body = document.createElement('div');
+  body.className = 'alert-body';
+
+  const titleNode = document.createElement('div');
+  titleNode.className = 'alert-title';
+  titleNode.textContent = options.title;
+  body.append(titleNode);
+
+  const descNode = document.createElement('div');
+  descNode.className = 'alert-desc';
+  descNode.textContent = options.desc;
+  body.append(descNode);
+
+  if (options.guideOpen) body.append(versionGuideBlock(options.lines));
+
+  const actions = document.createElement('div');
+  actions.className = 'alert-actions';
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'mini-btn';
+  toggle.textContent = options.toggleLabel;
+  toggle.setAttribute('aria-expanded', String(options.guideOpen));
+  toggle.addEventListener('click', options.onToggle);
+  actions.append(toggle);
+
+  const recheckBtn = document.createElement('button');
+  recheckBtn.type = 'button';
+  recheckBtn.className = 'mini-btn';
+  recheckBtn.textContent = t('重新检测');
+  recheckBtn.addEventListener('click', () => void recheck());
+  actions.append(recheckBtn);
+  body.append(actions);
+  card.append(body);
   return card;
+}
+
+/**
+ * 插件版本提醒：不兼容时明确更新插件并暂无法剪藏；兼容但落后随附版本时只轻提示。
+ * 提醒完全由当前清单版本与桌面端 health 声明推导，不提供关闭按钮；只有收到对应
+ * 新版本信息后才消失。重新检测只刷新真实状态，不伪造成功。
+ */
+function pluginUpdateCard(): HTMLElement | null {
+  const status = pluginStatus();
+  if (status !== 'incompatible' && status !== 'update_available') return null;
+  const current = manifestVersion();
+  if (!current) return null;
+  const display = manifestDisplayVersion() ?? current;
+  const latest = state.desktopExtensionVersion ?? '';
+  const minimum = state.minCompatibleExtension ?? '';
+  const guideOpen = state.openUpdateGuide === 'plugin';
+  const toggle = (): void => {
+    state.openUpdateGuide = guideOpen ? null : 'plugin';
+    renderBanners();
+  };
+  if (status === 'incompatible') {
+    return versionNoticeCard({
+      kind: 'warn',
+      title: tf('插件版本过旧，需更新至 v{0} 或以上', minimum),
+      desc: tf('当前 v{0}。更新前暂时无法剪藏网页、图片和视频；原配对仍有效，无需断开连接。', display),
+      lines: [
+        tf('当前 v{0} / 最低兼容 v{1}', display, minimum),
+        t('如果通过商店安装，请在浏览器扩展管理页检查更新。'),
+        t('如果手动安装，请下载并解压新版离线包，替换原目录后重新加载。'),
+        t('原来的配对仍然有效，无需断开连接；只有收到新的版本信息后，更新提醒才会消失。'),
+        tf('当前仍为 v{0}，更新未生效时请重新加载插件后再打开弹窗。', display),
+      ],
+      guideOpen,
+      toggleLabel: guideOpen ? t('收起更新步骤') : t('更新浏览器插件'),
+      onToggle: toggle,
+    });
+  }
+  return versionNoticeCard({
+    kind: 'info',
+    title: tf('插件可更新至 v{0}', latest),
+    desc: tf('当前 v{0}，仍可正常剪藏。', display),
+    lines: [
+      tf('当前 v{0} / 随附版本 v{1}', display, latest),
+      t('如果通过商店安装，请在浏览器扩展管理页检查更新。'),
+      t('如果手动安装，请下载并解压新版离线包，替换原目录后重新加载。'),
+      t('只有收到新的版本信息后，更新提醒才会消失。'),
+      t('原来的配对仍然有效，无需断开连接。'),
+    ],
+    guideOpen,
+    toggleLabel: guideOpen ? t('收起更新步骤') : t('查看更新'),
+    onToggle: toggle,
+  });
+}
+
+/**
+ * 桌面端过旧提醒：只在明确得知桌面端缺少自动连接能力时出现，且必须已收到
+ * 新桌面端暴露能力位（auto_pair=true）才消失；仍可通过配对码连接和剪藏。
+ */
+function desktopUpdateCard(): HTMLElement | null {
+  if (state.desktopAutoPair !== false) return null;
+  if (state.conn !== 'ready' && state.conn !== 'no_library') return null;
+  const guideOpen = state.openUpdateGuide === 'desktop';
+  return versionNoticeCard({
+    kind: 'info',
+    title: t('桌面端可更新'),
+    desc: t('已通过配对码连接；更新 Fullfold 桌面端后可使用自动连接，当前连接与剪藏仍可继续。'),
+    lines: [
+      t('在 Fullfold 中打开「设置 → 关于与更新」，点「检查更新」。'),
+      t('按提示完成更新并重启桌面端，再回到插件点「重新检测」。'),
+      t('不方便更新时，可以继续使用 6 位配对码连接；原配对仍然有效。'),
+    ],
+    guideOpen,
+    toggleLabel: guideOpen ? t('收起更新步骤') : t('查看更新'),
+    onToggle: () => {
+      state.openUpdateGuide = guideOpen ? null : 'desktop';
+      renderBanners();
+    },
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -882,14 +1018,30 @@ function closeSettings(): void {
   els.settingsToggle.focus({ preventScroll: true });
 }
 
+function showPairCodeEntry(): void {
+  if (state.conn !== 'unpaired') return;
+  state.showPairCode = true;
+  renderPairPanel();
+  els.pairCode.focus({ preventScroll: true });
+}
+
+function openUpdateGuide(kind: 'plugin' | 'desktop'): void {
+  if (state.openUpdateGuide !== kind) {
+    state.openUpdateGuide = kind;
+    renderBanners();
+  }
+}
+
 function pairCtaLabel(): string {
   if (state.pairPhase === 'requesting' || state.pairPhase === 'waiting') return t('等待确认…');
   if (state.pairPhase === 'rejected' || state.pairPhase === 'expired') return t('重新发送请求');
+  if (state.desktopAutoPair === false) return t('使用配对码连接');
   return t('请求连接桌面端');
 }
 
 function renderPairPanel(): void {
   if (state.conn !== 'unpaired') return;
+  const desktopOld = state.desktopAutoPair === false;
   const label = editionLabel(state.edition);
   const baseTitle = tf('检测到运行中的 {0}', label);
   let title = baseTitle;
@@ -903,13 +1055,20 @@ function renderPairPanel(): void {
   } else if (state.pairPhase === 'expired') {
     title = t('连接请求已超时');
     desc = t('可以重新发送请求，或改用 6 位配对码。');
+  } else if (desktopOld) {
+    title = t('桌面端过旧，暂不支持自动连接');
+    desc = t('请在 Fullfold 桌面端「设置 → 关于与更新」检查更新；现在也可以使用下方 6 位配对码连接。');
   }
   els.pairTitle.textContent = title;
   els.pairDesc.textContent = desc;
   els.pairStatus.textContent = state.pairMessage;
   els.pairStatus.classList.toggle('hidden', state.pairMessage.trim().length === 0);
-  els.pairLink.textContent = state.showPairCode ? t('收起 6 位配对码') : t('改用 6 位配对码');
-  els.pairCodeWrap.classList.toggle('show', state.showPairCode);
+  els.pairLink.textContent = desktopOld
+    ? t('使用配对码连接')
+    : state.showPairCode
+      ? t('收起 6 位配对码')
+      : t('改用 6 位配对码');
+  els.pairCodeWrap.classList.toggle('show', desktopOld || state.showPairCode);
   els.pairCode.disabled = state.busy;
   els.pairBtn.disabled = state.busy;
   const waiting = state.pairPhase === 'waiting' || state.pairPhase === 'requesting';
@@ -1033,9 +1192,11 @@ function syncOfflineRow(): void {
 
 function updateControls(): void {
   const pairMode = state.conn === 'unpaired';
+  const incompatible = pluginIncompatible();
   const canCapture = capturable();
-  const blocked = state.busy || !canCapture || state.conn === 'no_library' || state.conn === 'error';
-  if (state.pick.expanded && !canPick()) state.pick.expanded = false;
+  const blocked =
+    state.busy || !canCapture || state.conn === 'no_library' || state.conn === 'error' || incompatible;
+  if (state.pick.expanded && (!canPick() || incompatible)) state.pick.expanded = false;
 
   els.pairBtn.disabled = state.busy;
   els.pairCode.disabled = state.busy;
@@ -1061,7 +1222,8 @@ function updateControls(): void {
   els.disconnectConfirmBtn.disabled = state.busy;
 
   // 区域截图里的「复制」无需配对/选库，入口始终可用；保存截图时再由后台校验配对与有效库。
-  els.shotRegion.disabled = state.busy || !canCapture;
+  // 插件不兼容时剪藏相关动作统一暂停，避免承诺桌面端会拒绝的保存。
+  els.shotRegion.disabled = state.busy || !canCapture || incompatible;
   els.openGallery.disabled = blocked || pairMode || state.busy || pickSaving();
   els.settingsToggle.disabled = pairMode || state.conn === 'unsupported';
   els.dragSaveToggle.disabled = pairMode || state.busy || pickSaving();
@@ -1116,6 +1278,9 @@ function updateControls(): void {
     const waiting = state.pairPhase === 'requesting' || state.pairPhase === 'waiting';
     els.saveArticleBtn.disabled = state.busy || waiting;
     els.saveArticleLabel.textContent = pairCtaLabel();
+  } else if (incompatible) {
+    els.saveArticleBtn.disabled = state.busy;
+    els.saveArticleLabel.textContent = t('更新浏览器插件');
   } else if (state.pick.expanded) {
     const selectedCount = state.pick.validImages.filter((image) =>
       state.pick.selected.has(image.url),
@@ -1336,10 +1501,100 @@ async function refreshOfflineCount(): Promise<void> {
   state.offlineFailures = (await loadOfflineFailures()).length;
 }
 
+function healthVersionOf(value: string | null | undefined): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
 /** 从 health 读取桌面端最低兼容插件版本；字段缺失或为空时返回 null（老桌面端）。 */
-function minCompatibleExtensionOf(health: { min_extension_version?: string | null }): string | null {
-  const version = health.min_extension_version;
-  return typeof version === 'string' && version.trim().length > 0 ? version.trim() : null;
+function minCompatibleExtensionOf(health: BridgeHealth): string | null {
+  return healthVersionOf(health.min_extension_version);
+}
+
+/** 从 health 读取桌面端随附的最新插件版本；老桌面端没有该字段时为 null。 */
+function desktopExtensionVersionOf(health: BridgeHealth): string | null {
+  return healthVersionOf(health.extension_version);
+}
+
+/** 桌面端自动连接能力位：缺失表示未知（老桌面端可能没有该位但端点仍可用）。 */
+function autoPairCapabilityOf(health: BridgeHealth): boolean | null {
+  const value = health.capabilities?.auto_pair;
+  return typeof value === 'boolean' ? value : null;
+}
+
+const DESKTOP_NO_AUTO_PAIR_KEY = 'Fullfold.desktopNoAutoPair';
+
+/** 按扩展自身版本线隔离（正式版 / 开发版各记各的），避免两端提醒串用。 */
+function desktopNoAutoPairKey(): string {
+  return `${DESKTOP_NO_AUTO_PAIR_KEY}.${extensionEdition()}`;
+}
+
+async function loadDesktopNoAutoPair(): Promise<boolean> {
+  try {
+    const key = desktopNoAutoPairKey();
+    const data = await chrome.storage.local.get(key);
+    return (data as Record<string, unknown>)[key] === true;
+  } catch {
+    return false;
+  }
+}
+
+async function saveDesktopNoAutoPair(missing: boolean): Promise<void> {
+  try {
+    const key = desktopNoAutoPairKey();
+    if (missing) await chrome.storage.local.set({ [key]: true });
+    else await chrome.storage.local.remove(key);
+  } catch {
+    // 本地缓存写入失败不影响本次提醒与连接；下次 health 仍能重新判断。
+  }
+}
+
+/** 按 health 更新桌面端版本信息、能力与自动连接提醒；能力恢复 true 时清除旧标记。 */
+async function applyHealthPolicy(
+  health: BridgeHealth,
+  isCurrent: () => boolean = () => true,
+): Promise<boolean> {
+  const edition = editionOf(health);
+  const minCompatible = minCompatibleExtensionOf(health);
+  const desktopVersion = desktopExtensionVersionOf(health);
+  const advertised = autoPairCapabilityOf(health);
+  let desktopAutoPair: boolean | null;
+  if (advertised === true) desktopAutoPair = true;
+  else if (advertised === false) desktopAutoPair = false;
+  else desktopAutoPair = (await loadDesktopNoAutoPair()) ? false : null;
+  // 并发刷新时旧结果不得覆盖新结果：全部读完后再确认自己仍是最新一次请求。
+  if (!isCurrent()) return false;
+  state.edition = edition;
+  state.minCompatibleExtension = minCompatible;
+  state.desktopExtensionVersion = desktopVersion;
+  state.desktopAutoPair = desktopAutoPair;
+  if (advertised === true) await saveDesktopNoAutoPair(false);
+  return true;
+}
+
+function resetHealthPolicy(): void {
+  state.edition = 'unknown';
+  state.minCompatibleExtension = null;
+  state.desktopExtensionVersion = null;
+  state.desktopAutoPair = null;
+  state.openUpdateGuide = null;
+}
+
+/** 自动配对端点明确返回 404 / 不支持：记下桌面端缺少该能力，直到收到能力变化。 */
+async function markDesktopAutoPairUnsupported(): Promise<void> {
+  state.desktopAutoPair = false;
+  await saveDesktopNoAutoPair(true);
+}
+
+function pluginStatus(): PluginVersionStatus {
+  return pluginVersionStatus(
+    manifestVersion(),
+    state.desktopExtensionVersion,
+    state.minCompatibleExtension,
+  );
+}
+
+function pluginIncompatible(): boolean {
+  return pluginStatus() === 'incompatible';
 }
 
 async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
@@ -1377,7 +1632,7 @@ function newPairRequestId(): string {
 }
 
 function pairErrorText(code: string, fallback: string): string {
-  if (code === 'unsupported') return t('当前桌面端版本不支持自动连接，请改用 6 位配对码。');
+  if (code === 'unsupported') return t('当前桌面端版本不支持自动连接，请更新桌面端，或改用 6 位配对码连接。');
   if (code === 'pair_pending') return t('桌面端已有一条待确认的连接请求，请先在桌面端处理或稍后再试。');
   if (code === 'rate_limited') return t('请求太频繁，请稍等几秒再试。');
   if (code === 'forbidden') return t('桌面端拒绝了这次自动连接请求。');
@@ -1457,8 +1712,7 @@ async function handlePairRequest(): Promise<void> {
     const probe = await probeBridge();
     if (!probe.ok) {
       state.port = null;
-      state.edition = 'unknown';
-      state.minCompatibleExtension = null;
+      resetHealthPolicy();
       state.conn = 'not_running';
       state.pairPhase = 'idle';
       state.pairMessage = '';
@@ -1466,17 +1720,23 @@ async function handlePairRequest(): Promise<void> {
       return;
     }
     state.port = probe.port;
-    state.edition = editionOf(probe.health);
-    state.minCompatibleExtension = minCompatibleExtensionOf(probe.health);
+    await applyHealthPolicy(probe.health);
     const requestId = newPairRequestId();
     const res = await requestPairing(probe.port, requestId);
     if (!res.ok) {
       state.pairPhase = 'error';
       state.pairRequestId = null;
       state.pairMessage = pairErrorText(res.code, res.message);
-      if (res.code === 'unsupported') state.showPairCode = true;
+      if (res.code === 'unsupported') {
+        await markDesktopAutoPairUnsupported();
+        state.showPairCode = true;
+      }
       renderAll();
       return;
+    }
+    if (state.desktopAutoPair !== true) {
+      state.desktopAutoPair = true;
+      await saveDesktopNoAutoPair(false);
     }
     state.pairRequestId = res.requestId;
     state.pairPhase = 'waiting';
@@ -1517,8 +1777,7 @@ async function refreshBridgeState(): Promise<void> {
     if (seq !== bridgeSeq) return;
     state.token = stored?.token ?? null;
     state.tokenEdition = stored?.edition ?? null;
-    state.edition = 'unknown';
-    state.minCompatibleExtension = null;
+    resetHealthPolicy();
     state.conn = 'not_running';
     state.connNote = '';
     resetPairFlow();
@@ -1526,8 +1785,7 @@ async function refreshBridgeState(): Promise<void> {
     return;
   }
   state.port = probe.port;
-  state.edition = editionOf(probe.health);
-  state.minCompatibleExtension = minCompatibleExtensionOf(probe.health);
+  if (!(await applyHealthPolicy(probe.health, () => seq === bridgeSeq))) return;
   // 按 edition 读取独立 token：正式版与开发版互不覆盖、互不串用。
   const stored = await loadToken(state.edition);
   if (seq !== bridgeSeq) return;
@@ -1646,8 +1904,7 @@ async function handlePair(): Promise<void> {
       return;
     }
     state.port = probe.port;
-    state.edition = editionOf(probe.health);
-    state.minCompatibleExtension = minCompatibleExtensionOf(probe.health);
+    await applyHealthPolicy(probe.health);
     const result = await pairBridge(probe.port, code);
     if (!result.ok) {
       const detail =
@@ -2412,6 +2669,10 @@ function onGlobalKeydown(event: KeyboardEvent): void {
 
   if (state.conn === 'unpaired') {
     event.preventDefault();
+    if (state.desktopAutoPair === false) {
+      showPairCodeEntry();
+      return;
+    }
     if (state.pairPhase !== 'waiting' && state.pairPhase !== 'requesting') {
       void handlePairRequest();
     }
@@ -2424,6 +2685,10 @@ function onGlobalKeydown(event: KeyboardEvent): void {
   }
   if (state.conn !== 'ready') return;
   event.preventDefault();
+  if (pluginIncompatible()) {
+    openUpdateGuide('plugin');
+    return;
+  }
   if (!els.saveArticleBtn.disabled) {
     if (state.pick.expanded) void handleSaveQuickPick();
     else void handleSaveArticle();
@@ -2438,6 +2703,10 @@ function bindEvents(): void {
   els.pairBtn.addEventListener('click', () => void handlePair());
   els.pairLink.addEventListener('click', () => {
     if (state.busy) return;
+    if (state.desktopAutoPair === false) {
+      showPairCodeEntry();
+      return;
+    }
     state.showPairCode = !state.showPairCode;
     renderPairPanel();
   });
@@ -2503,7 +2772,10 @@ function bindEvents(): void {
   els.inlineSaveZhihuToggle.addEventListener('click', () => toggleInlineSite('zhihu'));
   els.saveArticleBtn.addEventListener('click', () => {
     if (state.conn === 'error') void recheck();
-    else if (state.conn === 'unpaired') void handlePairRequest();
+    else if (state.conn === 'unpaired') {
+      if (state.desktopAutoPair === false) showPairCodeEntry();
+      else void handlePairRequest();
+    } else if (pluginIncompatible()) openUpdateGuide('plugin');
     else if (state.pick.expanded) void handleSaveQuickPick();
     else void handleSaveArticle();
   });

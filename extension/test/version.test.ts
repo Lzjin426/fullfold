@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareVersions, isOlder, parseVersion } from '../src/lib/version';
+import { compareVersions, isOlder, parseVersion, pluginVersionStatus } from '../src/lib/version';
 
 describe('插件版本比较', () => {
   it('解析三段式数字，允许首尾空白', () => {
@@ -40,5 +40,25 @@ describe('插件版本比较', () => {
     expect(isOlder('0.2.0', undefined)).toBe(false);
     expect(isOlder('0.2.0', null)).toBe(false);
     expect(isOlder('0.2.0', 'latest')).toBe(false);
+  });
+});
+
+describe('插件版本提醒级别', () => {
+  it('区分不兼容、可更新、最新与未知，不硬编码任何版本号', () => {
+    expect(pluginVersionStatus('0.2.6', '0.2.14', '0.2.7')).toBe('incompatible');
+    expect(pluginVersionStatus('0.2.7', '0.2.14', '0.2.7')).toBe('update_available');
+    expect(pluginVersionStatus('0.2.13', '0.2.14', '0.2.7')).toBe('update_available');
+    expect(pluginVersionStatus('0.2.14', '0.2.14', '0.2.7')).toBe('current');
+    expect(pluginVersionStatus('0.2.15', '0.2.14', '0.2.7')).toBe('current');
+  });
+
+  it('必要版本缺失或格式异常时返回 unknown，不误报', () => {
+    expect(pluginVersionStatus(undefined, '0.2.14', '0.2.7')).toBe('unknown');
+    expect(pluginVersionStatus('0.2.13', '0.2.14', undefined)).toBe('unknown');
+    expect(pluginVersionStatus('0.2.13', '0.2.14', null)).toBe('unknown');
+    expect(pluginVersionStatus('0.2.13', null, '0.2.7')).toBe('current');
+    expect(pluginVersionStatus('bad', '0.2.14', '0.2.7')).toBe('unknown');
+    expect(pluginVersionStatus('0.2.13', 'bad', '0.2.7')).toBe('current');
+    expect(pluginVersionStatus('0.2.13', '0.2.14', 'bad')).toBe('unknown');
   });
 });

@@ -44,7 +44,8 @@ export type BridgeErrorCode =
   | 'server_error'
   | 'forbidden'
   | 'rate_limited'
-  | 'pair_pending';
+  | 'pair_pending'
+  | 'extension_incompatible';
 
 /** 单个候选端口的探活结论。 */
 export type BridgePortState =
@@ -90,6 +91,7 @@ const MESSAGES: Record<BridgeErrorCode, string> = {
   forbidden: t('桌面端拒绝了这次连接请求。'),
   rate_limited: t('连接请求过于频繁，请稍等几秒再试。'),
   pair_pending: t('桌面端已有一条待确认的连接请求，请先在桌面端处理或稍后再试。'),
+  extension_incompatible: t('插件版本过低，暂时无法剪藏，请更新浏览器插件。'),
 };
 
 export function bridgeFailure(code: BridgeErrorCode, httpStatus?: number): BridgeFailure {
@@ -193,6 +195,8 @@ function mapHttpError(status: number, context: 'pair' | 'status' | 'capture'): B
       return bridgeFailure('payload_too_large', 413);
     case 422:
       return bridgeFailure('unsupported', 422);
+    case 426:
+      return bridgeFailure('extension_incompatible', 426);
     case 503:
       return bridgeFailure('unavailable', 503);
     default:
@@ -342,7 +346,7 @@ export async function requestPairing(
             return {
               ok: false,
               code: 'unsupported',
-              message: t('当前桌面端版本不支持自动连接，请改用 6 位配对码。'),
+              message: t('当前桌面端版本不支持自动连接，请更新桌面端，或改用 6 位配对码连接。'),
               httpStatus: 404,
               bridgeError: 'not_found',
             };

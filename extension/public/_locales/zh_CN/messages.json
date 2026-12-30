@@ -2815,5 +2815,101 @@
     },
     "ffXArticleReadFailed": {
         "message": "没能读取 X 长文章全文。请确认可以打开原文，稍后再重试。"
+    },
+    "ffVersionNotice01": {
+        "message": "不方便更新时，可以继续使用 6 位配对码连接；原配对仍然有效。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice02": {
+        "message": "使用配对码连接",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice03": {
+        "message": "原来的配对仍然有效，无需断开连接。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice04": {
+        "message": "原来的配对仍然有效，无需断开连接；只有收到新的版本信息后，更新提醒才会消失。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice05": {
+        "message": "只有收到新的版本信息后，更新提醒才会消失。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice06": {
+        "message": "在 Fullfold 中打开「设置 → 关于与更新」，点「检查更新」。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice07": {
+        "message": "如果手动安装，请下载并解压新版离线包，替换原目录后重新加载。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice08": {
+        "message": "如果通过商店安装，请在浏览器扩展管理页检查更新。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice09": {
+        "message": "已通过配对码连接；更新 Fullfold 桌面端后可使用自动连接，当前连接与剪藏仍可继续。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice10": {
+        "message": "当前 v{0} / 最低兼容 v{1}",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice11": {
+        "message": "当前 v{0} / 随附版本 v{1}",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice12": {
+        "message": "当前 v{0}。更新前暂时无法剪藏网页、图片和视频；原配对仍有效，无需断开连接。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice13": {
+        "message": "当前 v{0}，仍可正常剪藏。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice14": {
+        "message": "当前仍为 v{0}，更新未生效时请重新加载插件后再打开弹窗。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice15": {
+        "message": "当前桌面端版本不支持自动连接，请更新桌面端，或改用 6 位配对码连接。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice16": {
+        "message": "按提示完成更新并重启桌面端，再回到插件点「重新检测」。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice17": {
+        "message": "插件可更新至 v{0}",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice18": {
+        "message": "插件版本过低，暂时无法剪藏，请更新浏览器插件。",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice19": {
+        "message": "收起更新步骤",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice20": {
+        "message": "更新浏览器插件",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice21": {
+        "message": "查看更新",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice22": {
+        "message": "桌面端可更新",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice23": {
+        "message": "桌面端过旧，暂不支持自动连接",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice24": {
+        "message": "请在 Fullfold 桌面端「设置 → 关于与更新」检查更新；现在也可以使用下方 6 位配对码连接。",
+        "description": "Version reminders"
     }
 }

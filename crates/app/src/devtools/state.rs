@@ -79,6 +79,11 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         &extension_reports,
         Some(min_compatible_extension),
     );
+    let updatable_extensions = crate::extension_version::update_available_browsers(
+        &extension_reports,
+        Some(min_compatible_extension),
+        bundled_extension,
+    );
     let extension_json = serde_json::json!({
         "bundled": bundled_extension,
         "min_compatible": min_compatible_extension,
@@ -100,6 +105,14 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             .map(|browser| serde_json::json!({
                 "browser": browser.browser.clone(),
                 "version": browser.version.clone(),
+            }))
+            .collect::<Vec<_>>(),
+        "updatable": updatable_extensions
+            .iter()
+            .map(|browser| serde_json::json!({
+                "browser": browser.browser.clone(),
+                "version": browser.version.clone(),
+                "latest": browser.latest.clone(),
             }))
             .collect::<Vec<_>>(),
     });

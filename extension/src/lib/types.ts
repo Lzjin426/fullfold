@@ -184,6 +184,11 @@ export interface BridgeCapabilities {
   video_drag_download?: boolean;
   /** 接收「原图 + 独立预览」并原样保留 AVIF/HEIC 原件；旧桌面端缺失时扩展转码并提示降级。 */
   original_preview?: boolean;
+  /**
+   * 支持方案 A 自动连接（`POST /v1/pair/request`）。老桌面端可能没有该位；
+   * 缺失时扩展仍会实际尝试一次端点，只有明确 404 才判断为缺少能力。
+   */
+  auto_pair?: boolean;
 }
 
 /** 视频来源平台；与桌面端 `video_session_for` 支持列表保持一致。 */

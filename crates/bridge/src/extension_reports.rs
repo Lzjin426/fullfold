@@ -321,6 +321,42 @@ pub(crate) fn normalize_browser_id(raw: &str) -> Option<String> {
     Some(normalized.to_string())
 }
 
+/// 解析三段式插件版本（数字.数字.数字）；其他写法返回 `None`。
+///
+/// 与桌面端设置页、扩展弹窗共用同一套版本判断口径，避免各端各写一份比较规则。
+pub fn parse_extension_version(raw: &str) -> Option<(u64, u64, u64)> {
+    let version = raw.trim();
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// 已知插件版本是否真正不兼容（低于最低兼容版本）。
+///
+/// - 带版本且可解析：严格小于最低兼容版本才算不兼容；
+/// - 不带版本头：升级前的极老插件，视为不兼容（最低兼容版本缺失时不误报）；
+/// - 版本或最低兼容线格式异常：绝不误报。
+pub fn extension_version_incompatible(
+    known: Option<&str>,
+    min_compatible: Option<&str>,
+) -> bool {
+    let Some(min) = min_compatible.and_then(parse_extension_version) else {
+        return false;
+    };
+    match known {
+        Some(version) => match parse_extension_version(version) {
+            Some(known) => known < min,
+            None => false,
+        },
+        None => true,
+    }
+}
+
 /// 版本串清洗：去掉首尾空白并限制长度；空串或超长返回 `None`。
 pub(crate) fn sanitize_version(raw: &str) -> Option<String> {
     let version = raw.trim();

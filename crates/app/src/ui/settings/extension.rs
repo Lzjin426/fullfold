@@ -27,13 +27,6 @@ impl AppView {
         };
         let bundled_extension_version = crate::extension_version::bundled_version();
         let min_compatible = Some(crate::extension_version::MIN_COMPATIBLE_VERSION);
-        // 只有低于最低兼容版本才算真正不兼容；普通小版本差异不主动催更。
-        let incompatible_browsers = crate::extension_version::incompatible_browsers(
-            &reports,
-            min_compatible,
-        );
-        let incompatible_summary =
-            crate::extension_version::incompatible_summary(&incompatible_browsers);
 
         let now = web_time::SystemTime::now();
         let check_hover = self.hover_value("set:ext:check");
@@ -106,6 +99,7 @@ impl AppView {
             &connected_browsers,
             now,
             min_compatible,
+            bundled_extension_version,
         ));
 
         if !reports.is_empty() || !connected_browsers.is_empty() || connected {
@@ -146,96 +140,6 @@ impl AppView {
                             .child(err),
                     ),
             );
-        }
-
-        if let Some(min) = min_compatible
-            && !incompatible_browsers.is_empty()
-        {
-            let title = match incompatible_browsers.as_slice() {
-                [browser] => {
-                    let label = crate::extension_version::browser_label(&browser.browser);
-                    match &browser.version {
-                        Some(version) => crate::i18n::tf(
-                            "{label} 的插件版本过低（v{version}，最低兼容 v{min}）",
-                            &[
-                                ("label", label),
-                                ("version", version.clone()),
-                                ("min", min.to_string()),
-                            ],
-                        ),
-                        None => crate::i18n::tf(
-                            "{label} 里的插件过旧（最低兼容 v{min}）",
-                            &[("label", label), ("min", min.to_string())],
-                        ),
-                    }
-                }
-                browsers => crate::i18n::tf(
-                    "有 {} 个浏览器的插件版本过低（最低兼容 v{min}）",
-                    &[
-                        ("0", format!("{}", browsers.len())),
-                        ("min", min.to_string()),
-                    ],
-                ),
-            };
-            let offline_zip = self.extension_link_button(
-                &s,
-                "set:ext:update-zip",
-                crate::i18n::t("下载最新离线压缩包"),
-                crate::extension_version::OFFLINE_EXTENSION_ZIP_URL,
-                IconName::Download,
-                SettingsButtonKind::Ghost,
-                cx,
-            );
-            status_rows.push(div().child(
-                v_flex()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .gap(px(6.))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(icon_el(IconName::Info, 14., s.text2))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(s.text)
-                                    .child(title),
-                            ),
-                    )
-                    .when(incompatible_browsers.len() > 1, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(s.text2)
-                                .child(incompatible_summary),
-                        )
-                    })
-                    .child(
-                        v_flex()
-                            .gap(px(3.))
-                            .text_size(px(11.5))
-                            .line_height(relative(1.45))
-                            .text_color(s.text2)
-                            .child(crate::i18n::t(
-                                "1. 点下方「下载最新离线压缩包」并解压（无需 Node.js）",
-                            ))
-                            .child(crate::i18n::t(
-                                "2. 打开 Chrome / Edge 扩展管理页，先移除旧版 Fullfold，再开启「开发者模式」并点「加载已解压的扩展程序」",
-                            ))
-                            .child(crate::i18n::t(
-                                "3. 选择解压后的 Fullfold 扩展文件夹，确认只保留一个 Fullfold 插件",
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .child(offline_zip),
-                    ),
-            ));
         }
 
         let status_section = section(crate::i18n::t("连接状态"), &s, status_rows);
@@ -394,6 +298,7 @@ impl AppView {
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             this.window_controls.settings_ext_manage = false;
             this.window_controls.settings_ext_disconnect = None;
+            this.window_controls.settings_ext_update = None;
             cx.notify();
         }));
         let back_row = h_flex().items_center().gap(px(10.)).child(back_btn).child(
@@ -508,6 +413,14 @@ impl AppView {
             self.settings.extension_prompted.as_deref(),
         );
         self.extension_reports = after;
+        if self
+            .window_controls
+            .settings_ext_update
+            .as_ref()
+            .is_some_and(|browser| !self.extension_reports.iter().any(|r| &r.browser == browser))
+        {
+            self.window_controls.settings_ext_update = None;
+        }
         self.pair_connected =
             crate::extension_version::connection_ready(self.bridge.is_some(), sync.auth_remaining);
         self.pair_conn_at = None;

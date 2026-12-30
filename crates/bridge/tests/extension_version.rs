@@ -910,3 +910,132 @@ fn cors_preflight_allows_extension_headers() {
         "预检必须放行 X-Fullfold-Browser，否则新版插件无法按浏览器上报：{response}"
     );
 }
+
+#[test]
+fn incompatible_extension_capture_is_blocked_until_new_version_reported() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let token_path = fullfold_bridge::token_path_for(dir.path());
+    let reports_file = fullfold_bridge::reports_path(dir.path().join("config"));
+    let (tx, rx) = mpsc::channel();
+    let status: Arc<dyn StatusProvider> = Arc::new(|| BridgeStatus {
+        library: Some("lib1".to_string()),
+        inbox: 0,
+        ..Default::default()
+    });
+    let config = BridgeConfig::new("123456", tx, status)
+        .with_bind_addr(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .with_token_path(token_path)
+        .with_extension_reports_path(reports_file)
+        .with_extension_version(Some("0.2.14".to_string()))
+        .with_min_extension_version(Some("0.2.7".to_string()));
+    let handle = start(config).unwrap();
+    let addr = handle.addr();
+    let token = pair_browser_token(addr, "123456", "chrome");
+    let payload = serde_json::to_vec(&json!({
+        "kind": "images",
+        "source": {"url": "https://example.com/post", "title": "t", "site": "example.com"},
+        "images": [{"url": "https://example.com/a.jpg", "alt": "A", "width": 10, "height": 20}]
+    }))
+    .unwrap();
+
+    // /v1/status 仍放行并可记录旧版本，旧插件能看到真实状态而不是被封死检测。
+    let status_response = raw_request(
+        addr,
+        "GET",
+        "/v1/status",
+        Some(&token),
+        &[
+            ("X-Fullfold-Extension", "0.2.6"),
+            ("X-Fullfold-Browser", "chrome"),
+        ],
+        None,
+    );
+    assert_eq!(status_code(&status_response), 200, "{status_response}");
+    assert_eq!(
+        handle.extension_info().browsers["chrome"].version.as_deref(),
+        Some("0.2.6")
+    );
+
+    // 低于最低兼容版本的抓取与视频登记都明确拒绝，不进入捕获队列。
+    let blocked = raw_request(
+        addr,
+        "POST",
+        "/v1/capture",
+        Some(&token),
+        &[
+            ("X-Fullfold-Extension", "0.2.6"),
+            ("X-Fullfold-Browser", "chrome"),
+        ],
+        Some(&payload),
+    );
+    assert_eq!(status_code(&blocked), 426, "{blocked}");
+    assert!(
+        blocked.contains("\"error\":\"extension_incompatible\""),
+        "需要明确的插件不兼容错误：{blocked}"
+    );
+    assert!(
+        blocked.contains("\"min_extension_version\":\"0.2.7\""),
+        "错误需附带最低兼容版本：{blocked}"
+    );
+    assert!(
+        rx.recv_timeout(Duration::from_millis(100)).is_err(),
+        "不兼容插件不得创建捕获请求"
+    );
+    let missing_version = raw_request(
+        addr,
+        "POST",
+        "/v1/capture",
+        Some(&token),
+        &[("X-Fullfold-Browser", "chrome")],
+        Some(&payload),
+    );
+    assert_eq!(status_code(&missing_version), 426);
+    let video = raw_request(
+        addr,
+        "POST",
+        "/v1/capture/video",
+        Some(&token),
+        &[
+            ("X-Fullfold-Extension", "0.2.6"),
+            ("X-Fullfold-Browser", "chrome"),
+        ],
+        Some(b"{}"),
+    );
+    assert_eq!(status_code(&video), 426, "{video}");
+
+    // 同一浏览器上报达到兼容线的新版本后恢复剪藏并更新记录。
+    let worker = thread::spawn(move || {
+        let CaptureRequest { reply, .. } = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        reply
+            .send(Ok(CaptureReport {
+                accepted: 1,
+                duplicates: 0,
+                failed: vec![],
+                items: vec![],
+            }))
+            .unwrap();
+    });
+    let ok = raw_request(
+        addr,
+        "POST",
+        "/v1/capture",
+        Some(&token),
+        &[
+            ("X-Fullfold-Extension", "0.2.7"),
+            ("X-Fullfold-Browser", "chrome"),
+        ],
+        Some(&payload),
+    );
+    assert_eq!(status_code(&ok), 200, "{ok}");
+    worker.join().unwrap();
+    assert_eq!(
+        handle.extension_info().browsers["chrome"].version.as_deref(),
+        Some("0.2.7")
+    );
+
+    let health = raw_request(addr, "GET", "/v1/health", None, &[], None);
+    assert!(
+        health.contains("\"auto_pair\":true"),
+        "health 应暴露自动连接能力位：{health}"
+    );
+}

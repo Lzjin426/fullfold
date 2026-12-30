@@ -37,8 +37,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 pub use extension_reports::{
-    clear_extension_reports, load_extension_reports, remove_extension_report, reports_path,
-    ExtensionBrowserReport, ExtensionInfo,
+    clear_extension_reports, extension_version_incompatible, load_extension_reports,
+    parse_extension_version, remove_extension_report, reports_path, ExtensionBrowserReport,
+    ExtensionInfo,
 };
 pub use pair_request::{
     PairRequestInfo, PairRequestSink, DEFAULT_PAIR_REQUEST_TTL, PAIR_REQUEST_COOLDOWN,

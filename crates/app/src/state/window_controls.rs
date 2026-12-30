@@ -75,6 +75,8 @@ pub(crate) struct WindowControlsState {
     pub(crate) settings_ext_manage: bool,
     /// 设置 → 浏览器插件：等待二次确认断开的浏览器标识。
     pub(crate) settings_ext_disconnect: Option<String>,
+    /// 设置 → 浏览器插件：展开更新步骤的浏览器标识（只展开一个）。
+    pub(crate) settings_ext_update: Option<String>,
     pub(crate) disconnect_trigger: Option<(String, FocusHandle)>,
     pub(crate) reveal_disconnect: bool,
     /// 设置 → 连接：展开管理的笔记库卡片（`Some("quiet")` / `Some("obsidian")`）。

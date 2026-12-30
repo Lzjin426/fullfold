@@ -257,6 +257,9 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
                 return write_json(&mut stream, 401, &json!({"error": "bad_token"}));
             }
             record_extension(&request.headers, &state);
+            if let Some(min) = extension_below_minimum(&request.headers, &state) {
+                return write_extension_incompatible(&mut stream, &min);
+            }
             handle_capture(&mut stream, &state, &request.headers, &request.body)
         }
         ("POST", "/v1/capture/video") => {
@@ -264,6 +267,9 @@ fn handle_connection(mut stream: TcpStream, state: ServerState) -> std::io::Resu
                 return write_json(&mut stream, 401, &json!({"error": "bad_token"}));
             }
             record_extension(&request.headers, &state);
+            if let Some(min) = extension_below_minimum(&request.headers, &state) {
+                return write_extension_incompatible(&mut stream, &min);
+            }
             handle_video_capture(&mut stream, &state, &request.body)
         }
         ("POST", "/v1/video/session-cookies") => {
@@ -457,6 +463,9 @@ fn handle_health(stream: &mut TcpStream, state: &ServerState) -> std::io::Result
                 "video_capture": true,
                 "video_drag_download": true,
                 "original_preview": true,
+                // 方案 A 自动连接（POST /v1/pair/request）。老桌面端可能没有该位；
+                // 扩展在缺失时仍会实际尝试一次端点，仅明确 404 才判断为过旧。
+                "auto_pair": true,
             },
         }),
     )
@@ -868,6 +877,31 @@ pub(crate) fn authorized_token(
     } else {
         None
     }
+}
+
+/// 捕获类请求携带的插件版本是否低于最低兼容版本；返回需要提示的最低版本。
+///
+/// `/v1/status`、`/v1/health`、`/v1/pair*` 仍放行：旧插件必须先能读取真实状态和
+/// 更新自己的版本上报，不能用断开配对或封死检测来逼用户升级。
+fn extension_below_minimum(
+    headers: &[(String, String)],
+    state: &ServerState,
+) -> Option<String> {
+    let min = state.min_extension_version.as_deref()?;
+    let version = header(headers, EXTENSION_VERSION_HEADER).and_then(sanitize_version);
+    crate::extension_reports::extension_version_incompatible(version.as_deref(), Some(min))
+        .then(|| min.to_string())
+}
+
+fn write_extension_incompatible(stream: &mut TcpStream, min: &str) -> std::io::Result<()> {
+    write_json(
+        stream,
+        426,
+        &json!({
+            "error": "extension_incompatible",
+            "min_extension_version": min,
+        }),
+    )
 }
 
 /// 记录扩展上报的插件版本与浏览器；没有版本头（旧扩展）时保留该浏览器之前的版本。

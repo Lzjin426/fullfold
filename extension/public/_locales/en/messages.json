@@ -2815,5 +2815,101 @@
     },
     "ffXArticleReadFailed": {
         "message": "Could not read the full X article. Check that you can open it and try again."
+    },
+    "ffVersionNotice01": {
+        "message": "If updating is inconvenient, keep using the 6-digit pairing code; the existing pairing stays valid.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice02": {
+        "message": "Use pairing code",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice03": {
+        "message": "The existing pairing stays valid; no need to disconnect.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice04": {
+        "message": "The existing pairing stays valid — no need to disconnect. The update reminder clears only after a new version is reported.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice05": {
+        "message": "The update reminder clears only after a new version is reported.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice06": {
+        "message": "Open Settings → About & Updates in Fullfold and click Check for Updates.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice07": {
+        "message": "If installed manually, download and unzip the new offline package, replace the original folder, and reload the extension.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice08": {
+        "message": "If installed from the store, check for updates on the browser extensions page.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice09": {
+        "message": "Connected with a pairing code. Update the Fullfold desktop app to enable automatic pairing; the current connection and clipping still work.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice10": {
+        "message": "Current v{0} / minimum compatible v{1}",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice11": {
+        "message": "Current v{0} / bundled v{1}",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice12": {
+        "message": "Current v{0}. Clipping pages, images, and videos is paused until you update; the existing pairing stays valid, so no need to disconnect.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice13": {
+        "message": "Current v{0}; clipping still works normally.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice14": {
+        "message": "Still at v{0}. If the update did not take effect, reload the extension and reopen the popup.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice15": {
+        "message": "This desktop version does not support automatic pairing. Update the desktop app, or use the 6-digit pairing code.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice16": {
+        "message": "Finish updating and restart the desktop app, then return to the extension and click Recheck.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice17": {
+        "message": "Extension update available: v{0}",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice18": {
+        "message": "This extension version is too old to clip. Update the browser extension first.",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice19": {
+        "message": "Hide update steps",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice20": {
+        "message": "Update browser extension",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice21": {
+        "message": "View update",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice22": {
+        "message": "Desktop app update available",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice23": {
+        "message": "Desktop app is too old for automatic pairing",
+        "description": "Version reminders"
+    },
+    "ffVersionNotice24": {
+        "message": "Check for updates in Settings → About & Updates in the Fullfold desktop app. You can also use the 6-digit pairing code below now.",
+        "description": "Version reminders"
     }
 }

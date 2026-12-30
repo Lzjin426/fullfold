@@ -378,7 +378,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             settings_ime_esc_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
             ime_key_consumed: std::rc::Rc::new(std::cell::Cell::new(false)),
             shortcut_reset_undo: None, shortcut_recording: None, shortcut_conflict: None, shortcut_recording_error: None,
-            settings_ext_manage: false, settings_ext_disconnect: None, disconnect_trigger: None, reveal_disconnect: false, settings_conn_manage: None,
+            settings_ext_manage: false, settings_ext_disconnect: None, settings_ext_update: None, disconnect_trigger: None, reveal_disconnect: false, settings_conn_manage: None,
             bounds_saved: saved_window_bounds(window, cx), bounds_pending: None, bounds_debounce_active: false,
             },
             pair_connected: false,

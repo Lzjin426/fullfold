@@ -21,6 +21,7 @@ impl AppView {
         connected_browsers: &BTreeSet<String>,
         now: web_time::SystemTime,
         min_compatible: Option<&str>,
+        bundled: Option<&str>,
     ) -> Vec<Div> {
         let p = self.palette;
         let mut merged: BTreeMap<String, (Option<fullfold_bridge::ExtensionBrowserReport>, bool)> =
@@ -51,10 +52,23 @@ impl AppView {
         let mut out: Vec<Div> = Vec::new();
         for (browser, report, connected) in rows {
             let label = crate::extension_version::browser_label(&browser);
-            let stale = report.as_ref().is_some_and(|report| {
-                crate::extension_version::is_incompatible(report.version.as_deref(), min_compatible)
-            });
-            let version_text = match report.as_ref().and_then(|report| report.version.as_deref()) {
+            let version = report.as_ref().and_then(|report| report.version.as_deref());
+            let notice = crate::extension_version::browser_version_notice(
+                version,
+                bundled,
+                min_compatible,
+            );
+            let stale = matches!(
+                &notice,
+                crate::extension_version::BrowserVersionNotice::Incompatible
+            );
+            let update_latest = match &notice {
+                crate::extension_version::BrowserVersionNotice::UpdateAvailable { latest } => {
+                    Some(latest.clone())
+                }
+                _ => None,
+            };
+            let version_text = match version {
                 Some(version) => format!("v{version}"),
                 None => crate::i18n::t("版本未知").to_string(),
             };
@@ -113,11 +127,23 @@ impl AppView {
                         .text_size(px(crate::ui::metrics::TEXT_BADGE))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(stale_text)
-                        .child(if report.as_ref().is_some_and(|report| report.version.is_some()) {
+                        .child(if version.is_some() {
                             crate::i18n::t("需更新")
                         } else {
                             crate::i18n::t("可能是旧版")
                         }),
+                );
+            } else if update_latest.is_some() {
+                title_row = title_row.child(
+                    div()
+                        .px(px(7.))
+                        .py(px(1.))
+                        .rounded(px(crate::palette::RADIUS_PILL))
+                        .bg(crate::palette::alpha_mul(s.text2, 0.10))
+                        .text_size(px(crate::ui::metrics::TEXT_BADGE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(s.text2)
+                        .child(crate::i18n::t("可更新")),
                 );
             }
             let detail = match report.as_ref() {
@@ -127,7 +153,7 @@ impl AppView {
                 }
                 None => crate::i18n::t("等待插件上报").to_string(),
             };
-            let info = v_flex()
+            let mut info = v_flex()
                 .flex_1()
                 .min_w(px(0.))
                 .gap(px(2.))
@@ -138,6 +164,120 @@ impl AppView {
                         .text_color(s.text2)
                         .child(detail),
                 );
+
+            // 版本提醒与连接状态分开显示：只有该浏览器上报的版本能决定提示是否消失。
+            let update_key = format!("set:ext:update-toggle:{}", browser);
+            let update_hover = self.hover_value(&update_key);
+            let guide_open = self.window_controls.settings_ext_update.as_deref() == Some(browser.as_str());
+            if stale {
+                let min = min_compatible.unwrap_or_default();
+                let toggle_browser = browser.clone();
+                let hover_key = update_key.clone();
+                let toggle = small_button(
+                    s,
+                    &update_key,
+                    if guide_open {
+                        crate::i18n::t("收起更新步骤")
+                    } else {
+                        crate::i18n::t("更新插件")
+                    },
+                    update_hover,
+                )
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                    this.set_hover_target(&hover_key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.window_controls.settings_ext_update =
+                        if this.window_controls.settings_ext_update.as_deref()
+                            == Some(toggle_browser.as_str())
+                        {
+                            None
+                        } else {
+                            Some(toggle_browser.clone())
+                        };
+                    this.window_controls.settings_ext_disconnect = None;
+                    cx.notify();
+                }));
+                info = info.child(
+                    h_flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(stale_text)
+                                .child(crate::i18n::tf(
+                                    "{label} 插件需要更新",
+                                    &[("label", label.clone())],
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(s.text2)
+                                .child(crate::i18n::tf(
+                                    "最低兼容版本为 v{min}，当前无法剪藏。",
+                                    &[("min", min.to_string())],
+                                )),
+                        )
+                        .child(toggle),
+                );
+            } else if let Some(latest) = &update_latest {
+                let toggle_browser = browser.clone();
+                let hover_key = update_key.clone();
+                let toggle = small_button(
+                    s,
+                    &update_key,
+                    if guide_open {
+                        crate::i18n::t("收起更新步骤")
+                    } else {
+                        crate::i18n::t("查看更新")
+                    },
+                    update_hover,
+                )
+                .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                    this.set_hover_target(&hover_key, if *h { 1. } else { 0. });
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.window_controls.settings_ext_update =
+                        if this.window_controls.settings_ext_update.as_deref()
+                            == Some(toggle_browser.as_str())
+                        {
+                            None
+                        } else {
+                            Some(toggle_browser.clone())
+                        };
+                    this.window_controls.settings_ext_disconnect = None;
+                    cx.notify();
+                }));
+                info = info.child(
+                    h_flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(s.text)
+                                .child(crate::i18n::tf(
+                                    "插件可更新至 v{latest}",
+                                    &[("latest", latest.clone())],
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(s.text2)
+                                .child(crate::i18n::t("当前版本仍可正常剪藏。")),
+                        )
+                        .child(toggle),
+                );
+            }
 
             let remove_key = format!("set:ext:remove:{}", browser);
             let remove_hover = self.hover_value(&remove_key);
@@ -197,6 +337,18 @@ impl AppView {
             }
             controls = controls.child(remove_button);
             out.push(setting_row_custom(s, info, controls));
+            if guide_open && (stale || update_latest.is_some()) {
+                out.push(self.render_browser_update_guide(
+                    s,
+                    cx,
+                    &label,
+                    version,
+                    bundled,
+                    min_compatible,
+                    stale,
+                    update_latest.as_deref(),
+                ));
+            }
             if connected && self.window_controls.settings_ext_disconnect.as_ref() == Some(&browser) {
                 let pending_browser = browser;
                 let label = crate::extension_version::browser_label(&pending_browser);
@@ -288,6 +440,117 @@ impl AppView {
         out
     }
 
+    /// 浏览器插件更新步骤：商店与手动安装分别说明，提示只在该浏览器上报新版后消失。
+    #[allow(clippy::too_many_arguments)]
+    fn render_browser_update_guide(
+        &mut self,
+        s: &SettingsStyle,
+        cx: &mut Context<Self>,
+        label: &str,
+        version: Option<&str>,
+        bundled: Option<&str>,
+        min_compatible: Option<&str>,
+        incompatible: bool,
+        latest: Option<&str>,
+    ) -> Div {
+        let title = if incompatible {
+            crate::i18n::tf("{label} 插件需要更新", &[("label", label.to_string())])
+        } else {
+            crate::i18n::tf(
+                "将 {label} 插件更新至 v{latest}",
+                &[
+                    ("label", label.to_string()),
+                    ("latest", latest.unwrap_or_default().to_string()),
+                ],
+            )
+        };
+        let status_line = match (version, bundled) {
+            (Some(v), Some(b)) => crate::i18n::tf(
+                "当前上报 v{version} / 随附版本 v{bundled}",
+                &[("version", v.to_string()), ("bundled", b.to_string())],
+            ),
+            (Some(v), None) => crate::i18n::tf(
+                "当前上报 v{version}（未找到随附版本）",
+                &[("version", v.to_string())],
+            ),
+            (None, Some(b)) => crate::i18n::tf(
+                "当前未上报版本 / 随附版本 v{bundled}",
+                &[("bundled", b.to_string())],
+            ),
+            (None, None) => crate::i18n::t("当前未上报版本").to_string(),
+        };
+        let mut guide = v_flex().px(px(12.)).py(px(10.)).gap(px(6.)).child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if incompatible { warn_text(s) } else { s.text })
+                .child(title),
+        );
+        if incompatible {
+            let min = min_compatible.unwrap_or_default();
+            guide = guide
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(relative(1.45))
+                        .text_color(s.text2)
+                        .child(crate::i18n::tf(
+                            "最低兼容版本为 v{min}，当前无法剪藏网页、图片和视频；配对连接和其他浏览器不受影响。",
+                            &[("min", min.to_string())],
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(s.text2)
+                        .child(status_line),
+                );
+        } else {
+            guide = guide
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(s.text2)
+                        .child(crate::i18n::t("当前版本仍可正常剪藏；更新只影响该浏览器。")),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(s.text2)
+                        .child(status_line),
+                );
+        }
+        let offline_zip = self.extension_link_button(
+            s,
+            "set:ext:update-zip",
+            crate::i18n::t("下载最新离线压缩包"),
+            crate::extension_version::OFFLINE_EXTENSION_ZIP_URL,
+            IconName::Download,
+            SettingsButtonKind::Secondary,
+            cx,
+        );
+        guide
+            .child(
+                v_flex()
+                    .gap(px(3.))
+                    .text_size(px(11.5))
+                    .line_height(relative(1.45))
+                    .text_color(s.text2)
+                    .child(crate::i18n::t("如果通过商店安装，请在浏览器扩展管理页检查更新。"))
+                    .child(crate::i18n::t(
+                        "如果手动安装，请下载并解压新版离线包，替换原目录后重新加载。",
+                    ))
+                    .child(crate::i18n::t("只有收到新的版本信息后，更新提醒才会消失。")),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(offline_zip),
+            )
+    }
+
     /// 移除单个浏览器的历史记录：只删记录，不撤销 token/授权，不影响其他浏览器。
     pub(super) fn remove_extension_browser_record(&mut self, browser: &str, label: &str) {
         let min_compatible = Some(crate::extension_version::MIN_COMPATIBLE_VERSION);
@@ -315,6 +578,9 @@ impl AppView {
                     }
                 };
                 self.extension_reports = after.clone();
+                if self.window_controls.settings_ext_update.as_deref() == Some(browser) {
+                    self.window_controls.settings_ext_update = None;
+                }
                 let incompatible_after =
                     crate::extension_version::incompatible_browsers(&after, min_compatible);
                 if incompatible_after != incompatible_before {

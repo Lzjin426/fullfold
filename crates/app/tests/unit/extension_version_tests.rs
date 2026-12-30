@@ -41,7 +41,7 @@ fn incompatibility_requires_below_min_compatible_and_never_misreports() {
     assert!(super::is_incompatible(Some("1.0.0"), Some("1.0.1")));
     // 不带版本头的极老插件没有兼容保证，视为不兼容。
     assert!(super::is_incompatible(None, Some("0.2.7")));
-    // 达到兼容线或更新：即使落后内置最新版也不提示，不主动催更。
+    // 达到兼容线或更新：即使落后内置最新版也不算不兼容（另走可更新轻提示）。
     assert!(!super::is_incompatible(Some("0.2.7"), Some("0.2.7")));
     assert!(!super::is_incompatible(Some("0.2.12"), Some("0.2.7")));
     assert!(!super::is_incompatible(Some("0.3.0"), Some("0.2.7")));
@@ -104,7 +104,7 @@ fn startup_prompt_only_fires_once_per_incompatible_batch() {
     assert_eq!(
         super::startup_prompt(&compatible, Some("0.2.7"), None),
         None,
-        "普通小版本差异不主动催更，不打扰用户"
+        "普通小版本差异不弹启动提示，不打扰用户（轻提醒只在设置与弹窗展示）"
     );
 
     let reports = vec![report("chrome", Some("0.2.6")), report("edge", Some("0.2.7"))];
@@ -472,4 +472,110 @@ fn extension_sources_carry_no_store_install_links() {
         }
     }
     assert!(hits.is_empty(), "应用内不得再暴露扩展市场安装链接：{hits:?}");
+}
+
+#[test]
+fn browser_version_notice_separates_incompatible_update_available_and_current() {
+    // 低于最低兼容版本：需要更新插件（当前无法剪藏）。
+    assert_eq!(
+        super::browser_version_notice(Some("0.2.6"), Some("0.2.14"), Some("0.2.7")),
+        super::BrowserVersionNotice::Incompatible
+    );
+    // 旧插件不带版本头：仍按不兼容处理。
+    assert_eq!(
+        super::browser_version_notice(None, Some("0.2.14"), Some("0.2.7")),
+        super::BrowserVersionNotice::Incompatible
+    );
+    // 兼容但落后随附版本：轻提示可更新，仍可继续剪藏。
+    assert_eq!(
+        super::browser_version_notice(Some("0.2.13"), Some("0.2.14"), Some("0.2.7")),
+        super::BrowserVersionNotice::UpdateAvailable {
+            latest: "0.2.14".to_string()
+        }
+    );
+    // 恰好等于最低兼容版本也仍是可更新，而不是不兼容。
+    assert_eq!(
+        super::browser_version_notice(Some("0.2.7"), Some("0.2.14"), Some("0.2.7")),
+        super::BrowserVersionNotice::UpdateAvailable {
+            latest: "0.2.14".to_string()
+        }
+    );
+    // 等于或新于随附版本、版本未知且无可比线、格式异常：不误报。
+    assert_eq!(
+        super::browser_version_notice(Some("0.2.14"), Some("0.2.14"), Some("0.2.7")),
+        super::BrowserVersionNotice::UpToDate
+    );
+    assert_eq!(
+        super::browser_version_notice(Some("0.2.15"), Some("0.2.14"), Some("0.2.7")),
+        super::BrowserVersionNotice::UpToDate
+    );
+    assert_eq!(
+        super::browser_version_notice(Some("bad"), Some("0.2.14"), Some("0.2.7")),
+        super::BrowserVersionNotice::UpToDate
+    );
+    assert_eq!(
+        super::browser_version_notice(Some("0.2.13"), None, Some("0.2.7")),
+        super::BrowserVersionNotice::UpToDate
+    );
+    assert_eq!(
+        super::browser_version_notice(Some("0.2.13"), Some("0.2.14"), None),
+        super::BrowserVersionNotice::UpdateAvailable {
+            latest: "0.2.14".to_string()
+        }
+    );
+    assert_eq!(
+        super::browser_version_notice(None, Some("0.2.14"), None),
+        super::BrowserVersionNotice::UpToDate
+    );
+}
+
+#[test]
+fn update_available_browsers_are_per_browser_and_exclude_incompatible_or_current() {
+    let reports = vec![
+        report("safari", Some("0.2.10")),
+        report("chrome", Some("0.2.13")),
+        report("edge", Some("0.2.6")),
+        report("firefox", Some("0.2.14")),
+        report("other", None),
+    ];
+    let update = super::update_available_browsers(&reports, Some("0.2.7"), Some("0.2.14"));
+    assert_eq!(
+        update,
+        vec![
+            super::UpdateAvailableBrowser {
+                browser: "chrome".into(),
+                version: "0.2.13".into(),
+                latest: "0.2.14".into(),
+            },
+            super::UpdateAvailableBrowser {
+                browser: "safari".into(),
+                version: "0.2.10".into(),
+                latest: "0.2.14".into(),
+            },
+        ],
+        "不兼容、已最新与未知版本都不应混进可更新列表"
+    );
+
+    // 只更新 Chrome 的版本上报：仅 Chrome 的提醒消失，Safari 仍保持可更新。
+    let updated = vec![
+        report("chrome", Some("0.2.14")),
+        report("safari", Some("0.2.10")),
+        report("edge", Some("0.2.6")),
+    ];
+    let after = super::update_available_browsers(&updated, Some("0.2.7"), Some("0.2.14"));
+    assert_eq!(
+        after.iter().map(|b| b.browser.as_str()).collect::<Vec<_>>(),
+        vec!["safari"]
+    );
+    // 更新未生效（仍上报旧版本）时提醒继续保留。
+    let unchanged = vec![report("chrome", Some("0.2.13")), report("safari", Some("0.2.10"))];
+    assert_eq!(
+        super::update_available_browsers(&unchanged, Some("0.2.7"), Some("0.2.14"))
+            .iter()
+            .map(|b| b.browser.as_str())
+            .collect::<Vec<_>>(),
+        vec!["chrome", "safari"]
+    );
+    // 随附版本未知时不误报可更新。
+    assert!(super::update_available_browsers(&unchanged, Some("0.2.7"), None).is_empty());
 }

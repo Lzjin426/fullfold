@@ -20,6 +20,11 @@ impl AppView {
             &reports,
             Some(min_compatible),
         );
+        let update_available = crate::extension_version::update_available_browsers(
+            &reports,
+            Some(min_compatible),
+            bundled,
+        );
         let lib_name = self
             .lib
             .as_ref()
@@ -32,7 +37,17 @@ impl AppView {
         let browser = (!connected_browsers.is_empty()).then(|| {
             connected_browsers
                 .iter()
-                .map(|browser| crate::extension_version::browser_label(browser))
+                .map(|browser| match reports
+                    .iter()
+                    .find(|report| &report.browser == browser)
+                    .and_then(|report| report.version.as_deref())
+                {
+                    Some(version) => format!(
+                        "{} v{version}",
+                        crate::extension_version::browser_label(browser)
+                    ),
+                    None => crate::extension_version::browser_label(browser),
+                })
                 .collect::<Vec<_>>()
                 .join("、")
         });
@@ -122,12 +137,23 @@ impl AppView {
         };
         let (version_state, version_ok) = if !incompatible.is_empty() {
             (crate::i18n::t("需更新"), false)
+        } else if !update_available.is_empty() {
+            (crate::i18n::t("可更新"), false)
         } else if reports.is_empty() {
             (crate::i18n::t("暂无浏览器上报"), false)
         } else {
             (crate::i18n::t("兼容"), true)
         };
+        let pending_guide = incompatible
+            .first()
+            .map(|browser| browser.browser.clone())
+            .or_else(|| update_available.first().map(|browser| browser.browser.clone()));
         let update_hover = self.hover_value("set:ext:view-version");
+        let version_action_label = if pending_guide.is_some() {
+            crate::i18n::t("查看更新")
+        } else {
+            crate::i18n::t("安装与升级")
+        };
         let version_row = setting_row_custom(
             &s,
             row_info(&s, crate::i18n::t("插件版本与升级"), Some(version_desc)),
@@ -139,15 +165,18 @@ impl AppView {
                     small_button(
                         &s,
                         "set:ext:view-version",
-                        crate::i18n::t("安装与升级"),
+                        version_action_label,
                         update_hover,
                     )
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.set_hover_target("set:ext:view-version", if *h { 1. } else { 0. });
                         cx.notify();
                     }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.window_controls.settings_ext_manage = true;
+                        if pending_guide.is_some() {
+                            this.window_controls.settings_ext_update = pending_guide.clone();
+                        }
                         cx.notify();
                     })),
                 ),

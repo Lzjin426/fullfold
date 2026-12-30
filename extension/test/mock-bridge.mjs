@@ -182,7 +182,7 @@ export async function startMockBridge(options = {}) {
         ...(minExtensionVersion ? { min_extension_version: minExtensionVersion } : {}),
         library,
         inbox,
-        capabilities: { video_capture: videoCapture, video_drag_download: videoDragDownload },
+        capabilities: { video_capture: videoCapture, video_drag_download: videoDragDownload, auto_pair: true },
       });
     }
 

@@ -34,6 +34,10 @@ export function describeFailure(raw: unknown): FailureCopy {
   const detail = stripStack(text);
   const lower = detail.toLowerCase();
 
+  if (/extension_incompatible|extension version is too old|插件版本过低/.test(lower)) {
+    return { message: t('插件版本过低，暂时无法剪藏，请更新浏览器插件。'), suggestImages: false };
+  }
+
   if (/modern_preview_required|preview_required|preview_unavailable/.test(lower)) {
     return {
       message: t('当前浏览器无法为这张 AVIF/HEIC 原图生成预览，未能保存；请更新浏览器或先保存页面上可用的其他版本。'),

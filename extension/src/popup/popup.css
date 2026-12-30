@@ -280,6 +280,23 @@ svg {
   flex-wrap: wrap;
 }
 
+.version-guide {
+  margin-top: 6px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--sub);
+  font-size: 11px;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.version-guide-line {
+  overflow-wrap: anywhere;
+}
+
 .alert-close {
   flex: 0 0 auto;
   width: 20px;

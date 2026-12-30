@@ -82,6 +82,7 @@ impl AppView {
             {
                 self.window_controls.settings_ext_manage = false;
                 self.window_controls.settings_ext_disconnect = None;
+                self.window_controls.settings_ext_update = None;
             }
             if tab == SettingsTab::Feedback
                 && self.window_controls.settings_tab != Some(SettingsTab::Feedback)
@@ -108,6 +109,7 @@ impl AppView {
             self.window_controls.shortcut_recording_error = None;
             self.window_controls.settings_ext_manage = false;
             self.window_controls.settings_ext_disconnect = None;
+            self.window_controls.settings_ext_update = None;
             self.window_controls.settings_conn_manage = None;
             self.storage.confirm = None; self.storage.video_manager.close();
         }
@@ -146,6 +148,7 @@ impl AppView {
         self.window_controls.shortcut_recording_error = None;
         self.window_controls.settings_ext_manage = false;
         self.window_controls.settings_ext_disconnect = None;
+        self.window_controls.settings_ext_update = None;
         self.window_controls.settings_conn_manage = None;
         self.window_controls.settings_ime_esc_consumed.set(false);
         self.window_controls

@@ -1,11 +1,15 @@
-//! 内置浏览器插件版本与「旧插件」判定。
+//! 内置浏览器插件版本与版本提醒判定。
 //!
 //! 编译期读取 `extension/public/manifest.json` 作为内置最新版本；桥按浏览器记录
 //! 插件实际上报的版本（持久化在配置目录，不涉及用户图库）。
 //!
-//! 桌面端与扩展独立更新：只有低于最低兼容版本的扩展才视为「真正不兼容」并
-//! 主动提示升级；达到最低兼容版本、只是落后内置最新版的普通小版本差异不主动
-//! 催更，不在启动、设置页或插件弹窗里反复打扰用户。
+//! 桌面端与扩展独立更新，连接状态与版本提醒分开判断：
+//! - 低于最低兼容版本（或旧插件不带上报版本）＝不兼容，启动提醒、设置页与插件
+//!   弹窗都明确「需要更新插件」并说明当前无法剪藏；
+//! - 仍兼容但落后内置最新版＝轻提示「可更新」，两端只给非阻塞提示，仍可继续剪藏；
+//!   普通更新不抢焦点，不在启动时弹提示；
+//! - 达到或超过内置最新版＝已是最新。提醒只由该浏览器最新一次上报版本决定，
+//!   更新未生效或只是重试检测都不会清除，只有收到对应的新版本上报后才消失。
 
 use std::sync::OnceLock;
 use web_time::SystemTime;
@@ -75,33 +79,89 @@ pub(crate) fn parse_manifest_version(text: &str) -> Option<String> {
 
 /// 按「数字.数字.数字」解析版本；其他写法返回 `None`。
 fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = version.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((major, minor, patch))
+    fullfold_bridge::parse_extension_version(version)
 }
 
 /// 已知插件版本是否真正不兼容（低于最低兼容版本）。
 ///
 /// - 带版本且可解析：严格小于最低兼容版本才算不兼容；正常落后内置最新版但仍在
-///   兼容线以上不算，不主动催更。
+///   兼容线以上只算「可更新」轻提示，不算不兼容。
 /// - 不带版本头：升级前的极老插件，视为不兼容（与最低兼容版本缺失时不误报）。
 /// - 版本字符串异常：绝不误报。
 pub(crate) fn is_incompatible(known: Option<&str>, min_compatible: Option<&str>) -> bool {
-    let Some(min) = min_compatible.and_then(parse_version) else {
-        return false;
-    };
-    match known {
-        Some(version) => match parse_version(version) {
-            Some(known) => known < min,
-            None => false,
-        },
-        None => true,
+    fullfold_bridge::extension_version_incompatible(known, min_compatible)
+}
+
+/// 单浏览器的插件版本提醒级别；连接状态独立判断，提醒不改变授权与会话。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BrowserVersionNotice {
+    /// 已是最新，或缺少可比较版本（不误报）。
+    UpToDate,
+    /// 仍兼容但落后随附版本：轻提示，可继续剪藏。
+    UpdateAvailable { latest: String },
+    /// 低于最低兼容版本或版本未知：需要更新插件，当前无法剪藏。
+    Incompatible,
+}
+
+/// 判定单个浏览器上报版本所处的提醒级别。
+///
+/// 兼容性优先于「可更新」：低于最低兼容版本的插件只提示不兼容；达到兼容线但
+/// 低于随附版本才提示可更新；版本或随附版本无法解析时不误报。
+pub(crate) fn browser_version_notice(
+    version: Option<&str>,
+    bundled: Option<&str>,
+    min_compatible: Option<&str>,
+) -> BrowserVersionNotice {
+    if is_incompatible(version, min_compatible) {
+        return BrowserVersionNotice::Incompatible;
     }
+    let (Some(current), Some(latest_text)) = (version.and_then(parse_version), bundled) else {
+        return BrowserVersionNotice::UpToDate;
+    };
+    let Some(latest) = parse_version(latest_text) else {
+        return BrowserVersionNotice::UpToDate;
+    };
+    if current < latest {
+        BrowserVersionNotice::UpdateAvailable {
+            latest: latest_text.to_string(),
+        }
+    } else {
+        BrowserVersionNotice::UpToDate
+    }
+}
+
+/// 一个仍兼容、但落后随附最新版的浏览器。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UpdateAvailableBrowser {
+    /// 浏览器标识（`chrome` / `edge` / ...）。
+    pub browser: String,
+    /// 当前上报版本。
+    pub version: String,
+    /// 随附最新版本。
+    pub latest: String,
+}
+
+/// 找出可轻提示更新的兼容浏览器；不兼容与已是最新的浏览器都不在列表里。
+pub(crate) fn update_available_browsers(
+    reports: &[ExtensionBrowserReport],
+    min_compatible: Option<&str>,
+    bundled: Option<&str>,
+) -> Vec<UpdateAvailableBrowser> {
+    let mut out: Vec<UpdateAvailableBrowser> = reports
+        .iter()
+        .filter_map(|report| {
+            match browser_version_notice(report.version.as_deref(), bundled, min_compatible) {
+                BrowserVersionNotice::UpdateAvailable { latest } => Some(UpdateAvailableBrowser {
+                    browser: report.browser.clone(),
+                    version: report.version.clone().unwrap_or_default(),
+                    latest,
+                }),
+                _ => None,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.browser.cmp(&b.browser));
+    out
 }
 
 /// 一个不再兼容当前桌面端的浏览器插件。
