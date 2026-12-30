@@ -44,6 +44,8 @@ pub fn render_html(
     }
 
     let mut in_image = false;
+    let mut in_table_head = false;
+    let mut table_body_open = false;
     for event in Parser::new_ext(markdown, Options::all()) {
         match event {
             Event::Start(Tag::Paragraph) => out.push_str("<p>"),
@@ -60,6 +62,41 @@ pub fn render_html(
             }
             Event::Start(Tag::Item) => out.push_str("<li>"),
             Event::End(TagEnd::Item) => out.push_str("</li>"),
+            Event::TaskListMarker(done) => {
+                out.push_str(if done {
+                    "<input type=\"checkbox\" disabled checked/>"
+                } else {
+                    "<input type=\"checkbox\" disabled/>"
+                });
+            }
+            Event::Start(Tag::Table(_)) => {
+                table_body_open = false;
+                out.push_str("<table>");
+            }
+            Event::End(TagEnd::Table) => {
+                if table_body_open {
+                    out.push_str("</tbody>");
+                    table_body_open = false;
+                }
+                out.push_str("</table>");
+            }
+            Event::Start(Tag::TableHead) => {
+                in_table_head = true;
+                out.push_str("<thead><tr>");
+            }
+            Event::End(TagEnd::TableHead) => {
+                in_table_head = false;
+                table_body_open = true;
+                out.push_str("</tr></thead><tbody>");
+            }
+            Event::Start(Tag::TableRow) => out.push_str("<tr>"),
+            Event::End(TagEnd::TableRow) => out.push_str("</tr>"),
+            Event::Start(Tag::TableCell) => {
+                out.push_str(if in_table_head { "<th>" } else { "<td>" });
+            }
+            Event::End(TagEnd::TableCell) => {
+                out.push_str(if in_table_head { "</th>" } else { "</td>" });
+            }
             Event::Start(Tag::Strong) => out.push_str("<strong>"),
             Event::End(TagEnd::Strong) => out.push_str("</strong>"),
             Event::Start(Tag::Emphasis) => out.push_str("<em>"),
@@ -83,8 +120,15 @@ pub fn render_html(
                 out.push_str(&escape(&code));
                 out.push_str("</code>");
             }
-            Event::InlineMath(math) | Event::DisplayMath(math) if !in_image => {
+            Event::InlineMath(math) if !in_image => {
+                out.push_str("<span class=\"math-inline\">$");
                 out.push_str(&escape(&math));
+                out.push_str("$</span>");
+            }
+            Event::DisplayMath(math) if !in_image => {
+                out.push_str("<span class=\"math-display\">$$");
+                out.push_str(&escape(&math));
+                out.push_str("$$</span>");
             }
             Event::SoftBreak => out.push(' '),
             Event::HardBreak => out.push_str("<br/>"),

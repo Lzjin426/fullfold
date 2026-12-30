@@ -94,6 +94,49 @@ pub(super) fn snapshot(app: &AppView, cx: &mut Context<AppView>) -> Value {
             "glass_supported": crate::palette::platform_glass_supported(),
             "theme": app.theme_pref.as_str(),
         },
+        "translation": {
+            "clip_id": app.translation.reader.clip_id,
+            "title_display_plan": {
+                "primary": crate::ui::reader_pane::article_head::article_title_display_plan(
+                    app.translation.reader.mode,
+                    &app.clip_reader.as_ref().and_then(|c| c.item.as_ref()).map(|i| i.title.clone()).unwrap_or_default(),
+                    app.translation.reader.title_translation(),
+                ).0,
+                "secondary": crate::ui::reader_pane::article_head::article_title_display_plan(
+                    app.translation.reader.mode,
+                    &app.clip_reader.as_ref().and_then(|c| c.item.as_ref()).map(|i| i.title.clone()).unwrap_or_default(),
+                    app.translation.reader.title_translation(),
+                ).1,
+            },
+            "mode": app.translation.reader.mode.as_str(),
+            "status": format!("{:?}", app.translation.reader.status),
+            "blocks": app.translation.reader.blocks.len(),
+            "units": app.translation.reader.translatable_unit_count(),
+            "html_table_degraded": app.translation.reader.blocks.iter()
+                .filter(|b| b.degraded.as_deref() == Some("html_table")).count(),
+            "failed": app.translation.reader.failed.len(),
+            "title_failed": app.translation.reader.title_failed.is_some(),
+            "batch_events": app.translation.reader.batch_events,
+            "rebuild_requests_coalesced": app.translation.reader.batch_events.saturating_sub(app.translation.reader.rebuild_count),
+            "rebuild_count": app.translation.reader.rebuild_count,
+            "display_parse_count": app.translation.reader.display_parse_count,
+            "full_remeasure_count": app.translation.reader.full_remeasure_count,
+            "nested_text_view_count": 0,
+            "rebuild_scheduled": app.translation.reader.rebuild_scheduled,
+            "reader_scroll_top": app.clip_reader.as_ref().and_then(|c| c.last_scroll_top),
+            "reader_scroll_px": app.clip_reader.as_ref().map(|c| c.last_scroll_px),
+            "display_markdown": app.clip_reader.as_ref().and_then(|c| c.display_markdown.clone()),
+            "toc": app.clip_reader.as_ref().map(|c| {
+                c.toc.iter().map(|entry| json!({
+                    "level": entry.level,
+                    "title": entry.title,
+                    "block_ix": entry.block_ix,
+                })).collect::<Vec<_>>()
+            }),
+            "title_translation": app.translation.reader.title_translation(),
+            "failed_ids": app.translation.reader.failed.keys().cloned().collect::<Vec<_>>(),
+            "translations": app.translation.reader.translations,
+        },
         "focus": {
             "search": app.navigation.search_focused,
             "search_text": app.navigation.search_text,
