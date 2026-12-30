@@ -1280,10 +1280,14 @@ fn should_skip_text(raw: &str) -> bool {
     if is_pure_link_or_formula(t) || is_pure_inline_code(t) {
         return true;
     }
-    // 仅图片 / 图片与空白。
+    // 仅图片 / 图片与空白：如果图片前后还有正文（例如 "见图 ![img](x)"），
+    // 它是带行内图片的普通段落，应保留图片并翻译文字，绝不能整段跳过。
     let mut rest = t;
     let mut saw_image = false;
     while let Some(pos) = rest.find("![") {
+        if !rest[..pos].trim().is_empty() {
+            return false;
+        }
         let after = &rest[pos + 2..];
         let Some(bc) = after.find(']') else { return false };
         let after = &after[bc + 1..];

@@ -362,3 +362,24 @@ fn plan_batches_uses_unit_ids_and_keeps_viewport_first() {
     assert!(batches[0].block_ids.iter().any(|id| id.contains(":r")));
     assert!(batches.iter().flat_map(|b| b.block_ids.iter()).any(|id| id.contains(":i")));
 }
+
+#[test]
+fn paragraph_with_text_before_inline_image_is_translated_and_keeps_image() {
+    let md = "Caption before image ![pic](files/pic.png)
+
+![only image](files/only.png)
+";
+    let blocks = extract_blocks(md);
+    let caption = &blocks[0];
+    assert!(caption.translatable, "text + trailing inline image must be translatable");
+    assert_eq!(caption.units.len(), 1);
+    assert!(caption.units[0].source.contains("![pic](files/pic.png)"));
+    let (protected, saved) = protect_inline_markdown(&caption.units[0].source);
+    let translated = protected.replace("Caption before image", "图片前的说明");
+    let restored = restore_inline_markdown_checked(&caption.units[0].source, &translated, &saved);
+    assert!(restored.contains("图片前的说明"));
+    assert!(restored.contains("![pic](files/pic.png)"));
+    let only_image = &blocks[1];
+    assert!(!only_image.translatable, "standalone image block stays skipped");
+    assert!(only_image.units.iter().all(|u| !u.translatable));
+}

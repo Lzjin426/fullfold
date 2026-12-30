@@ -16,6 +16,10 @@ pub(super) struct TranslationRenderSpan {
 pub(super) enum TranslationRenderPiece {
     Span(TranslationRenderSpan),
     LineBreak,
+    Image {
+        src: String,
+        alt: String,
+    },
 }
 
 fn flatten_translation_inline(
@@ -45,6 +49,12 @@ fn flatten_translation_inline(
             }
             TranslationInline::Link { children, url, .. } => {
                 flatten_translation_inline(children, strong, emphasis, code, Some(url), out)
+            }
+            TranslationInline::Image { alt, url } => {
+                out.push(TranslationRenderPiece::Image {
+                    src: url.clone(),
+                    alt: alt.clone(),
+                });
             }
         }
     }

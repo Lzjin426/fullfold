@@ -130,6 +130,11 @@ pub(crate) enum TranslationInline {
         url: String,
         clickable: bool,
     },
+    /// 行内图片：在译文块内安全解析本地/远程图源并渲染，仅译文模式不丢失图片。
+    Image {
+        alt: String,
+        url: String,
+    },
 }
 
 /// 仅 http/https 链接允许点击打开；其余协议一律降级为纯文本。
@@ -247,7 +252,10 @@ fn convert_inline_node(node: &markdown::mdast::Node) -> Vec<TranslationInline> {
             children: convert_inline_nodes(&link.children),
         }],
         markdown::mdast::Node::Break(_) => vec![TranslationInline::Text("\n".to_string())],
-        markdown::mdast::Node::Image(image) => vec![TranslationInline::Text(image.alt.clone())],
+        markdown::mdast::Node::Image(image) => vec![TranslationInline::Image {
+            alt: image.alt.clone(),
+            url: image.url.trim().to_string(),
+        }],
         // 原始 HTML 按字面文本降级，绝不透传给 HTML 渲染器。
         markdown::mdast::Node::Html(html) => vec![TranslationInline::Text(html.value.clone())],
         other => match other.children() {
@@ -282,6 +290,13 @@ fn serialize_translation_inlines(items: &[TranslationInline]) -> String {
                 out.push('*');
                 out.push_str(&serialize_translation_inlines(children));
                 out.push('*');
+            }
+            TranslationInline::Image { alt, url } => {
+                out.push_str("![");
+                out.push_str(&escape_markdown_text(alt));
+                out.push_str("](");
+                out.push_str(&serialize_link_destination(url));
+                out.push(')');
             }
             TranslationInline::Link {
                 children,
@@ -418,6 +433,8 @@ pub(crate) struct ReaderTranslationPlugin {
     line_height: f32,
     text_style: TranslationTextStyle,
     base_url: Option<String>,
+    resolver: crate::reader_images::ReaderImageResolver,
+    image_sizes: std::collections::HashMap<String, (f32, f32)>,
 }
 
 impl ReaderTranslationPlugin {
@@ -427,6 +444,8 @@ impl ReaderTranslationPlugin {
         line_height: f32,
         text_style: TranslationTextStyle,
         base_url: Option<String>,
+        resolver: crate::reader_images::ReaderImageResolver,
+        image_sizes: std::collections::HashMap<String, (f32, f32)>,
     ) -> Self {
         Self {
             weak,
@@ -434,6 +453,8 @@ impl ReaderTranslationPlugin {
             line_height,
             text_style,
             base_url,
+            resolver,
+            image_sizes,
         }
     }
 }
@@ -517,6 +538,39 @@ impl MarkdownPlugin for ReaderTranslationPlugin {
                 TranslationRenderPiece::LineBreak => {
                     body = body.child(div().w_full().h(px(2.)));
                 }
+                TranslationRenderPiece::Image { src, .. } => {
+                    let lower = src.to_ascii_lowercase();
+                    if src.trim().is_empty()
+                        || lower.starts_with("javascript:")
+                        || lower.starts_with("data:")
+                        || lower.starts_with("file:")
+                        || lower.starts_with("vbscript:")
+                    {
+                        continue;
+                    }
+                    span_ix += 1;
+                    let source = crate::reader_images::safe_static_source(&self.resolver, &src);
+                    let (w, h) = self
+                        .image_sizes
+                        .get(&src)
+                        .copied()
+                        .map(|(w, h)| {
+                            let scale = (320.0 / w.max(1.0))
+                                .min(240.0 / h.max(1.0))
+                                .min(1.0);
+                            ((w * scale).max(1.0), (h * scale).max(1.0))
+                        })
+                        .unwrap_or((240.0, 160.0));
+                    body = body.child(
+                        img(source)
+                            .id(format!("rp:tr-img:{}:{}", data.block_id, span_ix))
+                            .w(px(w))
+                            .h(px(h))
+                            .max_w(relative(1.))
+                            .rounded(px(4.))
+                            .object_fit(ObjectFit::Contain),
+                    );
+                }
                 TranslationRenderPiece::Span(span) => {
                     if span.text.is_empty() {
                         continue;
@@ -596,7 +650,9 @@ mod tests {
         for item in items {
             match item {
                 TranslationInline::Text(text) => out.push_str(text),
-                TranslationInline::Code(_) | TranslationInline::Math(_) => {}
+                TranslationInline::Code(_)
+                | TranslationInline::Math(_)
+                | TranslationInline::Image { .. } => {}
                 TranslationInline::Strong(children)
                 | TranslationInline::Emphasis(children)
                 | TranslationInline::Link { children, .. } => collect_text(children, out),

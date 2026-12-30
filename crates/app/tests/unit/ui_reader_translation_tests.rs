@@ -1698,6 +1698,24 @@ fn title_and_retry_all_failure_states_are_tracked() {
 }
 
 #[::core::prelude::v1::test]
+fn translation_inline_keeps_inline_image_as_image_piece() {
+    let source = "说明 ![图](files/inline.png) 尾部";
+    let parsed = super::translation_blocks::parse_translation_inline(source);
+    assert!(parsed.iter().any(|item| matches!(
+        item,
+        super::translation_blocks::TranslationInline::Image { url, .. } if url == "files/inline.png"
+    )));
+    let pieces = super::translation_render::flatten_translation_pieces(&parsed);
+    assert!(pieces.iter().any(|piece| matches!(
+        piece,
+        super::translation_render::TranslationRenderPiece::Image { src, .. } if src == "files/inline.png"
+    )));
+    let rendered = super::translation_blocks::sanitized_translation_markdown(source);
+    assert!(rendered.contains("![图](files/inline.png)"), "{rendered}");
+    assert_eq!(super::translation_blocks::parse_translation_inline(&rendered), parsed);
+}
+
+#[::core::prelude::v1::test]
 fn translation_renderer_has_no_nested_text_view_and_caches_inline_parse() {
     let src = include_str!("../../src/ui/reader/translation_blocks.rs").replace("\r\n", "\n");
     assert!(

@@ -179,7 +179,7 @@ impl AppView {
                 .with_weak(weak.clone()),
             )
             .plugin(crate::reader_images::SizedImagePlugin::new(
-                sizes,
+                sizes.clone(),
                 content_w,
                 resolver.clone(),
                 Some(on_click),
@@ -202,6 +202,8 @@ impl AppView {
             line_height,
             translation_style,
             base_url,
+            resolver.clone(),
+            sizes,
         );
         let extensions = extensions.plugin(translation_plugin);
         let extensions = crate::ui::reader_blocks::register_reader_blocks(
