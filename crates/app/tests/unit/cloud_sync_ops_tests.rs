@@ -200,6 +200,8 @@ fn auto_sync_disconnect_retries_are_bounded_and_shutdown_stops_them() {
     lib.sync_enable().unwrap();
     let backend: SharedBackend = Arc::new(lib);
     let stamp = backend_library_stamp(&backend);
+    let server = mock::MockDav::start();
+    server.fail_header_until_cleared(503);
     let (sink, rx, _wake_rx) = test_sink();
     let timing = CloudSyncTiming {
         debounce: Duration::from_millis(10),
@@ -213,7 +215,7 @@ fn auto_sync_disconnect_retries_are_bounded_and_shutdown_stops_them() {
         runtime
             .try_handle(Job::CloudSync(CloudJob::UpdateSession {
                 library_stamp: stamp,
-                target: Some(target("http://127.0.0.1:1/dav/")),
+                target: Some(target(&server.base_url())),
                 auto_sync: true,
                 trigger: true,
             }))

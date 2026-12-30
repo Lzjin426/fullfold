@@ -20,6 +20,7 @@ struct State {
     version: u64,
     requests: Vec<(String, String)>,
     fault: Option<(u16, Option<u64>)>,
+    sticky_header_fault: Option<u16>,
     next_header_gate: Option<(mpsc::SyncSender<()>, mpsc::Receiver<()>)>,
 }
 
@@ -94,6 +95,11 @@ impl MockDav {
     #[allow(dead_code)]
     pub fn fail_next_header(&self, status: u16, retry_after: Option<u64>) {
         self.state.lock().unwrap().fault = Some((status, retry_after));
+    }
+
+    #[allow(dead_code)]
+    pub fn fail_header_until_cleared(&self, status: u16) {
+        self.state.lock().unwrap().sticky_header_fault = Some(status);
     }
 
     #[allow(dead_code)]
@@ -239,6 +245,9 @@ fn handle_request(request: &Request, shared: &Arc<Mutex<State>>) -> Response {
                 response = response.header("Retry-After", delay.to_string());
             }
             return response;
+        }
+        if let Some(status) = state.sticky_header_fault {
+            return Response::new(status);
         }
     }
     match request.method.as_str() {
