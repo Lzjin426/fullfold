@@ -66,7 +66,8 @@
   - **派生缓存**：可由原件重算的数据——`palette`、`palette_version`（主色板及算法版本）。
 - **媒体标注输入边界**：历史 `item.json` 中超过 200 条或 800 字的记录读取时原样返回、不截断不丢弃；只有新增/修改输入才校验上限，纯删除允许清理历史超限项。
 - **文章正文**：`files/content.md` 必填（缺失打开文章返回 `Corrupt`）；`files/snapshot.html` 可选（缺失回退纯净阅读，清洗保留 `<head>`/`<style>`、去脚本）；正文图片引用相对条目目录的 `files/inline/<sha8>.<ext>` 或 `files/cover.<ext>`，尺寸记录在 `inline_images`，封面宽高同时写入条目 `width`/`height`。
-- **X 引用作者头像**：引用作者行末的 `<!--fullfold-quote-avatar:files/quote-avatar-N.png-->` 引用同条目内的独立 PNG 小图。头像不进入封面、正文配图或图库配图目录。旧条目与缺失文件在阅读器里显示占位。
+- **作者头像**：主头像 `files/avatar.png` 新保存为 192×192 PNG（旧记录既有的 96×96 文件保持原样，不隐式回填；普通重复保存不覆盖，强制重抓才更新），X 引用作者头像 `files/quote-avatar-N.png` 保持 96×96 PNG；两者均受单文件 256KB 上限约束，不进入封面、正文配图或图库配图目录。
+- **X 引用作者头像**：引用作者行末的 `<!--fullfold-quote-avatar:files/quote-avatar-N.png-->` 引用同条目内的独立 PNG 小图。旧条目与缺失文件在阅读器里显示占位。
 
 ## 4. `library.json` 与写事务
 

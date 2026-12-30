@@ -26,7 +26,7 @@ pub(crate) const MAX_MARKDOWN_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 /// 站点图标上限：扩展已压成 64×64 PNG，这里只防御异常载荷。
 pub(crate) const MAX_SITE_ICON_BYTES: usize = 256 * 1024;
-/// 作者头像上限：扩展已压成 96×96 PNG，这里只防御异常载荷。
+/// 作者头像上限：扩展已压成 192×192 主头像 / 96×96 引用头像 PNG，这里只防御异常载荷。
 pub(crate) const MAX_AUTHOR_AVATAR_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_QUOTE_AVATARS: usize = 30;
 /// 单张内联 data 图片上限（解码后字节）：扩展栅格化的内联 SVG 走这条通道。
@@ -747,7 +747,7 @@ pub(crate) fn decode_site_icon(raw: &str) -> Option<Vec<u8>> {
     decode_png_icon(raw, MAX_SITE_ICON_BYTES)
 }
 
-/// 解码扩展上传的作者头像（96×96 PNG data URL 或裸 Base64）；异常返回 `None`。
+/// 解码扩展上传的作者头像（192×192 主头像 / 96×96 引用头像 PNG）；异常返回 `None`。
 pub(crate) fn decode_author_avatar(raw: &str) -> Option<Vec<u8>> {
     decode_png_icon(raw, MAX_AUTHOR_AVATAR_BYTES)
 }
