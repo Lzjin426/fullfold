@@ -2364,3 +2364,596 @@ fn chat_structured_fields_first_save_and_continuation_are_clean_in_local_and_exp
     assert_json_tree_clean(&exported_item, &all_secrets, None);
     assert_eq!(fs::read(item_dir.join("item.json")).unwrap(), before_local);
 }
+
+fn assert_no_secret_bytes_in_tree(root: &Path, secrets: &[&str]) {
+    fn walk(path: &Path, secrets: &[&str]) {
+        if path.is_dir() {
+            for entry in fs::read_dir(path).unwrap().flatten() {
+                walk(&entry.path(), secrets);
+            }
+            return;
+        }
+        let Ok(bytes) = fs::read(path) else {
+            return;
+        };
+        for secret in secrets {
+            let utf8 = secret.as_bytes().to_vec();
+            let utf16le: Vec<u8> = secret
+                .encode_utf16()
+                .flat_map(|unit| unit.to_le_bytes())
+                .collect();
+            let utf16be: Vec<u8> = secret
+                .encode_utf16()
+                .flat_map(|unit| unit.to_be_bytes())
+                .collect();
+            for needle in [&utf8, &utf16le, &utf16be] {
+                if !needle.is_empty() && bytes.windows(needle.len()).any(|window| window == needle.as_slice()) {
+                    panic!("secret `{secret}` leaked in {}", path.display());
+                }
+            }
+        }
+    }
+    walk(root, secrets);
+}
+
+fn decode_utf16_file(bytes: &[u8], little_endian: bool) -> String {
+    let (bom, payload) = if little_endian {
+        (&[0xFFu8, 0xFE][..], &bytes[2..])
+    } else {
+        (&[0xFEu8, 0xFF][..], &bytes[2..])
+    };
+    assert!(bytes.starts_with(bom), "missing UTF-16 BOM");
+    let units: Vec<u16> = payload
+        .chunks_exact(2)
+        .map(|chunk| {
+            if little_endian {
+                u16::from_le_bytes([chunk[0], chunk[1]])
+            } else {
+                u16::from_be_bytes([chunk[0], chunk[1]])
+            }
+        })
+        .collect();
+    String::from_utf16(&units).unwrap()
+}
+
+#[test]
+fn export_copy_scrubs_large_and_utf16_version_and_text_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/large-export".to_string(),
+            title: "大文件导出".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "# 大文件导出\n\n正文".to_string(),
+            html: "<p>正文</p>".to_string(),
+            text: "正文".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+    fs::create_dir_all(item_dir.join("versions")).unwrap();
+    fs::create_dir_all(item_dir.join("files")).unwrap();
+
+    let large_token = "SECRET_LARGE_R4_TOKEN";
+    let mut large = String::with_capacity(16 * 1024 * 1024 + 200);
+    large.push_str("# legacy version\n\nhttps://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=");
+    large.push_str(large_token);
+    large.push('\n');
+    while large.len() < 16 * 1024 * 1024 + 64 {
+        large.push('A');
+    }
+    let large_path = item_dir.join("versions/large.md");
+    fs::write(&large_path, large.as_bytes()).unwrap();
+
+    let le_token = "SECRET_UTF16LE_R4";
+    let le_text = format!(
+        "legacy LE https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token={le_token}\n中文保留\n"
+    );
+    let mut le_bytes = vec![0xFF, 0xFE];
+    for unit in le_text.encode_utf16() {
+        le_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let le_path = item_dir.join("versions/utf16.md");
+    fs::write(&le_path, &le_bytes).unwrap();
+
+    let be_token = "SECRET_UTF16BE_R4";
+    let be_text = format!(
+        "legacy BE https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token={be_token}\n"
+    );
+    let mut be_bytes = vec![0xFE, 0xFF];
+    for unit in be_text.encode_utf16() {
+        be_bytes.extend_from_slice(&unit.to_be_bytes());
+    }
+    let be_path = item_dir.join("versions/utf16be.md");
+    fs::write(&be_path, &be_bytes).unwrap();
+
+    let notes_token = "SECRET_UTF16_NOTES";
+    let notes_text = format!(
+        "notes https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token={notes_token}\n"
+    );
+    let mut notes_bytes = vec![0xFF, 0xFE];
+    for unit in notes_text.encode_utf16() {
+        notes_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let notes_path = item_dir.join("files/notes.txt");
+    fs::write(&notes_path, &notes_bytes).unwrap();
+
+    let large_before = fs::read(&large_path).unwrap();
+    let le_before = fs::read(&le_path).unwrap();
+    let be_before = fs::read(&be_path).unwrap();
+    let notes_before = fs::read(&notes_path).unwrap();
+
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let secrets = [large_token, le_token, be_token, notes_token];
+    assert_no_secret_in_tree(&exported.output_dir, &secrets);
+    assert_no_secret_bytes_in_tree(&exported.output_dir, &secrets);
+
+    let exported_item_dir = exported
+        .output_dir
+        .join("library")
+        .join(item_dir.strip_prefix(&root).unwrap());
+    let exported_large = fs::read(exported_item_dir.join("versions/large.md")).unwrap();
+    assert!(exported_large.len() > 16 * 1024 * 1024);
+    assert_text_clean(&String::from_utf8_lossy(&exported_large), &secrets);
+    assert!(String::from_utf8_lossy(&exported_large).contains("# legacy version"));
+    let exported_le = fs::read(exported_item_dir.join("versions/utf16.md")).unwrap();
+    let exported_le_text = decode_utf16_file(&exported_le, true);
+    assert_text_clean(&exported_le_text, &secrets);
+    assert!(exported_le_text.contains("legacy LE"));
+    assert!(exported_le_text.contains("中文保留"));
+    let exported_be = fs::read(exported_item_dir.join("versions/utf16be.md")).unwrap();
+    let exported_be_text = decode_utf16_file(&exported_be, false);
+    assert_text_clean(&exported_be_text, &secrets);
+    assert!(exported_be_text.contains("legacy BE"));
+    let exported_notes = fs::read(exported_item_dir.join("files/notes.txt")).unwrap();
+    let exported_notes_text = decode_utf16_file(&exported_notes, true);
+    assert_text_clean(&exported_notes_text, &secrets);
+    assert!(exported_notes_text.contains("notes"));
+
+    // 本地旧文件字节保持不变（仅在导出副本脱敏）。
+    assert_eq!(fs::read(&large_path).unwrap(), large_before);
+    assert_eq!(fs::read(&le_path).unwrap(), le_before);
+    assert_eq!(fs::read(&be_path).unwrap(), be_before);
+    assert_eq!(fs::read(&notes_path).unwrap(), notes_before);
+}
+
+#[test]
+fn legacy_record_reads_index_api_and_search_use_public_projection_without_touching_local_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/legacy-index-r4".to_string(),
+            title: "旧记录索引".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "# 旧记录\n\n正文".to_string(),
+            html: "<p>正文</p>".to_string(),
+            text: "正文".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+    drop(lib);
+
+    let note_id = "6b2a736d000000000902d745";
+    let token = "SECRET_LEGACY_R4_TOKEN";
+    let raw = format!("https://www.xiaohongshu.com/explore/{note_id}?xsec_token={token}");
+    let item_path = item_dir.join("item.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&item_path).unwrap()).unwrap();
+    value["title"] = serde_json::Value::String(format!("旧标题 {raw}"));
+    value["source_url"] = serde_json::Value::String(raw.clone());
+    value["note"] = serde_json::Value::String(format!("旧备注 {raw} 第二段"));
+    value["excerpt"] = serde_json::Value::String(format!("旧摘要 {raw}"));
+    value["tags"] = serde_json::json!([format!("旧标签 {raw}")]);
+    value["highlights"] = serde_json::json!([{
+        "id": "hl_legacy_r4",
+        "start": 0,
+        "end": 2,
+        "quote": "旧记录",
+        "color": "yellow",
+        "note": format!("旧批注 {raw}"),
+        "prefix": "",
+        "suffix": "",
+        "created_at": 1_700_000_000_000i64
+    }]);
+    value["chat"] = serde_json::json!({
+        "platform": "deepseek",
+        "platform_label": "DeepSeek",
+        "model": format!("model {raw}"),
+        "title": format!("旧对话 {raw}"),
+        "source_url": "https://chat.deepseek.com/a/chat/s/legacy",
+        "scope": "whole",
+        "rounds": [{
+            "index": 0,
+            "question": format!("旧问题 {raw}"),
+            "answer": [{
+                "kind": "paragraph",
+                "text": format!("旧回答 {raw}"),
+                "prompt": format!("旧提示 {raw}"),
+                "alt": format!("旧替代 {raw}"),
+                "title": format!("旧块标题 {raw}")
+            }]
+        }],
+        "clip": format!("旧片段 {raw}"),
+        "captured_at": "2026-01-01T00:00:00.000Z",
+        "updated_at": "2026-01-01T00:00:00.000Z"
+    });
+    fs::write(&item_path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    let content_path = item_dir.join("files/content.md");
+    let content = format!("# 旧记录 {raw}\n\n旧正文 {raw}\n");
+    fs::write(&content_path, content.as_bytes()).unwrap();
+    let item_before = fs::read(&item_path).unwrap();
+    let content_before = fs::read(&content_path).unwrap();
+
+    let meta = root.join(".fullfold");
+    for name in ["index.db", "index.db-wal", "index.db-shm"] {
+        let _ = fs::remove_file(meta.join(name));
+    }
+    let lib2 = Fullfold::open(&root).unwrap();
+    assert_eq!(fs::read(&item_path).unwrap(), item_before, "旧 item.json 字节不得修改");
+    assert_eq!(fs::read(&content_path).unwrap(), content_before, "旧 content.md 字节不得修改");
+
+    let item = lib2.item(&id).unwrap();
+    assert_text_clean(&item.title, &[token]);
+    assert_text_clean(&item.note, &[token]);
+    assert_text_clean(item.source_url.as_deref().unwrap_or(""), &[token]);
+    assert_text_clean(item.excerpt.as_deref().unwrap_or(""), &[token]);
+    for tag in &item.tags {
+        assert_text_clean(tag, &[token]);
+    }
+    for highlight in &item.highlights {
+        assert_text_clean(&highlight.note, &[token]);
+    }
+    let chat = lib2.item_chat(&id).unwrap().expect("legacy chat readable");
+    let chat_json = serde_json::to_value(&chat).unwrap();
+    assert_json_tree_clean(&chat_json, &[token], None);
+    let article = lib2.article(&id).unwrap();
+    assert_text_clean(&article.text, &[token]);
+
+    let conn = rusqlite::Connection::open(meta.join("index.db")).unwrap();
+    let row: (String, Option<String>, String, String, String, String) = conn
+        .query_row(
+            "SELECT title, source_url, search, IFNULL(note,''),
+                    IFNULL(article_text,''),
+                    IFNULL((SELECT GROUP_CONCAT(tag) FROM item_tags WHERE item_id=?1),'')
+             FROM items WHERE id=?1",
+            rusqlite::params![&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .unwrap();
+    assert_text_clean(&row.0, &[token]);
+    assert_text_clean(row.1.as_deref().unwrap_or(""), &[token]);
+    assert_text_clean(&row.2.to_lowercase(), &[token.to_lowercase().as_str()]);
+    assert_text_clean(&row.3, &[token]);
+    assert_text_clean(&row.4, &[token]);
+    assert_text_clean(&row.5, &[token]);
+    let fts: String = conn
+        .query_row(
+            "SELECT search FROM items_fts WHERE id=?1",
+            rusqlite::params![&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_text_clean(&fts.to_lowercase(), &[token.to_lowercase().as_str()]);
+    let body_fts: String = conn
+        .query_row(
+            "SELECT IFNULL(body,'') FROM items_fts_body WHERE id=?1",
+            rusqlite::params![&id],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    assert_text_clean(&body_fts, &[token]);
+    drop(conn);
+
+    let page = lib2
+        .query(
+            &fullfold_core::Filter::default(),
+            fullfold_core::Sort::AddedDesc,
+            0,
+            10,
+        )
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_text_clean(&page.items[0].title, &[token]);
+    assert_text_clean(page.items[0].source_url.as_deref().unwrap_or(""), &[token]);
+    assert_text_clean(page.items[0].excerpt.as_deref().unwrap_or(""), &[token]);
+    for tag in &page.items[0].tags {
+        assert_text_clean(tag, &[token]);
+    }
+    let groups = lib2.search_groups(token, None, 10).unwrap();
+    assert!(groups.title_hits.is_empty());
+    assert!(groups.body_hits.is_empty());
+    let groups_old = lib2.search_groups("旧回答", None, 10).unwrap();
+    for hit in groups_old
+        .title_hits
+        .iter()
+        .map(|item| item.title.clone())
+        .chain(groups_old.body_hits.iter().map(|hit| hit.title.clone()))
+        .chain(groups_old.body_hits.iter().map(|hit| hit.snippet.clone()))
+    {
+        assert_text_clean(&hit, &[token]);
+    }
+
+    let exported_md = lib2
+        .article_markdown_for_export(&id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    let quiet_md = lib2.export_quiet_markdown(&id, false).unwrap().markdown;
+    let quiet_xml = lib2.export_quiet_docxml(&id, false).unwrap().xml;
+    for text in [exported_md.as_str(), quiet_md.as_str(), quiet_xml.as_str()] {
+        assert_text_clean(text, &[token]);
+    }
+
+    // patch 后 returned item / SQLite 同样脱敏（同时写入本地记录的新公开字段）。
+    let patched = lib2
+        .patch(
+            &id,
+            &Patch {
+                favorite: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_text_clean(&patched.title, &[token]);
+    assert_text_clean(&patched.note, &[token]);
+    assert_text_clean(patched.source_url.as_deref().unwrap_or(""), &[token]);
+    assert_text_clean(patched.excerpt.as_deref().unwrap_or(""), &[token]);
+    let conn = rusqlite::Connection::open(meta.join("index.db")).unwrap();
+    let row2: (Option<String>, String, String) = conn
+        .query_row(
+            "SELECT source_url, search, IFNULL((SELECT GROUP_CONCAT(tag) FROM item_tags WHERE item_id=?1),'') FROM items WHERE id=?1",
+            rusqlite::params![&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_text_clean(row2.0.as_deref().unwrap_or(""), &[token]);
+    assert_text_clean(&row2.1, &[token]);
+    assert_text_clean(&row2.2, &[token]);
+}
+
+fn assert_no_prefix_in_tree(root: &Path, prefix: &str) {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        if path.is_dir() {
+            for entry in fs::read_dir(&path).unwrap().flatten() {
+                stack.push(entry.path());
+            }
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains(prefix),
+            "secret prefix `{prefix}` leaked in {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn boundary_round4_public_tree_matrix_scrubs_all_vectors_and_preserves_legit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let note_id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{note_id}");
+    let vectors: Vec<(&str, String)> = vec![
+        ("HOST_DOT", format!("https://www.xiaohongshu.com./explore/{note_id}?xsec_token=SECRET_R4_HOST_DOT")),
+        ("HOST_PCT", format!("https://%77ww.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_R4_HOST_PCT")),
+        ("HOST_CASE", format!("https://WWW.XIAOHONGSHU.COM/explore/{note_id}?xsec_token=SECRET_R4_HOST_CASE")),
+        ("HOST_UNICODE", format!("https://www。xiaohongshu。com/explore/{note_id}?xsec_token=SECRET_R4_HOST_UNICODE")),
+        ("HOST_FULLWIDTH", format!("https://ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/{note_id}?xsec_token=SECRET_R4_HOST_FULLWIDTH")),
+        ("HOST_PUNY", format!("https://xn--xiaohongshu-9za.com/explore/{note_id}?xsec_token=SECRET_R4_HOST_PUNY")),
+        ("NESTED_PATH", format!("https://example.com/redirect/https://www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_R4_NESTED_PATH")),
+        ("NESTED_PATH_PCT", format!("https://example.com/redirect/https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R4_NESTED_PATH_PCT")),
+        ("FTP_OUTER", format!("ftp://example.com/go?u=https://www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_R4_FTP_OUTER")),
+        ("IDN_OUTER", format!("https://例子.com/go?u=https://www.xiaohongshu.com/explore/{note_id}?xsec_token=SECRET_R4_IDN_OUTER")),
+        ("APOS", format!("{clean}?q=it's&xsec_token=SECRET_R4_APOS")),
+        ("BRACE", format!("{clean}?q={{a}}&xsec_token=SECRET_R4_BRACE")),
+        ("UNBAL", format!("{clean}?q=)&xsec_token=SECRET_R4_UNBAL")),
+        ("BACKSLASH", format!(r"https://www.xiaohongshu.com\explore\{note_id}?xsec_token=SECRET_R4_BACKSLASH")),
+        ("SEMI", format!("{clean}?q=1;xsec_token=SECRET_R4_SEMI")),
+        ("FRAG_SEMI", format!("{clean}#section;xsec_token=SECRET_R4_FRAG_SEMI")),
+        ("DOUBLE_KEY", format!("{clean}?%2578sec_token=SECRET_R4_DOUBLE_KEY")),
+        ("PAREN", format!("{clean}?foo=(bar)&xsec_token=SECRET_R4_PAREN")),
+        ("BOLD", format!("**{clean}?xsec_token=SECRET_R4_BOLD**")),
+        ("DOT", format!("Ends with {clean}?xsec_token=SECRET_R4_DOT.")),
+    ];
+    let mut md_lines: Vec<String> = vectors
+        .iter()
+        .map(|(name, url)| {
+            if *name == "PAREN" {
+                format!("- {name}: [PAREN]({url})")
+            } else if *name == "BOLD" || *name == "DOT" {
+                format!("- {name}: {url}")
+            } else {
+                format!("- {name}: [{name}]({url})")
+            }
+        })
+        .collect();
+    md_lines.push(
+        "- LEGAL: https://example.com/post?xsec_token=LEGAL_ENTITY_R4&utm_source=keep&type=note&source=web"
+            .to_string(),
+    );
+    md_lines.push(
+        "- PROFILE: https://www.xiaohongshu.com/user/profile/alice?tab=notes&xsec_token=DROP_PROFILE_R4"
+            .to_string(),
+    );
+    md_lines.push(
+        "- SEARCH: https://www.xiaohongshu.com/search_result?keyword=cat&type=note&source=web&xsec_token=DROP_SEARCH_R4"
+            .to_string(),
+    );
+    let encode_once = |input: &str| -> String {
+        let mut out = String::new();
+        for byte in input.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+                out.push(byte as char);
+            } else {
+                out.push_str(&format!("%{:02X}", byte));
+            }
+        }
+        out
+    };
+    let layer_raw = format!("{clean}?xsec_token=SECRET_R4_LAYER");
+    let mut encoded = layer_raw.clone();
+    for layers in 1..=8 {
+        encoded = encode_once(&encoded);
+        md_lines.push(format!("- LAYER_STAND_{layers}: {encoded}"));
+        md_lines.push(format!("- LAYER_NEST_{layers}: https://example.com/go?u={encoded}"));
+        md_lines.push(format!("- LAYER_PATH_{layers}: https://example.com/redirect/{encoded}"));
+    }
+    let md = format!("# 边界矩阵\n\n{}\n", md_lines.join("\n"));
+    let html_links: Vec<String> = vectors
+        .iter()
+        .map(|(name, url)| format!(r#"<a href="{url}">{name}</a>"#))
+        .collect();
+    let html = format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>边界矩阵</title></head><body><p>{}</p><p>LEGAL <a href="https://example.com/post?xsec_token=LEGAL_HTML_R4&utm_source=keep&type=note&source=web">legal</a></p></body></html>"#,
+        html_links.join(" ")
+    );
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/boundary-matrix".to_string(),
+            title: "边界矩阵".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: md.clone(),
+            html: html.clone(),
+            text: md.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &id);
+
+    let content = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    assert!(!content.contains("SECRET_R4_"), "{content}");
+    assert!(content.contains("q=it's"), "{content}");
+    assert!(content.contains("q={a}"), "{content}");
+    assert!(content.contains("q=1"), "{content}");
+    assert!(content.contains("#section"), "{content}");
+    assert!(content.contains("foo=(bar)"), "{content}");
+    assert!(content.contains(&format!("**{clean}**")), "{content}");
+    assert!(content.contains(&format!("Ends with {clean}.")), "{content}");
+    assert!(
+        content.contains("https://example.com/post?xsec_token=LEGAL_ENTITY_R4&utm_source=keep&type=note&source=web"),
+        "{content}"
+    );
+    assert!(content.contains("tab=notes"), "{content}");
+    assert!(content.contains("keyword=cat&type=note&source=web"), "{content}");
+    assert!(!content.contains("DROP_PROFILE_R4"));
+    assert!(!content.contains("DROP_SEARCH_R4"));
+
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    assert!(!snapshot.contains("SECRET_R4_"), "{snapshot}");
+    assert!(snapshot.contains("LEGAL_HTML_R4"), "{snapshot}");
+    assert!(
+        snapshot.contains("type=note&source=web") || snapshot.contains("type=note&amp;source=web"),
+        "{snapshot}"
+    );
+    let item_json_text = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    assert!(!item_json_text.contains("SECRET_R4_"), "{item_json_text}");
+
+    let quiet_md = lib.export_quiet_markdown(&id, false).unwrap().markdown;
+    let quiet_xml = lib.export_quiet_docxml(&id, false).unwrap().xml;
+    let article_export = lib
+        .article_markdown_for_export(&id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    let obsidian = fullfold_core::obsidian_export::render_note(
+        &fullfold_core::obsidian_export::ObsidianNote {
+            title: "边界矩阵",
+            body: &md,
+            source_url: Some("https://example.com/boundary-matrix"),
+            author: None,
+            published_at: None,
+            tags: &[],
+            added_at: None,
+            note: &md,
+            cover: None,
+            highlights: &[],
+            include_highlights: false,
+        },
+        &[],
+        Path::new("."),
+        Path::new("attachments"),
+    );
+    for output in [quiet_md.as_str(), quiet_xml.as_str(), article_export.as_str(), obsidian.as_str()] {
+        assert!(!output.contains("SECRET_R4_"), "public output leaked: {output}");
+    }
+
+    let frag = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/boundary-fragment".to_string(),
+            title: "边界片段".to_string(),
+            site: "example.com".to_string(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: format!(
+                "# 边界片段\n\n[host](https://www.xiaohongshu.com./explore/{note_id}?xsec_token=SECRET_R4_FRAG_HOST)\n\n[nested](https://example.com/redirect/https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R4_FRAG_NESTED)\n"
+            ),
+            html: format!(
+                r#"<div style="background:url('https://www.xiaohongshu.com./explore/{note_id}?xsec_token=SECRET_R4_FRAG_STYLE')"><a href="https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F{note_id}%3Fxsec_token%3DSECRET_R4_FRAG_HTML">x</a></div>"#
+            ),
+            text: "片段".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let frag_report = lib.save_capture(&frag, &mut |_| {}).unwrap();
+    let frag_dir = item_dir_of(&root, &frag_report.items[0]);
+    let frag_md = fs::read_to_string(frag_dir.join("files/content.md")).unwrap();
+    let frag_snapshot = fs::read_to_string(frag_dir.join("files/snapshot.html")).unwrap();
+    assert!(!frag_md.contains("SECRET_R4_"), "{frag_md}");
+    assert!(!frag_snapshot.contains("SECRET_R4_"), "{frag_snapshot}");
+
+    assert_no_prefix_in_tree(&root, "SECRET_R4_");
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R4_");
+    let manifest = fs::read_to_string(exported.output_dir.join("manifest.json")).unwrap();
+    assert!(!manifest.contains("SECRET_R4_"));
+}

@@ -417,16 +417,20 @@ impl Fullfold {
         let videos = items.iter().filter(|i| i.json.kind == ItemKind::Video).count();
         let folders = export_folders(&library);
         let tags = library_tags(&library, &items);
-        let tag_styles: BTreeMap<String, serde_json::Value> = library
-            .tag_styles
-            .iter()
-            .filter(|(_, record)| record.is_active())
-            .filter_map(|(name, record)| {
-                serde_json::to_value(record)
-                    .ok()
-                    .map(|value| (name.clone(), value))
-            })
-            .collect();
+        let mut tag_styles: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        for (name, record) in &library.tag_styles {
+            if !record.is_active() {
+                continue;
+            }
+            let Ok(mut value) = serde_json::to_value(record) else {
+                continue;
+            };
+            scrub_json_value_strings(&mut value);
+            tag_styles.insert(
+                crate::article::scrub_share_token_urls_in_text(name),
+                value,
+            );
+        }
         let content_bytes: u64 = content_entries.iter().map(|entry| entry.bytes).sum();
         let manifest = ExportManifest {
             schema: sync_manifest::EXPORT_SCHEMA,
@@ -753,6 +757,25 @@ fn copy_stream_no_hash(source: &Path, dest: &Path, cancel: &AtomicBool) -> Resul
     Ok(())
 }
 
+fn scrub_json_value_strings(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            *text = crate::article::scrub_share_token_urls_in_text(text);
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                scrub_json_value_strings(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for item in map.values_mut() {
+                scrub_json_value_strings(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn copy_item_tree(
     src_dir: &Path,
     export_dir: &Path,
@@ -789,20 +812,159 @@ fn copy_item_tree(
             fs::create_dir_all(parent)?;
         }
         copy_stream_no_hash(entry.path(), &target, cancel)?;
-        // 导出副本兜底：条目树下所有可读文本（正文/快照/video.json/versions/*.md 与其它历史文本）
-        // 一律扫描脱敏；旧记录本地文件不改，只在导出副本清洗。
-        if let Ok(meta) = fs::metadata(&target)
-            && meta.len() <= 16 * 1024 * 1024
-            && let Ok(bytes) = fs::read(&target)
-            && !bytes.contains(&0)
-            && let Ok(text) = std::str::from_utf8(&bytes)
-        {
-            let cleaned = crate::article::scrub_share_token_urls_in_text(text);
-            if cleaned != text {
-                fs::write(&target, cleaned.as_bytes())?;
+        // 导出副本兜底：文本/版本文件不设大小/NUL 阈值；UTF-8/UTF-16 按原编码清洗写回。
+        scrub_export_file(&target, &rel)?;
+        files.push(rel);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportTextEncoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+}
+
+fn decode_utf16_text(bytes: &[u8], little_endian: bool) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|chunk| {
+            if little_endian {
+                u16::from_le_bytes([chunk[0], chunk[1]])
+            } else {
+                u16::from_be_bytes([chunk[0], chunk[1]])
+            }
+        })
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+fn looks_like_utf16(bytes: &[u8]) -> Option<bool> {
+    if bytes.len() < 4 || bytes.len() % 2 != 0 {
+        return None;
+    }
+    let mut even_zero = 0usize;
+    let mut odd_zero = 0usize;
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == 0 {
+            if index % 2 == 0 {
+                even_zero += 1;
+            } else {
+                odd_zero += 1;
             }
         }
-        files.push(rel);
+    }
+    let pairs = bytes.len() / 2;
+    if odd_zero * 8 > pairs {
+        Some(true)
+    } else if even_zero * 8 > pairs {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn decode_export_text(bytes: &[u8]) -> (String, ExportTextEncoding) {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return (
+            String::from_utf8_lossy(&bytes[3..]).into_owned(),
+            ExportTextEncoding::Utf8Bom,
+        );
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        return (
+            decode_utf16_text(&bytes[2..], true),
+            ExportTextEncoding::Utf16Le,
+        );
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        return (
+            decode_utf16_text(&bytes[2..], false),
+            ExportTextEncoding::Utf16Be,
+        );
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return (text.to_string(), ExportTextEncoding::Utf8);
+    }
+    if let Some(little) = looks_like_utf16(bytes) {
+        return (
+            decode_utf16_text(bytes, little),
+            if little {
+                ExportTextEncoding::Utf16Le
+            } else {
+                ExportTextEncoding::Utf16Be
+            },
+        );
+    }
+    (
+        String::from_utf8_lossy(bytes).into_owned(),
+        ExportTextEncoding::Utf8,
+    )
+}
+
+fn encode_export_text(text: &str, encoding: ExportTextEncoding) -> Vec<u8> {
+    match encoding {
+        ExportTextEncoding::Utf8 => text.as_bytes().to_vec(),
+        ExportTextEncoding::Utf8Bom => {
+            let mut out = vec![0xEF, 0xBB, 0xBF];
+            out.extend_from_slice(text.as_bytes());
+            out
+        }
+        ExportTextEncoding::Utf16Le => {
+            let mut out = vec![0xFF, 0xFE];
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            out
+        }
+        ExportTextEncoding::Utf16Be => {
+            let mut out = vec![0xFE, 0xFF];
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            out
+        }
+    }
+}
+
+fn is_known_export_text(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    if lower.starts_with("versions/") || lower == "files/content.md" || lower == "files/snapshot.html" || lower == "video.json" {
+        return true;
+    }
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    matches!(
+        ext,
+        "md" | "markdown" | "mdown" | "mdx"
+            | "html" | "htm" | "xhtml" | "shtml"
+            | "txt" | "text"
+            | "json" | "jsonl" | "ndjson"
+            | "xml" | "css" | "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx"
+            | "csv" | "tsv" | "yaml" | "yml" | "toml" | "ini" | "cfg"
+            | "log" | "rst" | "svg" | "nfo" | "asc"
+    )
+}
+
+fn scrub_export_file(target: &Path, rel: &str) -> Result<()> {
+    let meta = fs::metadata(target)?;
+    let known = is_known_export_text(rel);
+    if !known {
+        // 未知扩展名：小文件尝试按可读文本扫描；UTF-16 BOM 文件无论大小都处理。
+        let mut head = [0u8; 3];
+        let read = fs::File::open(target)?.read(&mut head)?;
+        let bom = read >= 2
+            && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF));
+        if !bom && meta.len() > 8 * 1024 * 1024 {
+            return Ok(());
+        }
+    }
+    let bytes = fs::read(target)?;
+    let (text, encoding) = decode_export_text(&bytes);
+    let cleaned = crate::article::scrub_share_token_urls_in_text(&text);
+    if cleaned != text {
+        fs::write(target, encode_export_text(&cleaned, encoding))?;
     }
     Ok(())
 }
@@ -844,7 +1006,10 @@ fn primary_folder_segments(library: &LibraryJson, item: &ItemJson) -> Vec<String
     for id in &item.folders {
         let chain = folder_chain(library, id);
         if !chain.is_empty() {
-            return chain.into_iter().map(|folder| folder.name).collect();
+            return chain
+                .into_iter()
+                .map(|folder| crate::article::scrub_share_token_urls_in_text(&folder.name))
+                .collect();
         }
     }
     Vec::new()

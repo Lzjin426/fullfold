@@ -678,6 +678,7 @@ impl Index {
         // 派生标记异常时回到真相源校验，兼容已恢复或已移除未来条目的图库。
         if !version.is_some_and(|version| version <= u64::from(MAX_ITEM_SCHEMA_VERSION))
             || self.meta_value("item_schema_scan_incomplete")?.as_deref() != Some("0")
+            || self.meta_value("public_projection_rev")?.as_deref() != Some("1")
         {
             return Ok(false);
         }
@@ -804,6 +805,10 @@ impl Index {
         tx.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES('max_item_schema_version', ?1)",
             params![version],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('public_projection_rev', '1')",
+            [],
         )?;
         for file in &scanned.files {
             record_item_schema_file(&tx, file)?;
@@ -1075,6 +1080,12 @@ impl Index {
              LIMIT ?1 OFFSET ?2",
         )?;
         let rows = stmt.query_map(params![limit, offset], |row| {
+            let mut title: String = row.get(6)?;
+            let mut author: Option<String> = row.get(7)?;
+            let mut source_url: Option<String> = row.get(8)?;
+            scrub_public_text(&mut title);
+            scrub_public_opt(&mut author);
+            scrub_public_opt(&mut source_url);
             Ok(ClipImageRow {
                 article_id: row.get(0)?,
                 dest: row.get(1)?,
@@ -1082,9 +1093,9 @@ impl Index {
                 slot_total: row.get::<_, i64>(3)?.max(0) as u32,
                 width: row.get::<_, i64>(4)?.max(0) as u32,
                 height: row.get::<_, i64>(5)?.max(0) as u32,
-                article_title: row.get(6)?,
-                author: row.get(7)?,
-                source_url: row.get(8)?,
+                article_title: title,
+                author,
+                source_url,
                 added_at: row.get(9)?,
                 published_at: row.get(10)?,
             })
@@ -1177,7 +1188,8 @@ impl Index {
 
     /// 正文文件被整体替换后刷新 FTS 正文行与正文缓存列，让全文搜索立即命中新内容。
     pub(crate) fn update_article_body(&self, id: &str, markdown: &str) -> Result<()> {
-        let body = article::index_text(markdown);
+        let markdown = article::scrub_share_token_urls_in_text(markdown);
+        let body = article::index_text(&markdown);
         self.conn.execute(
             "UPDATE items SET article_text=?2 WHERE id=?1",
             params![id, truncate_text(&body)],
@@ -1195,14 +1207,25 @@ impl Index {
         trashed: bool,
         article_text: Option<&str>,
     ) -> Result<()> {
-        let text = match article_text {
+        let mut clean = item.clone();
+        crate::model::scrub_public_item_fields(&mut clean);
+        let item = &clean;
+        let cleaned_article_text = article_text
+            .map(crate::article::scrub_share_token_urls_in_text);
+        let text = match cleaned_article_text.as_deref() {
             Some(text) => text.to_string(),
             None => self.stored_article_text(&item.id)?.unwrap_or_default(),
         };
+        let stored_text = crate::article::scrub_share_token_urls_in_text(&text);
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut inserter = ItemInserter::new(&tx);
-            inserter.insert(item, trashed, &text, article_text)?;
+            inserter.insert(
+                item,
+                trashed,
+                &stored_text,
+                cleaned_article_text.as_deref(),
+            )?;
         }
         self.remember_item_schema(&tx, item, trashed)?;
         tx.commit()?;
@@ -1210,6 +1233,9 @@ impl Index {
     }
 
     pub(crate) fn upsert_recovered_item(&self, item: &ItemJson, dir: &Path, trashed: bool) -> Result<()> {
+        let mut clean = item.clone();
+        crate::model::scrub_public_item_fields(&mut clean);
+        let item = &clean;
         let (text, slots) = scanned_article_data(item, dir);
         let tx = self.conn.unchecked_transaction()?;
         ItemInserter::new(&tx).insert(item, trashed, text.as_deref().unwrap_or(""), text.as_deref())?;
@@ -1345,6 +1371,9 @@ impl Index {
 
     /// 只更新可编辑字段，避免重复写 colors。
     pub(crate) fn update_fields(&self, item: &ItemJson, trashed: bool) -> Result<()> {
+        let mut clean = item.clone();
+        crate::model::scrub_public_item_fields(&mut clean);
+        let item = &clean;
         let added_at = rfc3339_to_ms(&item.added_at)
             .ok_or_else(|| CoreError::Corrupt(format!("条目 {} 的 added_at 无效", item.id)))?;
         let deleted_at = item
@@ -1355,6 +1384,7 @@ impl Index {
         let tags = normalize_tags(&item.tags);
         let palette = item.palette.join(" ");
         let article_text = self.stored_article_text(&item.id)?.unwrap_or_default();
+        let article_text = crate::article::scrub_share_token_urls_in_text(&article_text);
         let search = combined_search(item, &article_text);
         let source_url_norm = article::normalize_url(item.source_url.as_deref());
         let has_cover = item
@@ -2013,6 +2043,10 @@ impl Index {
             }
         }
 
+        for hit in &mut body_hits {
+            scrub_public_text(&mut hit.title);
+            scrub_public_text(&mut hit.snippet);
+        }
         Ok(SearchGroups {
             title_hits,
             title_total: title_total as usize,
@@ -2186,7 +2220,10 @@ impl Index {
             tags.entry(id).or_default().push(tag);
         }
         for item in items.iter_mut() {
-            if let Some(tags) = tags.remove(&item.id) {
+            if let Some(mut tags) = tags.remove(&item.id) {
+                for tag in &mut tags {
+                    scrub_public_text(tag);
+                }
                 item.tags = tags;
             }
         }
@@ -2293,9 +2330,29 @@ const SUMMARY_COLUMNS: &str = "i.id, i.title, i.kind, i.ext, i.width, i.height, 
     i.site_icon, i.platform, i.video_file, i.expected_bytes, i.rating,
     i.is_live_photo, i.live_photo_video";
 
+fn scrub_public_text(value: &mut String) {
+    *value = crate::article::scrub_share_token_urls_in_text(value);
+}
+
+fn scrub_public_opt(value: &mut Option<String>) {
+    if let Some(text) = value.as_mut() {
+        scrub_public_text(text);
+    }
+}
+
+fn scrub_summary_fields(item: &mut ItemSummary) {
+    scrub_public_text(&mut item.title);
+    scrub_public_opt(&mut item.source_url);
+    scrub_public_opt(&mut item.author);
+    scrub_public_opt(&mut item.excerpt);
+    for tag in &mut item.tags {
+        scrub_public_text(tag);
+    }
+}
+
 fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
     let palette: String = row.get(9)?;
-    Ok(ItemSummary {
+    let mut summary = ItemSummary {
         id: row.get(0)?,
         title: row.get(1)?,
         kind: ItemKind::from_json(row.get::<_, Option<String>>(2)?.as_deref()),
@@ -2332,7 +2389,9 @@ fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
         rating: row.get::<_, i64>(22)?.clamp(0, 5) as u8,
         is_live_photo: row.get::<_, i64>(23)? != 0,
         live_photo_video: row.get::<_, Option<String>>(24)?,
-    })
+    };
+    scrub_summary_fields(&mut summary);
+    Ok(summary)
 }
 
 fn insert_tag(conn: &Connection, id: &str, tag: &str) -> Result<()> {
@@ -2632,10 +2691,13 @@ fn scanned_article_data(item: &ItemJson, dir: &Path) -> (Option<String>, Vec<Art
         return (None, Vec::new());
     }
     match std::fs::read_to_string(dir.join("files").join("content.md")) {
-        Ok(markdown) => (
-            Some(article::index_text(&markdown)),
-            article_image_slots(item, Some(&markdown)),
-        ),
+        Ok(markdown) => {
+            let markdown = article::scrub_share_token_urls_in_text(&markdown);
+            (
+                Some(article::index_text(&markdown)),
+                article_image_slots(item, Some(&markdown)),
+            )
+        }
         Err(_) => (None, article_image_slots(item, None)),
     }
 }

@@ -863,6 +863,8 @@ impl Fullfold {
         let was_dirty = self.mark_dirty()?;
         let mut moved = false;
         let result = (|| -> Result<()> {
+            let mut item = item;
+            crate::model::scrub_public_item_fields(&mut item);
             write_item_json(&staging, &item)?;
             if let Some(parent) = final_dir.parent() {
                 fs::create_dir_all(parent)?;

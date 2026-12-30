@@ -1486,6 +1486,7 @@ impl Backend for Fullfold {
         }
         let html = located.dir.join("files").join("snapshot.html");
         let content = fs::read_to_string(&markdown)?;
+        let content = crate::article::scrub_share_token_urls_in_text(&content);
         Ok(ArticleDoc {
             markdown_path: markdown,
             // 没有快照文件就是 None：桌面端会自动落回纯净阅读，而不是把 Markdown 当网页快照。

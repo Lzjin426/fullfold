@@ -750,5 +750,88 @@ describe('小红书真页缺陷回归：日期/噪音图/URL 去敏', () => {
     const plain = sourceFromPage('https://example.com/post?utm_source=x', '普通网页');
     expect(plain).not.toHaveProperty('private_url');
   });
+
+  it('scrubXhsUrlText round4 边界/编码矩阵：host 规范化、路径嵌套、合法 query 字符、分号、深层编码与 UTF-8', () => {
+    const id = '6b2a736d000000000902d745';
+    const clean = `https://www.xiaohongshu.com/explore/${id}`;
+    const vectors: Array<[string, string]> = [
+      ['HOST_DOT', `https://www.xiaohongshu.com./explore/${id}?xsec_token=TOK_HOST_DOT`],
+      ['HOST_PCT', `https://%77ww.xiaohongshu.com/explore/${id}?xsec_token=TOK_HOST_PCT`],
+      ['HOST_CASE', `https://WWW.XIAOHONGSHU.COM/explore/${id}?xsec_token=TOK_HOST_CASE`],
+      ['HOST_UNICODE', `https://www。xiaohongshu。com/explore/${id}?xsec_token=TOK_HOST_UNICODE`],
+      ['HOST_FULLWIDTH', `https://ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/${id}?xsec_token=TOK_HOST_FULLWIDTH`],
+      ['HOST_PUNY', `https://xn--xiaohongshu-9za.com/explore/${id}?xsec_token=TOK_HOST_PUNY`],
+      ['NESTED_PATH', `https://example.com/redirect/https://www.xiaohongshu.com/explore/${id}?xsec_token=TOK_NESTED_PATH`],
+      ['NESTED_PATH_PCT', `https://example.com/redirect/https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%3Fxsec_token%3DTOK_NESTED_PATH_PCT`],
+      ['FTP_OUTER', `ftp://example.com/go?u=https://www.xiaohongshu.com/explore/${id}?xsec_token=TOK_FTP`],
+      ['IDN_OUTER', `https://例子.com/go?u=https://www.xiaohongshu.com/explore/${id}?xsec_token=TOK_IDN`],
+      ['APOS', `${clean}?q=it's&xsec_token=TOK_APOS`],
+      ['BRACE', `${clean}?q={a}&xsec_token=TOK_BRACE`],
+      ['UNBAL', `${clean}?q=)&xsec_token=TOK_UNBAL`],
+      ['BACKSLASH', `https://www.xiaohongshu.com\explore\${id}?xsec_token=TOK_BACKSLASH`],
+      ['SEMI', `${clean}?q=1;xsec_token=TOK_SEMI`],
+      ['FRAG_SEMI', `${clean}#section;xsec_token=TOK_FRAG_SEMI`],
+      ['DOUBLE_KEY', `${clean}?%2578sec_token=TOK_DOUBLE_KEY`],
+    ];
+    for (const [name, url] of vectors) {
+      for (const text of [url, `[${name}](${url})`, `前文 ${url} 后文`]) {
+        const out = scrubXhsUrlText(text);
+        expect(out).not.toContain('TOK_');
+        expect(out.toLowerCase()).not.toContain('xsec_token');
+      }
+    }
+    expect(scrubXhsUrlText(`${clean}?q=it's&xsec_token=TOK_APOS`)).toBe(`${clean}?q=it's`);
+    expect(scrubXhsUrlText(`${clean}?q={a}&xsec_token=TOK_BRACE`)).toBe(`${clean}?q={a}`);
+    expect(scrubXhsUrlText(`${clean}?q=)&xsec_token=TOK_UNBAL`)).toBe(`${clean}?q=)`);
+    expect(scrubXhsUrlText(`${clean}?q=1;xsec_token=TOK_SEMI`)).toBe(`${clean}?q=1`);
+    expect(scrubXhsUrlText(`${clean}#section;xsec_token=TOK_FRAG_SEMI`)).toBe(`${clean}#section`);
+    expect(scrubXhsUrlText(`${clean}?%78sec_token=TOK_SINGLE_KEY`)).toBe(clean);
+    expect(scrubXhsUrlText(`${clean}?q=1%26xsec_token%3DTOK_ENC_SEP`)).toBe(`${clean}?q=1`);
+    expect(scrubXhsUrlText(`${clean}#section;%2578sec_token=TOK_FRAG_KEY`)).toBe(`${clean}#section`);
+    expect(scrubXhsUrlText(`https://example.com/redirect/https://www.xiaohongshu.com/explore/${id}?xsec_token=TOK_NESTED_PATH`)).toBe(
+      `https://example.com/redirect/${clean}`,
+    );
+    expect(
+      scrubXhsUrlText(`https://例子.com/go?u=${clean}?xsec_token=TOK_IDN`),
+    ).toBe(`https://例子.com/go?u=${clean}`);
+    expect(
+      scrubXhsUrlText(
+        `https://www.xiaohongshu.com/search_result?keyword=cat&type=note&source=web&xsec_token=TOK_SEARCH`,
+      ),
+    ).toBe('https://www.xiaohongshu.com/search_result?keyword=cat&type=note&source=web');
+    expect(scrubXhsUrlText(`https://www.xiaohongshu.com/user/profile/alice?tab=notes&xsec_token=TOK`)).toBe(
+      'https://www.xiaohongshu.com/user/profile/alice?tab=notes',
+    );
+    expect(
+      scrubXhsUrlText('https://example.com/post?xsec_token=KEEP&utm_source=keep&type=note&source=web'),
+    ).toBe('https://example.com/post?xsec_token=KEEP&utm_source=keep&type=note&source=web');
+
+    const encodeOnce = (input: string): string => {
+      let out = '';
+      for (const byte of new TextEncoder().encode(input)) {
+        const ch = String.fromCharCode(byte);
+        out += /[A-Za-z0-9._~-]/.test(ch) ? ch : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+      }
+      return out;
+    };
+    const raw = `${clean}?xsec_token=TOK_LAYER`;
+    let encoded = raw;
+    for (let layers = 1; layers <= 8; layers += 1) {
+      encoded = encodeOnce(encoded);
+      expect(scrubXhsUrlText(`x ${encoded} y`)).not.toContain('TOK_LAYER');
+      expect(scrubXhsUrlText(`https://example.com/go?u=${encoded}`)).not.toContain('TOK_LAYER');
+      expect(scrubXhsUrlText(`https://example.com/redirect/${encoded}`)).not.toContain('TOK_LAYER');
+    }
+    const utf8 = `https://example.com/go?u=https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F${id}%3Fxsec_token%3DTOK_UTF8%26next%3D%E4%B8%AD%E6%96%87`;
+    const out = scrubXhsUrlText(utf8);
+    expect(out).not.toContain('TOK_UTF8');
+    expect(out).toContain('%E4%B8%AD%E6%96%87');
+    expect(out).not.toContain('Ã');
+    const utf8Path = `https://example.com/redirect/https%3A%2F%2Fwww.xiaohongshu.com%2Fexplore%2F%E4%B8%AD%E6%96%87%3Fxsec_token%3DTOK_PATH_CN`;
+    const outPath = scrubXhsUrlText(utf8Path);
+    expect(outPath).not.toContain('TOK_PATH_CN');
+    expect(outPath).toContain('%E4%B8%AD%E6%96%87');
+    expect(outPath).not.toContain('Ã');
+  });
 });
 });

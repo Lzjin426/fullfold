@@ -535,6 +535,10 @@ pub(crate) fn read_item_json(item_dir: &Path) -> Result<ItemJson> {
             MAX_ITEM_SCHEMA_VERSION
         )));
     }
+    // 公开读/索引/API 统一走内存脱敏投影；旧 item.json 本地字节不写回，私有
+    // source_open_url 仅保留本机最小打开链接。
+    let mut item = item;
+    scrub_public_item_fields(&mut item);
     Ok(item)
 }
 

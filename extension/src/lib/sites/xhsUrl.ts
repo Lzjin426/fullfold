@@ -7,8 +7,24 @@
 const XHS_HOST_RE = /(^|\.)xiaohongshu\.com$/i;
 const XHS_NOTE_PATH_RE =
   /^\/(?:explore\/[0-9a-f]{16,32}|discovery\/item\/[0-9a-f]{16,32}|user\/profile\/[^/]+\/[0-9a-f]{16,32})\/?$/i;
-const XHS_TRACKING_PARAM_RE =
-  /^(?:xsec(?:_[a-z0-9]+)?|utm_[a-z0-9_]+|share.*|appuid|apptime|app_share.*|feature|channel_type|parent_page_channel_type|author_share|red_?id|xhsshare|track_id|source|type|from|token|.*_token)$/i;
+const XHS_TRACKING_EXACT = new Set([
+  'fbclid', 'gclid', 'dclid', 'msclkid', 'yclid', 'gbraid', 'wbraid',
+  'mc_cid', 'mc_eid', 'igshid', '_hsenc', '_hsmi', 'mkt_tok', 'vero_id',
+  'oly_enc_id', 'oly_anon_id', 'spm', 'spm_id_from', 'scm', 'vd_source',
+  'share', 'ref_src', 'ref_url', 'xhsshare', 'appuid', 'apptime',
+  'author_share', 'red_id', 'redid', 'track_id',
+]);
+
+function isTrackingParam(key: string): boolean {
+  const lower = key.toLowerCase();
+  return (
+    lower.startsWith('utm_') ||
+    lower.startsWith('share_') ||
+    lower.startsWith('app_share') ||
+    lower.startsWith('xsec') ||
+    XHS_TRACKING_EXACT.has(lower)
+  );
+}
 
 /**
  * 返回小红书规范地址：剥离 xsec_token / xsec_source / share_* / utm_* 等分享与
@@ -23,7 +39,9 @@ export function cleanXhsUrl(raw: string): string {
     const url = new URL(value.replace(/&amp;/g, '&'));
     if (!XHS_HOST_RE.test(url.hostname)) return value;
     for (const key of Array.from(url.searchParams.keys())) {
-      if (XHS_TRACKING_PARAM_RE.test(key)) url.searchParams.delete(key);
+      if (isTrackingParam(key) || /^(?:feature|channel_type|parent_page_channel_type)$/i.test(key)) {
+        url.searchParams.delete(key);
+      }
     }
     url.hash = '';
     if (XHS_NOTE_PATH_RE.test(url.pathname)) url.search = '';
@@ -34,7 +52,7 @@ export function cleanXhsUrl(raw: string): string {
 }
 
 const URL_SUFFIX_CHARS = new Set(['.', ',', '!', '?', ';', ':', '_', '~', '*']);
-const SCHEME_COLONS = ['&#x3a;', '&colon;', '&#58;', '&#x3a', '&#58', '%3a', ':'];
+const CHINESE_URL_DELIMITERS = '，。；、！？：）】》';
 
 function decodeHtmlEntitiesLite(input: string): string {
   const codePoint = (value: number, fallback: string): string => {
@@ -48,7 +66,7 @@ function decodeHtmlEntitiesLite(input: string): string {
   return input
     .replace(/&#x([0-9a-f]+);?/gi, (m, hex: string) => codePoint(parseInt(hex, 16), m))
     .replace(/&#([0-9]+);?/g, (m, dec: string) => codePoint(parseInt(dec, 10), m))
-    .replace(/&(colon|quest|amp|quot|apos|lt|gt);/gi, (m, name: string) => {
+    .replace(/&(colon|quest|amp|quot|apos|lt|gt|nbsp|sol);/gi, (m, name: string) => {
       const map: Record<string, string> = {
         colon: ':',
         quest: '?',
@@ -57,15 +75,38 @@ function decodeHtmlEntitiesLite(input: string): string {
         apos: "'",
         lt: '<',
         gt: '>',
+        nbsp: '\u00a0',
+        sol: '/',
       };
       return map[name.toLowerCase()] ?? m;
     });
 }
 
+function hexNibble(byte: number): number | null {
+  if (byte >= 48 && byte <= 57) return byte - 48;
+  if (byte >= 97 && byte <= 102) return byte - 97 + 10;
+  if (byte >= 65 && byte <= 70) return byte - 65 + 10;
+  return null;
+}
+
+/** 单层百分号解码按 UTF-8 字节解释，避免中文多字节序列被逐字节损坏。 */
 function percentDecodeOnce(input: string): string {
-  return input.replace(/%([0-9a-fA-F]{2})/g, (_m, hex: string) =>
-    String.fromCharCode(parseInt(hex, 16)),
-  );
+  if (!input.includes('%')) return input;
+  const bytes = new TextEncoder().encode(input);
+  const out: number[] = [];
+  for (let i = 0; i < bytes.length; i += 1) {
+    if (bytes[i] === 0x25 && i + 2 < bytes.length) {
+      const high = hexNibble(bytes[i + 1]!);
+      const low = hexNibble(bytes[i + 2]!);
+      if (high !== null && low !== null) {
+        out.push((high << 4) | low);
+        i += 2;
+        continue;
+      }
+    }
+    out.push(bytes[i]!);
+  }
+  return new TextDecoder('utf-8').decode(new Uint8Array(out));
 }
 
 function percentEncodeComponent(input: string): string {
@@ -75,105 +116,202 @@ function percentEncodeComponent(input: string): string {
   );
 }
 
-function decodePercentLayers(input: string, maxLayers: number): [string, number] {
-  let current = input;
-  let layers = 0;
-  while (layers < maxLayers) {
-    const decoded = percentDecodeOnce(current);
-    if (decoded === current) break;
-    current = decoded;
-    layers += 1;
-  }
-  return [current, layers];
-}
-
-function isProtocolRelativeBoundary(prev: string): boolean {
-  return !/[a-zA-Z0-9._/%-]/.test(prev);
-}
-
-function candidateStartBeforeSlashes(raw: string, slashPos: number): number | null {
-  const before = raw.slice(0, slashPos);
-  const lower = before.toLowerCase();
-  for (const colon of SCHEME_COLONS) {
-    if (!lower.endsWith(colon)) continue;
-    const schemeEnd = before.length - colon.length;
-    for (const scheme of ['https', 'http']) {
-      if (schemeEnd < scheme.length) continue;
-      const start = schemeEnd - scheme.length;
-      if (before.slice(start, schemeEnd).toLowerCase() !== scheme) continue;
-      const prev = start === 0 ? '' : raw[start - 1]!;
-      if (!prev || !/[a-zA-Z0-9]/.test(prev)) return start;
+function mapHostUnicode(input: string): string {
+  let out = '';
+  for (const ch of input) {
+    const code = ch.codePointAt(0)!;
+    if (ch === '\u3002' || ch === '\uFF0E' || ch === '\uFF61') {
+      out += '.';
+    } else if (code >= 0xff01 && code <= 0xff5e) {
+      out += String.fromCodePoint(code - 0xfee0);
+    } else if (code === 0x3000) {
+      out += ' ';
+    } else {
+      out += ch;
     }
   }
-  if (slashPos === 0 || isProtocolRelativeBoundary(raw[slashPos - 1]!)) return slashPos;
-  return null;
+  return out;
 }
 
-function startsEntityDelimiter(lowerTail: string): boolean {
+function textMentionsXhsUrl(text: string): boolean {
+  if (!text) return false;
+  let current = decodeHtmlEntitiesLite(text);
+  for (let i = 0; i <= 12; i += 1) {
+    const normalized = mapHostUnicode(current).toLowerCase();
+    if (normalized.includes('xiaohongshu.com')) return true;
+    const next = percentDecodeOnce(current);
+    if (next === current) break;
+    current = next;
+  }
+  return false;
+}
+
+type HostClass = 'xhs' | 'other' | 'uncertain';
+
+function extractHostRaw(authority: string): string {
+  const hostPort = authority.slice(authority.lastIndexOf('@') + 1).trim();
+  if (hostPort.startsWith('[')) return hostPort;
+  const colon = hostPort.lastIndexOf(':');
+  if (colon > 0) {
+    const port = hostPort.slice(colon + 1);
+    if (port === '' || /^\d+$/.test(port)) return hostPort.slice(0, colon);
+  }
+  return hostPort;
+}
+
+function classifyHost(rawHost: string): HostClass {
+  let decoded = decodeHtmlEntitiesLite(rawHost);
+  for (let i = 0; i < 8; i += 1) {
+    const next = percentDecodeOnce(decoded);
+    if (next === decoded) break;
+    decoded = next;
+  }
+  const mapped = mapHostUnicode(decoded);
+  const trimmed = mapped.trim().replace(/^\.+|\.+$/g, '').toLowerCase();
+  if (!trimmed) return 'uncertain';
+  let normalized = trimmed;
+  try {
+    const parsed = new URL(`http://${trimmed}/`);
+    normalized = parsed.hostname.replace(/\.+$/g, '').toLowerCase();
+  } catch {
+    // fall through to validation below
+  }
+  if (normalized === 'xiaohongshu.com' || normalized.endsWith('.xiaohongshu.com')) {
+    return 'xhs';
+  }
+  if (normalized.split('.').some((label) => label.startsWith('xn--'))) {
+    return 'uncertain';
+  }
+  if (
+    /^[a-z0-9._\-[\]:]+$/.test(normalized) &&
+    !normalized.includes('..') &&
+    !normalized.startsWith('.')
+  ) {
+    try {
+      new URL(`http://${normalized}/`);
+      return 'other';
+    } catch {
+      return 'uncertain';
+    }
+  }
+  return 'uncertain';
+}
+
+function startsQuoteEntity(tail: string): boolean {
+  const prefix = tail.slice(0, 8).toLowerCase();
   return (
-    lowerTail.startsWith('&quot;') ||
-    lowerTail.startsWith('&apos;') ||
-    lowerTail.startsWith('&lt;') ||
-    lowerTail.startsWith('&gt;') ||
-    lowerTail.startsWith('&#34') ||
-    lowerTail.startsWith('&#39')
+    prefix.startsWith('&quot;') ||
+    prefix.startsWith('&#34') ||
+    prefix.startsWith('&apos;') ||
+    prefix.startsWith('&#39')
   );
 }
 
-/** 扫描 URL 候选终点并剥离尾随标点/强调后缀（后缀原样拼回，绝不吞内容）。 */
-function scanUrlEnd(raw: string, scanFrom: number): [number, number] {
-  let i = Math.min(scanFrom, raw.length);
+function startsHardEntityDelimiter(tail: string): boolean {
+  const prefix = tail.slice(0, 8).toLowerCase();
+  return (
+    prefix.startsWith('&lt;') ||
+    prefix.startsWith('&gt;') ||
+    prefix.startsWith('&#60') ||
+    prefix.startsWith('&#62')
+  );
+}
+
+type QuoteTerminator = { kind: 'literal'; ch: string } | { kind: 'entity' };
+
+function quoteTerminatorBefore(raw: string, start: number): QuoteTerminator | null {
+  const before = raw.slice(0, start);
+  const lower = before.toLowerCase();
+  if (
+    lower.endsWith('&quot;') ||
+    lower.endsWith('&#34;') ||
+    lower.endsWith('&apos;') ||
+    lower.endsWith('&#39;')
+  ) {
+    return { kind: 'entity' };
+  }
+  if (before.endsWith('"')) return { kind: 'literal', ch: '"' };
+  if (before.endsWith("'")) return { kind: 'literal', ch: "'" };
+  return null;
+}
+
+/** 扫描 URL 候选终点：保留 query 中合法引号/花括号/不平衡括号/反斜杠并保留后缀。 */
+function scanUrlEnd(raw: string, start: number, quote: QuoteTerminator | null): [number, number] {
+  const lowerSlice = raw.slice(Math.min(start, raw.length)).toLowerCase();
+  const schemeSep = lowerSlice.indexOf('://');
+  const authorityStart =
+    schemeSep >= 0 ? start + schemeSep + 3 : lowerSlice.startsWith('//') ? start + 2 : start;
+  const authorityTail = raw.slice(Math.min(authorityStart, raw.length));
+  const authorityMatch = authorityTail.match(/[/?#\\]/);
+  const authorityEnd = authorityMatch
+    ? authorityStart + (authorityMatch.index ?? 0)
+    : raw.length;
+  let i = Math.min(start, raw.length);
   let paren = 0;
   let bracket = 0;
-  const lower = raw.toLowerCase();
+  let brace = 0;
   while (i < raw.length) {
     const ch = raw[i]!;
-    if (/\s/.test(ch) || ['"', "'", '<', '>', '`', '\\', '{', '}', '|'].includes(ch)) {
-      break;
+    if (/\s/.test(ch) || ['<', '>', '`', '|'].includes(ch)) break;
+    if (quote) {
+      if (quote.kind === 'literal' && ch === quote.ch) break;
+      if (quote.kind === 'entity' && ch === '&' && startsQuoteEntity(raw.slice(i))) break;
     }
-    if ('，。；、！？：）】》'.includes(ch)) break;
-    if (ch === '&' && startsEntityDelimiter(lower.slice(i))) break;
-    if (ch === '(') {
-      paren += 1;
-      i += 1;
-      continue;
-    }
-    if (ch === ')') {
-      if (paren === 0) break;
-      paren -= 1;
-      i += 1;
-      continue;
-    }
-    if (ch === '[') {
-      bracket += 1;
-      i += 1;
-      continue;
-    }
-    if (ch === ']') {
-      if (bracket === 0) break;
-      bracket -= 1;
-      i += 1;
-      continue;
-    }
+    if (ch === '&' && startsHardEntityDelimiter(raw.slice(i))) break;
+    const inAuthority = i >= authorityStart && i < authorityEnd;
+    if (CHINESE_URL_DELIMITERS.includes(ch) && (ch !== '。' || !inAuthority)) break;
+    if (ch === '(') paren += 1;
+    else if (ch === ')') paren -= 1;
+    else if (ch === '[') bracket += 1;
+    else if (ch === ']') bracket -= 1;
+    else if (ch === '{') brace += 1;
+    else if (ch === '}') brace -= 1;
     i += 1;
   }
   const rawEnd = i;
   let suffixStart = rawEnd;
-  while (suffixStart > scanFrom && URL_SUFFIX_CHARS.has(raw[suffixStart - 1]!)) {
+  for (;;) {
+    if (suffixStart <= start) break;
+    const ch = raw[suffixStart - 1]!;
+    if (ch === ')' && paren < 0) {
+      suffixStart -= 1;
+      paren += 1;
+      continue;
+    }
+    if (ch === ']' && bracket < 0) {
+      suffixStart -= 1;
+      bracket += 1;
+      continue;
+    }
+    if (ch === '}' && brace < 0) {
+      suffixStart -= 1;
+      brace += 1;
+      continue;
+    }
+    break;
+  }
+  while (suffixStart > start && URL_SUFFIX_CHARS.has(raw[suffixStart - 1]!)) {
     suffixStart -= 1;
   }
   return [suffixStart, rawEnd];
 }
 
-function scrubNestedValue(raw: string, depth: number): [string, boolean] {
-  if (!raw || depth > 8) return [raw, false];
+function scrubNestedValue(raw: string, depth: number, dropTracking: boolean): [string, boolean] {
+  if (!raw || depth > 30) return [raw, false];
   const direct = scrubXhsUrlTextDepth(raw, depth + 1);
   if (direct !== raw) return [direct, true];
   let current = raw;
-  for (let layers = 1; layers <= 4; layers += 1) {
+  for (let layers = 1; layers <= 12; layers += 1) {
     const decoded = percentDecodeOnce(current);
     if (decoded === current) break;
-    const scrubbed = scrubXhsUrlTextDepth(decoded, depth + 1);
+    const scrubbedUrl = scrubXhsUrlTextDepth(decoded, depth + 1);
+    let scrubbed = decoded;
+    if (scrubbedUrl !== decoded) {
+      scrubbed = scrubbedUrl;
+    } else if (dropTracking) {
+      const [cleaned, cleanedChanged] = scrubQueryParts(decoded, true, depth + 1);
+      if (cleanedChanged) scrubbed = cleaned;
+    }
     if (scrubbed !== decoded) {
       let out = scrubbed;
       for (let i = 0; i < layers; i += 1) out = percentEncodeComponent(out);
@@ -190,19 +328,36 @@ function scrubQueryParts(
   depth: number,
 ): [string, boolean] {
   if (!raw) return ['', false];
-  const kept: string[] = [];
+  const tokens: Array<[string, string]> = [];
+  let start = 0;
+  let sepBefore = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (ch === '&' || ch === ';') {
+      tokens.push([raw.slice(start, i), sepBefore]);
+      sepBefore = ch;
+      start = i + 1;
+    }
+  }
+  tokens.push([raw.slice(start), sepBefore]);
+  const kept: Array<[string, string]> = [];
   let changed = false;
-  for (const part of raw.split('&')) {
+  for (const [part, tokenSepBefore] of tokens) {
     if (!part) {
-      kept.push('');
+      kept.push(['', tokenSepBefore]);
       continue;
     }
     const eq = part.indexOf('=');
     const keyRaw = eq >= 0 ? part.slice(0, eq) : part;
     const valueRaw = eq >= 0 ? part.slice(eq + 1) : null;
     if (dropTracking) {
-      const keyDecoded = percentDecodeOnce(keyRaw.trim());
-      if (XHS_TRACKING_PARAM_RE.test(keyDecoded)) {
+      let key = decodeHtmlEntitiesLite(keyRaw.trim());
+      for (let i = 0; i < 12; i += 1) {
+        const next = percentDecodeOnce(key);
+        if (next === key) break;
+        key = next;
+      }
+      if (isTrackingParam(key.trim())) {
         changed = true;
         continue;
       }
@@ -210,62 +365,64 @@ function scrubQueryParts(
     const directPart = scrubXhsUrlTextDepth(part, depth + 1);
     if (directPart !== part) {
       changed = true;
-      kept.push(directPart);
+      kept.push([directPart, tokenSepBefore]);
       continue;
     }
     if (valueRaw === null) {
-      const [cleanedPart, partChanged] = scrubNestedValue(part, depth + 1);
+      const [cleanedPart, partChanged] = scrubNestedValue(part, depth + 1, dropTracking);
       if (partChanged) {
         changed = true;
-        kept.push(cleanedPart);
+        kept.push([cleanedPart, tokenSepBefore]);
       } else {
-        kept.push(part);
+        kept.push([part, tokenSepBefore]);
       }
       continue;
     }
-    const [cleanedValue, valueChanged] = scrubNestedValue(valueRaw, depth + 1);
+    const [cleanedValue, valueChanged] = scrubNestedValue(valueRaw, depth + 1, dropTracking);
     if (valueChanged) {
       changed = true;
-      kept.push(`${keyRaw}=${cleanedValue}`);
+      kept.push([`${keyRaw}=${cleanedValue}`, tokenSepBefore]);
     } else {
-      kept.push(part);
+      kept.push([part, tokenSepBefore]);
     }
   }
-  return [kept.join('&'), changed];
+  if (!changed) return [raw, false];
+  let out = '';
+  for (const [part, tokenSepBefore] of kept) {
+    if (!part) continue;
+    if (out) out += tokenSepBefore || '&';
+    out += part;
+  }
+  return [out, true];
 }
 
 function cleanUrlCandidate(candidateRaw: string, depth: number): string | null {
-  if (!candidateRaw.trim() || depth > 10) return null;
-  let decoded = decodeHtmlEntitiesLite(candidateRaw);
-  decoded = decoded.replace(/^(https?)%3a\/\//i, '$1://');
+  if (!candidateRaw.trim() || depth > 30) return null;
+  const decoded = decodeHtmlEntitiesLite(candidateRaw);
   let prefix = '';
   let rest = '';
   if (decoded.startsWith('//')) {
     prefix = '//';
     rest = decoded.slice(2);
   } else {
-    const schemeEnd = decoded.indexOf('://');
-    if (schemeEnd < 0) return null;
-    const scheme = decoded.slice(0, schemeEnd).toLowerCase();
-    if (scheme !== 'http' && scheme !== 'https') return null;
-    prefix = `${scheme}://`;
-    rest = decoded.slice(schemeEnd + 3);
+    const encodedScheme = decoded.match(/^(https?)%3a\/\//i);
+    if (encodedScheme) {
+      prefix = `${encodedScheme[1]!.toLowerCase()}://`;
+      rest = decoded.slice(encodedScheme[0].length);
+    } else {
+      const pos = decoded.indexOf('://');
+      if (pos < 0) return null;
+      const scheme = decoded.slice(0, pos);
+      if (!/^[a-zA-Z][a-zA-Z0-9+.-]*$/.test(scheme)) return null;
+      prefix = /^https?$/i.test(scheme) ? `${scheme.toLowerCase()}://` : `${scheme}://`;
+      rest = decoded.slice(pos + 3);
+    }
   }
-  const authEndMatch = rest.match(/[/?#]/);
-  const authorityEnd = authEndMatch ? authEndMatch.index! : rest.length;
+  const authMatch = rest.match(/[/?#\\]/);
+  const authorityEnd = authMatch ? (authMatch.index ?? 0) : rest.length;
   const authority = rest.slice(0, authorityEnd);
-  if (!authority || /\s/.test(authority)) return null;
-  const hostPart = authority.slice(authority.lastIndexOf('@') + 1);
-  let host: string;
-  if (hostPart.startsWith('[')) {
-    const close = hostPart.indexOf(']');
-    if (close < 0) return null;
-    host = hostPart.slice(0, close + 1).toLowerCase();
-  } else {
-    host = hostPart.split(':')[0]!.toLowerCase();
-  }
-  if (!host || !/^[a-z0-9._\-[\]:]+$/.test(host)) return null;
-  const isXhs = XHS_HOST_RE.test(host);
+  const hostClass = classifyHost(extractHostRaw(authority));
+  const isXhs = hostClass === 'xhs';
   const afterAuthority = rest.slice(authorityEnd);
   const hashIndex = afterAuthority.indexOf('#');
   const beforeFragment = hashIndex >= 0 ? afterAuthority.slice(0, hashIndex) : afterAuthority;
@@ -273,12 +430,18 @@ function cleanUrlCandidate(candidateRaw: string, depth: number): string | null {
   const queryIndex = beforeFragment.indexOf('?');
   const path = queryIndex >= 0 ? beforeFragment.slice(0, queryIndex) : beforeFragment;
   const query = queryIndex >= 0 ? beforeFragment.slice(queryIndex + 1) : null;
-  let changed = false;
+  const cleanedPath = path ? scrubXhsUrlTextDepth(path, depth + 1) : path;
+  let changed = cleanedPath !== path;
+  const nestedXhs =
+    textMentionsXhsUrl(path) ||
+    (query !== null && textMentionsXhsUrl(query)) ||
+    (fragment !== null && textMentionsXhsUrl(fragment));
+  const dropTracking = isXhs || hostClass === 'uncertain' || nestedXhs;
   const cleanedQuery =
     query === null
       ? null
       : (() => {
-          const [cleaned, partChanged] = scrubQueryParts(query, isXhs, depth + 1);
+          const [cleaned, partChanged] = scrubQueryParts(query, dropTracking, depth + 1);
           changed = changed || partChanged;
           return partChanged ? cleaned : query;
         })();
@@ -286,51 +449,159 @@ function cleanUrlCandidate(candidateRaw: string, depth: number): string | null {
     fragment === null
       ? null
       : (() => {
-          const [cleaned, partChanged] = scrubQueryParts(fragment, isXhs, depth + 1);
+          const [cleaned, partChanged] = scrubQueryParts(fragment, dropTracking, depth + 1);
           changed = changed || partChanged;
           return partChanged ? cleaned : fragment;
         })();
   if (!changed) return null;
-  let out = prefix + authority + path;
+  let out = prefix + authority + cleanedPath;
   if (cleanedQuery) out += `?${cleanedQuery}`;
   if (cleanedFragment) out += `#${cleanedFragment}`;
-  if (candidateRaw.toLowerCase().includes('&amp;')) out = out.replace(/&/g, '&amp;');
+  const lowerRaw = candidateRaw.toLowerCase();
+  if (lowerRaw.includes('&amp;')) out = out.replace(/&/g, '&amp;');
+  if (lowerRaw.includes('&quot;') || lowerRaw.includes('&#34')) out = out.replace(/"/g, '&quot;');
+  if (lowerRaw.includes('&apos;') || lowerRaw.includes('&#39')) out = out.replace(/'/g, '&#39;');
   return out;
 }
 
+function candidateParsesAsUrl(rawCandidate: string): boolean {
+  const decoded = decodeHtmlEntitiesLite(rawCandidate);
+  const lower = decoded.toLowerCase();
+  if (
+    decoded.startsWith('//') ||
+    lower.startsWith('http://') ||
+    lower.startsWith('https://') ||
+    lower.startsWith('http%3a//') ||
+    lower.startsWith('https%3a//')
+  ) {
+    return true;
+  }
+  let current = decoded;
+  for (let i = 0; i < 12; i += 1) {
+    const next = percentDecodeOnce(current);
+    if (next === current) break;
+    current = next;
+    const lowerCurrent = current.toLowerCase();
+    if (lowerCurrent.startsWith('http://') || lowerCurrent.startsWith('https://')) return true;
+  }
+  return false;
+}
+
+function cleanCandidateWithLayers(candidateRaw: string, depth: number): string | null {
+  if (!candidateRaw.trim() || depth > 30) return null;
+  const decodedEntities = decodeHtmlEntitiesLite(candidateRaw);
+  const lower = decodedEntities.toLowerCase();
+  if (
+    decodedEntities.startsWith('//') ||
+    lower.startsWith('http://') ||
+    lower.startsWith('https://') ||
+    lower.startsWith('http%3a//') ||
+    lower.startsWith('https%3a//')
+  ) {
+    return cleanUrlCandidate(candidateRaw, depth);
+  }
+  let current = decodedEntities;
+  for (let layers = 1; layers <= 12; layers += 1) {
+    const next = percentDecodeOnce(current);
+    if (next === current) break;
+    current = next;
+    const lowerCurrent = current.toLowerCase();
+    if (lowerCurrent.startsWith('http://') || lowerCurrent.startsWith('https://')) {
+      const cleaned = cleanUrlCandidate(current, depth);
+      if (cleaned === null) return null;
+      let out = cleaned;
+      for (let i = 0; i < layers; i += 1) out = percentEncodeComponent(out);
+      return out;
+    }
+  }
+  return null;
+}
+
+function findNextHttp(lower: string, from: number): number | null {
+  let pos = from;
+  while (pos < lower.length) {
+    const index = lower.indexOf('http', pos);
+    if (index < 0) return null;
+    const prevOk =
+      index === 0 || !/[a-z0-9]/.test(lower[index - 1]!);
+    let schemeEnd = index + 4;
+    if (lower[schemeEnd] === 's') schemeEnd += 1;
+    const nextCh = lower[schemeEnd] ?? '';
+    const nextOk = !nextCh || !/[a-z0-9]/.test(nextCh);
+    if (prevOk && nextOk) return index;
+    pos = index + 1;
+  }
+  return null;
+}
+
+function schemeWordEnd(raw: string, start: number): number {
+  let end = start + 4;
+  if (raw[end] === 's') end += 1;
+  return Math.min(end, raw.length);
+}
+
+function candidateStartBeforeSlashes(raw: string, slashPos: number): number | null {
+  const before = raw.slice(0, slashPos);
+  const lower = before.toLowerCase();
+  for (const colon of ['&#x3a;', '&colon;', '&#58;', '&#x3a', '&#58', '%3a', ':']) {
+    if (!lower.endsWith(colon)) continue;
+    const schemeEnd = before.length - colon.length;
+    for (const scheme of ['https', 'http']) {
+      if (schemeEnd < scheme.length) continue;
+      const start = schemeEnd - scheme.length;
+      if (before.slice(start, schemeEnd).toLowerCase() !== scheme) continue;
+      const prev = start === 0 ? '' : raw[start - 1]!;
+      if (!prev || !/[a-zA-Z0-9]/.test(prev)) return start;
+    }
+  }
+  if (slashPos === 0 || !/[a-zA-Z0-9._/%-]/.test(raw[slashPos - 1]!)) return slashPos;
+  return null;
+}
+
 function scrubXhsUrlTextDepth(raw: string, depth: number): string {
-  if (!raw || depth > 12) return raw;
+  if (!raw || depth > 30) return raw;
   const lower = raw.toLowerCase();
   let out = '';
   let cursor = 0;
   while (cursor < raw.length) {
     const slashRel = lower.indexOf('//', cursor);
-    const pctHttp = lower.indexOf('http%3a%2f%2f', cursor);
-    const pctHttps = lower.indexOf('https%3a%2f%2f', cursor);
-    const pctCandidates = [pctHttp, pctHttps].filter((n) => n >= 0);
-    const nextPct = pctCandidates.length ? Math.min(...pctCandidates) : -1;
-    let next = -1;
-    if (slashRel >= 0 && nextPct >= 0) next = Math.min(slashRel, nextPct);
-    else if (slashRel >= 0) next = slashRel;
-    else if (nextPct >= 0) next = nextPct;
-    if (next < 0) break;
-    if (next === nextPct && slashRel !== next) {
+    const nextSlashes = slashRel >= 0 ? slashRel : null;
+    const nextHttp = findNextHttp(lower, cursor);
+    let next: number | null = null;
+    if (nextHttp !== null && nextSlashes !== null) next = Math.min(nextHttp, nextSlashes);
+    else next = nextHttp ?? nextSlashes;
+    if (next === null) break;
+    if (nextHttp === next) {
       const start = next;
-      out += raw.slice(cursor, start);
-      const [suffixStart, rawEnd] = scanUrlEnd(raw, start);
+      const schemeEnd = schemeWordEnd(raw, start);
+      const after = lower.slice(schemeEnd);
+      const plausible =
+        after.startsWith(':') ||
+        after.startsWith('&colon;') ||
+        after.startsWith('&#58') ||
+        after.startsWith('&#x3a') ||
+        after.startsWith('%');
+      if (!plausible) {
+        out += raw.slice(cursor, schemeEnd);
+        cursor = schemeEnd;
+        continue;
+      }
+      const [suffixStart, rawEnd] = scanUrlEnd(raw, start, quoteTerminatorBefore(raw, start));
       const candidate = raw.slice(start, suffixStart);
       const suffix = raw.slice(suffixStart, rawEnd);
-      const [decoded, layers] = decodePercentLayers(candidate, 4);
-      let replacement: string | null = null;
-      if (layers > 0) {
-        replacement = cleanUrlCandidate(decoded, depth + 1);
-        if (replacement !== null) {
-          for (let i = 0; i < layers; i += 1) replacement = percentEncodeComponent(replacement);
-        }
+      const cleaned = cleanCandidateWithLayers(candidate, depth + 1);
+      if (cleaned !== null) {
+        out += raw.slice(cursor, start) + cleaned + suffix;
+        cursor = rawEnd;
+        continue;
       }
-      out += replacement ?? candidate;
-      out += suffix;
-      cursor = rawEnd;
+      if (candidateParsesAsUrl(candidate)) {
+        out += raw.slice(cursor, rawEnd);
+        cursor = rawEnd;
+        continue;
+      }
+      out += raw.slice(cursor, schemeEnd);
+      cursor = schemeEnd;
       continue;
     }
     const slashPos = next;
@@ -341,24 +612,33 @@ function scrubXhsUrlTextDepth(raw: string, depth: number): string {
       cursor = advance;
       continue;
     }
-    out += raw.slice(cursor, start);
-    const [suffixStart, rawEnd] = scanUrlEnd(raw, slashPos + 2);
+    const [suffixStart, rawEnd] = scanUrlEnd(raw, start, quoteTerminatorBefore(raw, start));
     const candidate = raw.slice(start, suffixStart);
     const suffix = raw.slice(suffixStart, rawEnd);
-    const cleaned = cleanUrlCandidate(candidate, depth + 1);
-    out += cleaned ?? candidate;
-    out += suffix;
-    cursor = rawEnd;
+    const cleaned = cleanCandidateWithLayers(candidate, depth + 1);
+    if (cleaned !== null) {
+      out += raw.slice(cursor, start) + cleaned + suffix;
+      cursor = rawEnd;
+      continue;
+    }
+    if (candidateParsesAsUrl(candidate)) {
+      out += raw.slice(cursor, rawEnd);
+      cursor = rawEnd;
+      continue;
+    }
+    const advance = Math.min(slashPos + 2, raw.length);
+    out += raw.slice(cursor, advance);
+    cursor = advance;
   }
   if (cursor < raw.length) out += raw.slice(cursor);
   return out;
 }
 
 /**
- * 扫描任意字符串（属性值/CSS `url(...)`/`style`/`srcset`/Markdown/HTML 文本）中的
- * 小红书公开链接与嵌套 URL：覆盖协议相对、实体/百分号编码 scheme、query/fragment、
- * 多级嵌套与 Markdown 括号/强调后缀；仅清洗 XHS 敏感参数或嵌套 URL 中的敏感参数，
- * 非 XHS 域名的合法 `xsec_token`/`utm_source` 与文末标点/强调原样保留。
+ * 扫描任意字符串中的小红书公开链接与嵌套 URL：覆盖协议相对、实体/百分号 scheme、
+ * 尾点/百分号/Unicode host、路径/query/fragment 嵌套、多级编码、分号分隔与合法
+ * query 字符；仅清洗 XHS/不确定 host 的敏感参数与嵌套 URL 中的敏感参数，保留
+ * 非 XHS 合法参数、Markdown 强调与句末标点。
  */
 export function scrubXhsUrlText(raw: string): string {
   return scrubXhsUrlTextDepth(raw, 0);
