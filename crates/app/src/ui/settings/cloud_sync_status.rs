@@ -36,6 +36,31 @@ pub(super) struct CloudStatusView {
     pub(super) button: Option<CloudStatusButton>,
 }
 
+/// 状态卡路由优先级：恢复中 → 授权失效 → 无活动凭据（一律重启需凭据）→ 已连接状态机。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloudStatusRoute {
+    Restoring,
+    NeedsAuth,
+    RestartNeedsCreds,
+    Active,
+}
+
+pub(crate) fn cloud_status_route(
+    restoring: bool,
+    active: bool,
+    last_error: Option<CloudSyncErrorCategory>,
+) -> CloudStatusRoute {
+    if restoring {
+        CloudStatusRoute::Restoring
+    } else if last_error == Some(CloudSyncErrorCategory::NeedsAuth) {
+        CloudStatusRoute::NeedsAuth
+    } else if !active {
+        CloudStatusRoute::RestartNeedsCreds
+    } else {
+        CloudStatusRoute::Active
+    }
+}
+
 fn pending_kind_label(kind: CloudSyncPendingKind) -> String {
     match kind {
         CloudSyncPendingKind::Article => ct("网页"),
@@ -69,15 +94,14 @@ fn pending_wait_reason(
     }
 }
 
-
 fn restart_needs_creds_status(
     profile: &CloudSyncPrefs,
     detail: Option<String>,
 ) -> CloudStatusView {
     let base = if profile.auto_sync {
-        ct("重启后需要重新输入凭据，已暂停联网。原自动同步意愿已保留，重新输入凭据并测试后会恢复并触发一次同步。")
+        ct("重启后需要重新输入凭据，已暂停联网。原自动同步意愿已保留，重新输入凭据并测试后会恢复并触发一次同步。本机内容与上次同步记录仍保留。")
     } else {
-        ct("重启后需要重新输入凭据，已暂停联网。原自动同步意愿为关闭，重新输入凭据后仍为手动同步。")
+        ct("重启后需要重新输入凭据，已暂停联网。原自动同步意愿为关闭，重新输入凭据后仍为手动同步。本机内容与上次同步记录仍保留。")
     };
     let desc = match detail {
         Some(detail) if !detail.trim().is_empty() => format!("{base}\n{detail}"),
@@ -142,33 +166,36 @@ fn blocked_status(blocked: usize, busy: bool) -> CloudStatusView {
 impl AppView {
     pub(super) fn cloud_dashboard_status(&self, profile: &CloudSyncPrefs, now_ms: i64) -> CloudStatusView {
         let active = self.cloud_sync.active_target.is_some();
-        let restoring = self.cloud_sync.credential_restoring && !active;
-        if restoring {
-            return CloudStatusView {
-                tone: CloudStatusTone::Busy,
-                title: ct("正在恢复凭据"),
-                desc: ct("正在从系统安全存储读取本图库凭据…"),
-                button: None,
-            };
-        }
-        if profile.last_error == Some(CloudSyncErrorCategory::NeedsAuth) {
-            return needs_auth_status(profile, self.cloud_sync.credential_notice.clone());
-        }
-        if profile.last_error == Some(CloudSyncErrorCategory::RestartNeedsCreds)
-            || (!active && profile.last_error.is_none())
-            || (!active && profile.last_error == Some(CloudSyncErrorCategory::SecureStoreFailed))
-        {
-            let detail = if !active
-                && profile.last_error == Some(CloudSyncErrorCategory::SecureStoreFailed)
-            {
-                self.cloud_sync
-                    .credential_notice
-                    .clone()
-                    .or_else(|| profile.last_error_message.clone())
-            } else {
-                None
-            };
-            return restart_needs_creds_status(profile, detail);
+        match cloud_status_route(
+            self.cloud_sync.credential_restoring,
+            active,
+            profile.last_error,
+        ) {
+            CloudStatusRoute::Restoring => {
+                return CloudStatusView {
+                    tone: CloudStatusTone::Busy,
+                    title: ct("正在恢复凭据"),
+                    desc: ct("正在从系统安全存储读取本图库凭据…"),
+                    button: None,
+                };
+            }
+            CloudStatusRoute::NeedsAuth => {
+                return needs_auth_status(profile, self.cloud_sync.credential_notice.clone());
+            }
+            CloudStatusRoute::RestartNeedsCreds => {
+                let detail = if profile.last_error
+                    == Some(CloudSyncErrorCategory::SecureStoreFailed)
+                {
+                    self.cloud_sync
+                        .credential_notice
+                        .clone()
+                        .or_else(|| profile.last_error_message.clone())
+                } else {
+                    profile.last_error_message.clone()
+                };
+                return restart_needs_creds_status(profile, detail);
+            }
+            CloudStatusRoute::Active => {}
         }
         let blocked_changes = self.cloud_sync.status.blocked_changes;
         if blocked_changes > 0 || profile.last_error == Some(CloudSyncErrorCategory::Blocked) {

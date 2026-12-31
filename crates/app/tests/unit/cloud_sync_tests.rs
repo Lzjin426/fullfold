@@ -384,9 +384,21 @@ fn cloud_sync_ui_contract_covers_library_merge_connected_and_errors() {
         "准备完成",
         "可继续使用。准备期间不会写入云端。",
         "cloud_sync_start_merge_preview",
+        "CLOUD_MERGE_VIEWPORT_H",
+        "set:conn:cloud:merge-scroll",
+        "set:conn:cloud:merge-footer",
+        ".overflow_y_scrollbar()",
+        "merge_preview_shell(header, body, footer)",
     ] {
         assert!(merge.contains(label), "合并界面缺少：{label}");
     }
+    assert!(
+        merge.matches("merge_preview_shell(header, body, footer)").count() >= 3,
+        "合并预览加载/错误/就绪态都应使用固定头尾+主体滚动布局"
+    );
+    assert!(merge.contains("fn merge_preview_shell("));
+    assert!(merge.contains(".child(header)"));
+    assert!(merge.contains(".child(footer)"));
 
     for label in [
         "cloud_sync_toggle_auto",
@@ -822,7 +834,7 @@ fn blocked_status_card_is_shown_whenever_status_has_blocked_changes_and_busy_dis
     assert!(status.contains("enabled: !busy"));
     assert!(status.contains("action: Some(CloudStatusAction::RetryBlocked)"));
     let needs_auth_at = status
-        .find("profile.last_error == Some(CloudSyncErrorCategory::NeedsAuth)")
+        .find("last_error == Some(CloudSyncErrorCategory::NeedsAuth)")
         .expect("授权失效优先分支");
     let blocked_at = status
         .find("if blocked_changes > 0 || profile.last_error == Some(CloudSyncErrorCategory::Blocked)")
@@ -835,4 +847,99 @@ fn blocked_status_card_is_shown_whenever_status_has_blocked_changes_and_busy_dis
     assert!(onboarding.contains(".child(cloud_stepper(&p, s, 2))"));
     assert!(onboarding.contains(".child(scroll_body)"));
     assert!(onboarding.contains(".child(footer)"));
+}
+
+#[test]
+fn restart_needs_creds_route_has_priority_for_every_persisted_error_without_active_target() {
+    use crate::state::cloud_sync::CloudSyncErrorCategory::*;
+    use crate::ui::settings_modal::cloud_sync_status::{
+        CloudStatusRoute, cloud_status_route,
+    };
+    let restart_cases = [
+        None,
+        Some(Offline),
+        Some(RateLimited),
+        Some(Unknown),
+        Some(PermissionDenied),
+        Some(SpaceFull),
+        Some(Blocked),
+        Some(CreateInterrupted),
+        Some(SecureStoreFailed),
+        Some(RestartNeedsCreds),
+    ];
+    for category in restart_cases {
+        assert_eq!(
+            cloud_status_route(false, false, category),
+            CloudStatusRoute::RestartNeedsCreds,
+            "无 active_target 时 {category:?} 必须显示重启需凭据卡"
+        );
+    }
+    assert_eq!(
+        cloud_status_route(false, false, Some(NeedsAuth)),
+        CloudStatusRoute::NeedsAuth,
+        "授权失效保留独立卡片"
+    );
+    for category in [None, Some(NeedsAuth), Some(Offline)] {
+        assert_eq!(
+            cloud_status_route(true, false, category),
+            CloudStatusRoute::Restoring,
+            "恢复凭据优先于其它状态"
+        );
+        assert_eq!(
+            cloud_status_route(true, true, category),
+            CloudStatusRoute::Restoring,
+            "恢复凭据优先于已连接状态"
+        );
+    }
+    assert_eq!(
+        cloud_status_route(false, true, Some(NeedsAuth)),
+        CloudStatusRoute::NeedsAuth
+    );
+    for category in [
+        None,
+        Some(Offline),
+        Some(RateLimited),
+        Some(Unknown),
+        Some(PermissionDenied),
+        Some(SpaceFull),
+        Some(Blocked),
+        Some(CreateInterrupted),
+        Some(SecureStoreFailed),
+        Some(RestartNeedsCreds),
+    ] {
+        assert_eq!(
+            cloud_status_route(false, true, category),
+            CloudStatusRoute::Active,
+            "有 active_target 时 {category:?} 仍走已连接状态机"
+        );
+    }
+    let status = include_str!("../../src/ui/settings/cloud_sync_status.rs");
+    let restart_fn = status
+        .split_once("fn restart_needs_creds_status")
+        .expect("重启需凭据卡")
+        .1
+        .split_once("fn needs_auth_status")
+        .expect("重启需凭据卡结束")
+        .0;
+    assert!(restart_fn.contains("CloudStatusAction::Reconnect"));
+    assert!(restart_fn.contains("重新填写凭据"));
+    assert!(restart_fn.contains("本机内容与上次同步记录仍保留"));
+    for forbidden in [
+        "CloudStatusAction::SyncNow",
+        "CloudStatusAction::RetryBlocked",
+        "CloudStatusAction::RetrySecure",
+        "立即同步",
+        "已联网，重试",
+        "继续同步",
+        "重试失败项",
+        "释放空间后重试",
+        "重新检查权限",
+    ] {
+        assert!(
+            !restart_fn.contains(forbidden),
+            "重启需凭据卡不得提供无效重试入口：{forbidden}"
+        );
+    }
+    assert!(status.contains("CloudStatusRoute::RestartNeedsCreds =>"));
+    assert!(status.contains("match cloud_status_route("));
 }
