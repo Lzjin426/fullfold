@@ -1544,17 +1544,15 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
 }
 
 fn parse_propstat_status(status: &str) -> Option<u16> {
-    let status = status.trim_ascii();
-    if status.contains(['\r', '\n']) {
-        return None;
-    }
-    let mut fields = status.split_ascii_whitespace();
-    let (major, minor) = fields.next()?.strip_prefix("HTTP/")?.split_once('.')?;
-    let code = fields.next()?;
-    if code.len() != 3
-        || ![major, minor, code]
-            .into_iter()
-            .all(|field| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit()))
+    let (version, rest) = status.strip_prefix("HTTP/")?.split_once(' ')?;
+    // RFC 9112 要求状态码后的 SP，即使省略 reason-phrase。
+    let (code, reason) = rest.split_once(' ')?;
+    if !matches!(version.as_bytes(), [b'0'..=b'9', b'.', b'0'..=b'9'])
+        || code.len() != 3
+        || !code.bytes().all(|byte| byte.is_ascii_digit())
+        || !reason
+            .bytes()
+            .all(|byte| matches!(byte, b'\t' | b' '..=b'~' | 0x80..=0xff))
     {
         return None;
     }

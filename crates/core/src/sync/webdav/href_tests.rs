@@ -248,6 +248,8 @@ fn propfind_xml_requires_success_in_the_propstat_that_contains_resourcetype() {
         (collection, ""),
         (file, "<status>HTTP/1.1 unknown</status>"),
         (file, "<status>NOT-HTTP 200 OK</status>"),
+        (collection, "<status>HTTP/01.1 200 OK</status>"),
+        (collection, "<status>HTTP/1.10 200 OK</status>"),
         (file, "<status>HTTP/1.1 0200 OK</status>"),
         (
             file,
@@ -281,4 +283,31 @@ fn propfind_xml_uses_the_confirmed_type_alongside_unrelated_property_failures() 
     let entries = parse_multistatus(xml).unwrap();
     assert_eq!(entries.len(), 1);
     assert!(entries[0].is_collection);
+}
+
+#[test]
+fn propstat_status_requires_exact_http_status_line_syntax() {
+    for (line, code) in [
+        ("HTTP/1.1 200 OK", 200),
+        ("HTTP/1.0 204 ", 204),
+        ("HTTP/1.1 403 Forbidden", 403),
+    ] {
+        assert_eq!(parse_propstat_status(line), Some(code), "{line:?}");
+    }
+    for line in [
+        "HTTP/01.1 200 OK",
+        "HTTP/1.10 200 OK",
+        "HTTP/1.1 20 OK",
+        "HTTP/1.1 2000 OK",
+        "HTTP/1.1200 OK",
+        "HTTP/1.1 200OK",
+        "HTTP/1.1 200",
+        "HTTP/1.1\t200 OK",
+        "HTTP/1.1  200 OK",
+        "HTTP/1.1 200\tOK",
+        "HTTP/1.1 200 O\u{7f}K",
+        "HTTP/1.1 200 OK\n",
+    ] {
+        assert_eq!(parse_propstat_status(line), None, "{line:?}");
+    }
 }
