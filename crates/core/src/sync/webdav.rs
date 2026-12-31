@@ -42,6 +42,8 @@ const MAX_LIST_ITEMS: usize = 100_000;
 const MAX_LIST_COLLECTIONS: usize = 10_000;
 const LOCK_VERSION_PREFIX: &str = "lock-sha256:";
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>"#;
+const PROPFIND_MISSING_TARGET: &str = "PROPFIND 响应缺少目标资源自身条目";
+const PROPFIND_NOT_COLLECTION: &str = "PROPFIND 响应中的目标资源不是集合";
 const LOCK_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner><D:href>fullfold-sync</D:href></D:owner></D:lockinfo>"#;
 
 /// WebDAV 目标目录检查结果（只读）。
@@ -283,26 +285,27 @@ impl WebDavStorage {
         self
     }
 
-    /// 只读连接测试：仅发 PROPFIND Depth:0，不创建目录或对象。
-    pub fn test_connection(&self) -> Result<()> {
-        let headers = vec![
-            ("Depth".to_string(), "0".to_string()),
-            ("Content-Type".to_string(), XML_CONTENT_TYPE.to_string()),
-        ];
-        let response = self.request_retry(
+    fn propfind(&self, url: &str, depth: &str) -> Result<DavResponse> {
+        self.request_retry(
             "PROPFIND",
-            &self.base_url_text,
-            &headers,
+            url,
+            &[
+                ("Depth".to_string(), depth.to_string()),
+                ("Content-Type".to_string(), XML_CONTENT_TYPE.to_string()),
+            ],
             Some(PROPFIND_BODY.as_bytes()),
             PROPFIND_MAX_BYTES,
-        )?;
+        )
+    }
+
+    /// 只读连接测试：PROPFIND Depth:0 必须确认请求的目标本身是集合。
+    pub fn test_connection(&self) -> Result<()> {
+        let response = self.propfind(&self.base_url_text, "0")?;
         match response.status {
-            200 | 207 => {
-                for entry in parse_multistatus(&response.body)? {
-                    self.href_to_relative_path(&self.base_url, &entry.href)?;
-                }
-                Ok(())
-            }
+            200 | 207 => match self.base_collection_state(&response.body)? {
+                WebDavDirectoryState::Empty | WebDavDirectoryState::NonEmpty => Ok(()),
+                _ => Err(CoreError::Corrupt(PROPFIND_NOT_COLLECTION.to_string())),
+            },
             404 => Err(CoreError::Io(std::io::Error::other(
                 "WebDAV 远端目录不存在（404），连接测试不会自动创建目录".to_string(),
             ))),
@@ -312,37 +315,28 @@ impl WebDavStorage {
 
     /// 只读检查目标集合（当前 `base_url` 指向同步目录本身）：不创建目录、不写对象。
     pub(crate) fn inspect_base_collection(&self) -> Result<WebDavDirectoryState> {
-        let headers = vec![
-            ("Depth".to_string(), "1".to_string()),
-            ("Content-Type".to_string(), XML_CONTENT_TYPE.to_string()),
-        ];
-        let response = self.request_retry(
-            "PROPFIND",
-            &self.base_url_text,
-            &headers,
-            Some(PROPFIND_BODY.as_bytes()),
-            PROPFIND_MAX_BYTES,
-        )?;
+        let response = self.propfind(&self.base_url_text, "1")?;
         match response.status {
             404 => Ok(WebDavDirectoryState::Missing),
-            200 | 207 => {
-                let mut self_collection: Option<bool> = None;
-                let mut has_child = false;
-                for entry in parse_multistatus(&response.body)? {
-                    match self.href_to_relative_path(&self.base_url, &entry.href)? {
-                        None => self_collection = Some(entry.is_collection),
-                        Some(_) => has_child = true,
-                    }
-                }
-                if self_collection == Some(false) {
-                    Ok(WebDavDirectoryState::File)
-                } else if has_child {
-                    Ok(WebDavDirectoryState::NonEmpty)
-                } else {
-                    Ok(WebDavDirectoryState::Empty)
-                }
-            }
+            200 | 207 => self.base_collection_state(&response.body),
             status => Err(self.status_error("检查目录", status)),
+        }
+    }
+
+    fn base_collection_state(&self, body: &[u8]) -> Result<WebDavDirectoryState> {
+        let mut self_collection = None;
+        let mut has_child = false;
+        for entry in parse_multistatus(body)? {
+            match self.href_to_relative_path(&self.base_url, &entry.href)? {
+                None => self_collection = Some(entry.is_collection),
+                Some(_) => has_child = true,
+            }
+        }
+        match self_collection {
+            None => Err(CoreError::Corrupt(PROPFIND_MISSING_TARGET.to_string())),
+            Some(false) => Ok(WebDavDirectoryState::File),
+            Some(true) if has_child => Ok(WebDavDirectoryState::NonEmpty),
+            Some(true) => Ok(WebDavDirectoryState::Empty),
         }
     }
 
@@ -803,10 +797,6 @@ impl WebDavStorage {
         let mut visited = BTreeSet::new();
         let mut queue = VecDeque::new();
         queue.push_back(start_collection.to_string());
-        let headers = vec![
-            ("Depth".to_string(), "1".to_string()),
-            ("Content-Type".to_string(), XML_CONTENT_TYPE.to_string()),
-        ];
         while let Some(collection) = queue.pop_front() {
             if !visited.insert(collection.clone()) {
                 continue;
@@ -817,13 +807,7 @@ impl WebDavStorage {
                 ));
             }
             let url = self.collection_url(&collection);
-            let response = self.request_retry(
-                "PROPFIND",
-                &url,
-                &headers,
-                Some(PROPFIND_BODY.as_bytes()),
-                PROPFIND_MAX_BYTES,
-            )?;
+            let response = self.propfind(&url, "1")?;
             match response.status {
                 404 => continue,
                 207 | 200 => {}
@@ -831,10 +815,21 @@ impl WebDavStorage {
             }
             let request_url = Url::parse(&url)
                 .map_err(|error| CoreError::Corrupt(format!("PROPFIND 请求地址非法：{error}")))?;
+            let mut found_collection = false;
             for entry in parse_multistatus(&response.body)? {
-                let Some(key) = self.href_to_relative_path(&request_url, &entry.href)? else {
+                let key = self
+                    .href_to_relative_path(&request_url, &entry.href)?
+                    .unwrap_or_default();
+                if key == collection {
+                    if !entry.is_collection {
+                        return Err(CoreError::Corrupt(PROPFIND_NOT_COLLECTION.to_string()));
+                    }
+                    found_collection = true;
                     continue;
-                };
+                }
+                if key.is_empty() {
+                    continue;
+                }
                 validate_key(&key)?;
                 if entry.is_collection {
                     if !visited.contains(&key) {
@@ -848,6 +843,9 @@ impl WebDavStorage {
                     }
                     results.insert(key);
                 }
+            }
+            if !found_collection {
+                return Err(CoreError::Corrupt(PROPFIND_MISSING_TARGET.to_string()));
             }
         }
         Ok(results
@@ -1396,56 +1394,40 @@ fn normalize_lock_token(raw: &str) -> Option<String> {
 
 fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
     let mut reader = Reader::from_reader(xml);
-    let mut buf = Vec::new();
+    reader.config_mut().expand_empty_elements = true;
+    let missing_href = || CoreError::Corrupt("WebDAV 多状态响应的 href 缺失或为空".to_string());
     let mut entries = Vec::new();
     let mut current: Option<DavEntry> = None;
     let mut in_href = false;
+    let mut depth = 0;
     let mut saw_root = false;
     let mut closed_root = false;
     loop {
-        match reader.read_event_into(&mut buf) {
+        match reader.read_event() {
             Ok(Event::Start(element)) => {
-                let name = element.local_name();
-                match name.as_ref() {
-                    b"multistatus" => saw_root = true,
-                    b"response" => {
-                        if current.is_some() {
-                            return Err(CoreError::Corrupt(
-                                "WebDAV 多状态响应结构非法".to_string(),
-                            ));
-                        }
+                depth += 1;
+                match (element.local_name().as_ref(), depth, current.as_mut()) {
+                    (b"multistatus", 1, _) => saw_root = true,
+                    (b"response", 2, None) if saw_root => {
                         current = Some(DavEntry::default());
                     }
-                    b"href"
-                        if current.as_ref().is_some_and(|entry| entry.href.is_empty())
-                            && !in_href =>
-                    {
-                        in_href = true;
+                    (b"response", _, _) => {
+                        return Err(CoreError::Corrupt(
+                            "WebDAV 多状态响应结构非法".to_string(),
+                        ));
                     }
-                    b"collection" if current.is_some() => {
-                        if let Some(entry) = current.as_mut() {
-                            entry.is_collection = true;
-                        }
+                    // 资源地址是 response 的直接子节点，location/href 等嵌套地址不能代替它。
+                    (b"href", 3, Some(entry)) if entry.href.is_empty() => in_href = true,
+                    (b"href", 3, Some(_)) => {
+                        return Err(CoreError::Corrupt(
+                            "WebDAV 多状态响应包含多个资源 href".to_string(),
+                        ));
                     }
+                    (b"collection", _, Some(entry)) => entry.is_collection = true,
                     _ => {}
                 }
             }
-            Ok(Event::Empty(element)) => {
-                let name = element.local_name();
-                match name.as_ref() {
-                    b"multistatus" => {
-                        saw_root = true;
-                        closed_root = true;
-                    }
-                    b"collection" if current.is_some() => {
-                        if let Some(entry) = current.as_mut() {
-                            entry.is_collection = true;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Event::Text(text)) if in_href => {
+            Ok(Event::Text(text)) if in_href && depth == 3 => {
                 let decoded = text.unescape().map_err(|error| {
                     CoreError::Corrupt(format!("WebDAV 多状态文本非法：{error}"))
                 })?;
@@ -1453,7 +1435,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
                     entry.href.push_str(&decoded);
                 }
             }
-            Ok(Event::CData(cdata)) if in_href => {
+            Ok(Event::CData(cdata)) if in_href && depth == 3 => {
                 if let Some(entry) = current.as_mut() {
                     let decoded = std::str::from_utf8(&cdata).map_err(|error| {
                         CoreError::Corrupt(format!("WebDAV 多状态文本非法：{error}"))
@@ -1464,17 +1446,26 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
             Ok(Event::End(element)) => {
                 let name = element.local_name();
                 match name.as_ref() {
-                    b"href" => in_href = false,
-                    b"response" => {
-                        if let Some(entry) = current.take() {
-                            if !entry.href.is_empty() {
-                                entries.push(entry);
-                            }
+                    b"href" if in_href && depth == 3 => {
+                        in_href = false;
+                        if current
+                            .as_ref()
+                            .is_some_and(|entry| entry.href.trim().is_empty())
+                        {
+                            return Err(missing_href());
                         }
                     }
-                    b"multistatus" => closed_root = true,
+                    b"response" => {
+                        let entry = current.take().ok_or_else(&missing_href)?;
+                        if entry.href.is_empty() {
+                            return Err(missing_href());
+                        }
+                        entries.push(entry);
+                    }
+                    b"multistatus" if depth == 1 => closed_root = true,
                     _ => {}
                 }
+                depth -= 1;
             }
             Ok(Event::Eof) => break,
             Err(error) => {
@@ -1484,9 +1475,8 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
             }
             _ => {}
         }
-        buf.clear();
     }
-    if !saw_root || !closed_root {
+    if !closed_root {
         return Err(CoreError::Corrupt(
             "WebDAV 多状态响应不完整或被截断".to_string(),
         ));

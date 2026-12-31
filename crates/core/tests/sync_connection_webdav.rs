@@ -17,7 +17,7 @@ use fullfold_core::sync::{LocalDirStorage, SyncStorage};
 use fullfold_core::{
     classify_cloud_sync_error, Backend, CaptureArticle, CaptureKind, CapturePayload,
     CaptureSource, CloudSyncAction, CloudSyncDirectoryState, CloudSyncErrorKind,
-    CloudSyncProvider, CloudSyncTarget, Fullfold,
+    CloudSyncProvider, CloudSyncTarget, CoreError, Fullfold,
 };
 
 #[derive(Debug, Clone)]
@@ -579,7 +579,10 @@ fn webdav_propfind_accepts_collection_without_trailing_slash_at_both_depths() {
                 propfind_collection(&[("/dav/test/nested/", true), ("item%5F1.json", false)]),
             ),
             ("PROPFIND", "/dav/test/foreign/", Some("1")) => {
-                MockResponse::new(207).body(propfind_collection(&[("item%201.json", false)]))
+                MockResponse::new(207).body(propfind_collection(&[
+                    ("/dav/test/foreign/", true),
+                    ("item%201.json", false),
+                ]))
             }
             ("GET", "/dav/test/nested/item_1.json", None) => MockResponse::new(200).body(b"{}"),
             _ => MockResponse::new(404),
@@ -607,17 +610,70 @@ fn webdav_propfind_rejects_out_of_scope_hrefs_for_every_reader() {
         }
         _ => MockResponse::new(404),
     });
+    assert_propfind_rejected_by_all_readers(&server, "越界");
+}
+
+#[test]
+fn webdav_propfind_rejects_empty_or_missing_hrefs_for_every_reader() {
+    for response in [
+        "<response><href/></response>",
+        "<response><href></href></response>",
+        "<response><href> </href></response>",
+        "<response></response>",
+        "<response/>",
+        "<response><location><href>/dav/test/</href></location></response>",
+    ] {
+        let body = format!(
+            r#"<multistatus xmlns="DAV:"><response><href>/dav/test</href><propstat><prop><resourcetype><collection/></resourcetype></prop></propstat></response>{response}</multistatus>"#
+        );
+        let server = MockServer::start(move |request| match request.method.as_str() {
+            "PROPFIND" => MockResponse::new(207).body(body.clone()),
+            _ => MockResponse::new(404),
+        });
+        assert_propfind_rejected_by_all_readers(&server, "href 缺失或为空");
+    }
+}
+
+#[test]
+fn webdav_propfind_requires_the_requested_resource_at_both_depths() {
+    let server = MockServer::start(|request| match (request.method.as_str(), request.path.as_str()) {
+        ("PROPFIND", "/dav/test/") => MockResponse::new(207)
+            .body(propfind_collection(&[("/dav/test/nested/", true)])),
+        ("PROPFIND", "/dav/test/nested/") => MockResponse::new(207)
+            .body(propfind_collection(&[("/dav/test/", true), ("item.json", false)])),
+        ("PROPFIND", "/dav/test/file/") => {
+            MockResponse::new(207).body(propfind_collection(&[("/dav/test/file", false)]))
+        }
+        _ => MockResponse::new(404),
+    });
+    assert_propfind_rejected_by_all_readers(&server, "缺少目标资源");
+    let storage = WebDavStorage::new(&server.endpoint("/dav/test/"), "", "").unwrap();
+    assert!(matches!(
+        storage.list("nested/"), Err(CoreError::Corrupt(message)) if message.contains("缺少目标资源")
+    ));
+    assert!(matches!(
+        storage.list("file/"), Err(CoreError::Corrupt(message)) if message.contains("不是集合")
+    ));
+    let file = WebDavStorage::new(&server.endpoint("/dav/test/file/"), "", "").unwrap();
+    assert!(matches!(
+        file.test_connection(), Err(CoreError::Corrupt(message)) if message.contains("不是集合")
+    ));
+}
+
+fn assert_propfind_rejected_by_all_readers(server: &MockServer, reason: &str) {
     let root = tempfile::tempdir().unwrap();
     let lib = Fullfold::open(root.path().join("lib")).unwrap();
     let storage = WebDavStorage::new(&server.endpoint("/dav/test/"), "", "").unwrap();
     let errors = [
         storage.test_connection().unwrap_err(),
-        lib.cloud_sync_inspect(&webdav_target(&server, "test"))
+        lib.cloud_sync_inspect(&webdav_target(server, "test"))
             .unwrap_err(),
         storage.list("").unwrap_err(),
     ];
     assert!(
-        errors.iter().all(|error| error.to_string().contains("越界")),
+        errors.iter().all(|error| {
+            matches!(error, CoreError::Corrupt(message) if message.contains(reason))
+        }),
         "{errors:?}"
     );
 }
