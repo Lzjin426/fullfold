@@ -118,6 +118,11 @@ impl AppView {
             self.window_controls.settings_conn_manage = None;
             self.cloud_sync.confirm_action = None;
             self.cloud_sync.confirm_disconnect = false;
+            self.cloud_sync.confirm_create = false;
+            self.cloud_sync.confirm_join = false;
+            self.cloud_sync.confirm_change_account = false;
+            self.cloud_sync.confirm_disable_secure = false;
+            self.cloud_sync.reconnect_confirm_secure = false;
             self.storage.confirm = None; self.storage.video_manager.close();
         }
         self.open_settings(tab, cx);
@@ -159,6 +164,11 @@ impl AppView {
         self.window_controls.settings_conn_manage = None;
         self.cloud_sync.confirm_action = None;
         self.cloud_sync.confirm_disconnect = false;
+        self.cloud_sync.confirm_create = false;
+        self.cloud_sync.confirm_join = false;
+        self.cloud_sync.confirm_change_account = false;
+        self.cloud_sync.confirm_disable_secure = false;
+        self.cloud_sync.reconnect_confirm_secure = false;
         self.window_controls.settings_ime_esc_consumed.set(false);
         self.window_controls
             .shortcut_search
@@ -206,11 +216,21 @@ impl AppView {
             self.cancel_storage_confirm(window, cx);
             return;
         }
-        let has_cloud_confirm =
-            self.cloud_sync.confirm_action.is_some() || self.cloud_sync.confirm_disconnect;
+        let has_cloud_confirm = self.cloud_sync.confirm_action.is_some()
+            || self.cloud_sync.confirm_disconnect
+            || self.cloud_sync.confirm_create
+            || self.cloud_sync.confirm_join
+            || self.cloud_sync.confirm_change_account
+            || self.cloud_sync.confirm_disable_secure
+            || self.cloud_sync.reconnect_confirm_secure;
         if crate::state::cloud_sync::cloud_sync_escape_cancels(composing, has_cloud_confirm) {
             self.cloud_sync.confirm_action = None;
             self.cloud_sync.confirm_disconnect = false;
+            self.cloud_sync.confirm_create = false;
+            self.cloud_sync.confirm_join = false;
+            self.cloud_sync.confirm_change_account = false;
+            self.cloud_sync.confirm_disable_secure = false;
+            self.cloud_sync.reconnect_confirm_secure = false;
             cx.notify();
             return;
         }

@@ -1,18 +1,221 @@
-//! 设置 → 云同步：WebDAV / S3 连接、只读测试、确认后创建/加入、状态、自动同步与冲突原稿。
+//! 设置 → 云同步：页面路由、共享块（同步范围、步骤条、时间/大小格式）、输入框与状态文案。
 
 use fullfold_core::{CloudSyncAction, CloudSyncProgress, CloudSyncProvider};
 use gpui_kit::component::input::{Input, InputState};
 
+use crate::palette::{Palette, mix};
+use crate::state::cloud_sync::{CloudSyncPage, CloudSyncState};
+
 use super::rows::*;
-use super::translation::{field_control_inset, field_line};
 use super::*;
 use crate::state::cloud_sync::CloudSyncInputs;
 
-fn cloud_page(s: &SettingsStyle, rows: Vec<Div>) -> Div {
+/// 动态中文辅助：新文案不新增静态词典 key。
+pub(super) fn ct(text: &'static str) -> String {
+    crate::i18n::t(text).to_string()
+}
+
+pub(super) fn ctf(template: &'static str, pairs: &[(&'static str, String)]) -> String {
+    crate::i18n::tf(template, pairs)
+}
+
+pub(super) fn cloud_now_ms() -> i64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub(super) fn format_cloud_time(ms: i64) -> String {
+    let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms) else {
+        return ms.to_string();
+    };
+    let local = dt.with_timezone(&chrono::Local);
+    let today = chrono::Local::now().date_naive();
+    if local.date_naive() == today {
+        format!("今天 {}", local.format("%H:%M"))
+    } else {
+        local.format("%Y-%m-%d %H:%M").to_string()
+    }
+}
+
+pub(super) fn format_cloud_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    let value = bytes as f64;
+    if value >= MB {
+        format!("{:.1} MB", value / MB)
+    } else if value >= KB {
+        format!("{:.1} KB", value / KB)
+    } else {
+        format!("{bytes} 字节")
+    }
+}
+
+pub(super) fn cloud_progress_text(progress: &CloudSyncProgress) -> String {
+    match progress {
+        CloudSyncProgress::Connecting => ct("正在验证连接并准备同步…"),
+        CloudSyncProgress::Pulling => ct("正在拉取云端变更…"),
+        CloudSyncProgress::Pushing { batch } => ctf(
+            "正在上传本地变更（第 {} 批）…",
+            &[("0", format!("{}", batch + 1))],
+        ),
+        CloudSyncProgress::RetryingBlocked => ct("正在重试被隔离的超限条目…"),
+    }
+}
+
+pub(super) fn cloud_action_label(action: CloudSyncAction) -> String {
+    match action {
+        CloudSyncAction::Create => ct("正在创建云端图库…"),
+        CloudSyncAction::Join => ct("正在加入已有云端图库…"),
+        CloudSyncAction::SyncNow => ct("正在连接并同步…"),
+        CloudSyncAction::RetryBlocked => ct("正在重试失败项…"),
+    }
+}
+
+/// 已连接页与确认卡共用的远端位置描述（不含账号、密码、密钥或令牌）。
+pub(super) fn cloud_remote_location(
+    provider: CloudSyncProvider,
+    endpoint: &str,
+    bucket: &str,
+    region: &str,
+    prefix: &str,
+) -> String {
+    match provider {
+        CloudSyncProvider::WebDav => ctf(
+            "WebDAV 网盘 · {} · 目录 {}",
+            &[("0", endpoint.to_string()), ("1", prefix.to_string())],
+        ),
+        CloudSyncProvider::S3 => ctf(
+            "S3 · {} · 桶 {} · 区域 {} · 前缀 {}",
+            &[
+                ("0", endpoint.to_string()),
+                ("1", bucket.to_string()),
+                ("2", region.to_string()),
+                ("3", prefix.to_string()),
+            ],
+        ),
+    }
+}
+
+pub(super) fn provider_label(provider: CloudSyncProvider) -> String {
+    match provider {
+        CloudSyncProvider::WebDav => ct("WebDAV 网盘"),
+        CloudSyncProvider::S3 => ct("S3 兼容对象存储"),
+    }
+}
+
+pub(super) fn cloud_page_stack() -> Div {
+    v_flex().w_full().min_w(px(0.)).gap(px(14.)).pt(px(2.))
+}
+
+pub(super) fn cloud_stepper(p: &Palette, s: &SettingsStyle, current: u8) -> Div {
+    let steps = ["1 连接方式", "2 测试连接", "3 选择图库"];
+    let mut row = h_flex().items_center().gap(px(6.));
+    for (index, label) in steps.into_iter().enumerate() {
+        if index > 0 {
+            row = row.child(icon_el(IconName::ChevronRight, 11., s.text3));
+        }
+        let step = (index + 1) as u8;
+        let active = step == current;
+        row = row.child(
+            div()
+                .text_size(px(11.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active { p.accent } else { s.text2 })
+                .child(ct(label)),
+        );
+    }
+    h_flex().w_full().justify_end().child(row)
+}
+
+pub(super) fn cloud_icon_tile(
+    p: &Palette,
+    _s: &SettingsStyle,
+    icon: IconName,
+    size: f32,
+) -> Div {
+    div()
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+        .rounded(px(10.))
+        .bg(p.accent_soft)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon_el(icon, (size * 0.52).max(14.), p.accent))
+}
+
+pub(super) fn cloud_note(s: &SettingsStyle, text: impl Into<String>) -> Div {
+    div()
+        .w_full()
+        .min_w(px(0.))
+        .whitespace_normal()
+        .text_size(px(12.))
+        .line_height(relative(1.45))
+        .text_color(s.text2)
+        .child(text.into())
+}
+
+pub(super) fn cloud_danger(s: &SettingsStyle, text: impl Into<String>) -> Div {
+    div()
+        .w_full()
+        .min_w(px(0.))
+        .whitespace_normal()
+        .text_size(px(12.))
+        .line_height(relative(1.45))
+        .text_color(s.danger)
+        .child(text.into())
+}
+
+pub(super) fn cloud_good(s: &SettingsStyle, text: impl Into<String>) -> Div {
+    div()
+        .w_full()
+        .min_w(px(0.))
+        .whitespace_normal()
+        .text_size(px(12.))
+        .line_height(relative(1.45))
+        .text_color(s.ok_dot)
+        .child(text.into())
+}
+
+pub(super) fn cloud_strong(s: &SettingsStyle, text: impl Into<String>) -> Div {
+    div()
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(s.text_strong)
+        .child(text.into())
+}
+
+pub(super) fn cloud_heading(s: &SettingsStyle, text: impl Into<String>) -> Div {
+    div()
+        .text_size(px(15.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(s.text_strong)
+        .child(text.into())
+}
+
+pub(super) fn cloud_surface(s: &SettingsStyle) -> Div {
+    group_surface(s).w_full().min_w(px(0.))
+}
+
+pub(super) fn cloud_divider(s: &SettingsStyle) -> Div {
+    div().w_full().h(px(1.)).flex_shrink_0().bg(s.divider)
+}
+
+pub(super) fn cloud_confirm_card(s: &SettingsStyle) -> Div {
     v_flex()
-        .gap(px(SECTION_GAP))
-        .pt(px(4.))
-        .child(group_rows(s, rows))
+        .w_full()
+        .min_w(px(0.))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(s.control_bg)
+        .p(px(10.))
+        .gap(px(6.))
 }
 
 #[derive(Clone, Copy)]
@@ -26,10 +229,7 @@ enum CloudField {
     Token,
 }
 
-fn cloud_field_mut(
-    state: &mut crate::state::cloud_sync::CloudSyncState,
-    field: CloudField,
-) -> &mut String {
+fn cloud_field_mut(state: &mut CloudSyncState, field: CloudField) -> &mut String {
     match field {
         CloudField::Endpoint => &mut state.endpoint,
         CloudField::Bucket => &mut state.bucket,
@@ -41,56 +241,15 @@ fn cloud_field_mut(
     }
 }
 
-fn cloud_input_element(s: &SettingsStyle, input: &gpui_kit::Entity<InputState>) -> AnyElement {
+pub(super) fn cloud_input_element(
+    s: &SettingsStyle,
+    input: &gpui_kit::Entity<InputState>,
+    disabled: bool,
+) -> AnyElement {
     input_shell(s, ControlWidth::Auto)
         .w_full()
-        .child(Input::new(input).appearance(false))
+        .child(Input::new(input).appearance(false).disabled(disabled))
         .into_any_element()
-}
-
-pub(super) fn cloud_progress_text(progress: &CloudSyncProgress) -> String {
-    match progress {
-        CloudSyncProgress::Connecting => crate::i18n::t("正在验证连接并准备同步…").to_string(),
-        CloudSyncProgress::Pulling => crate::i18n::t("正在拉取云端变更…").to_string(),
-        CloudSyncProgress::Pushing { batch } => crate::i18n::tf(
-            "正在上传本地变更（第 {} 批）…",
-            &[("0", format!("{}", batch + 1))],
-        ),
-        CloudSyncProgress::RetryingBlocked => {
-            crate::i18n::t("正在重试被隔离的超限条目…").to_string()
-        }
-    }
-}
-
-pub(super) fn cloud_action_label(action: CloudSyncAction) -> String {
-    match action {
-        CloudSyncAction::Create => crate::i18n::t("创建云端图库").to_string(),
-        CloudSyncAction::Join => crate::i18n::t("加入已有云端图库").to_string(),
-        CloudSyncAction::SyncNow => crate::i18n::t("连接并同步").to_string(),
-        CloudSyncAction::RetryBlocked => crate::i18n::t("重试失败项").to_string(),
-    }
-}
-
-/// 确认与已连接摘要共用的远端位置描述（含 S3 桶、区域与前缀，避免确认错桶/错前缀）。
-pub(super) fn cloud_remote_location(
-    provider: CloudSyncProvider,
-    endpoint: &str,
-    bucket: &str,
-    region: &str,
-    prefix: &str,
-) -> String {
-    match provider {
-        CloudSyncProvider::WebDav => format!("WebDAV · {endpoint}"),
-        CloudSyncProvider::S3 => crate::i18n::tf(
-            "S3 · {} · 桶 {} · 区域 {} · 前缀 {}",
-            &[
-                ("0", endpoint.to_string()),
-                ("1", bucket.to_string()),
-                ("2", region.to_string()),
-                ("3", prefix.to_string()),
-            ],
-        ),
-    }
 }
 
 impl AppView {
@@ -121,13 +280,13 @@ impl AppView {
         let username_value = self.cloud_sync.username.clone();
         let secret_value = self.cloud_sync.secret.clone();
         let token_value = self.cloud_sync.session_token.clone();
-        let p_endpoint = crate::i18n::t("https://example.com/");
-        let p_bucket = crate::i18n::t("存储桶名称");
+        let p_endpoint = "https://example.com/dav/";
+        let p_bucket = "example-bucket";
         let p_region = "auto";
-        let p_prefix = "fullfold";
-        let p_username = crate::i18n::t("用户名 / Access Key ID");
-        let p_secret = crate::i18n::t("密码 / Secret Key");
-        let p_token = crate::i18n::t("会话令牌（可选）");
+        let p_prefix = "Fullfold";
+        let p_username = "example@example.com";
+        let p_secret = "example-password";
+        let p_token = "会话令牌（可选）";
         macro_rules! make_input {
             ($value:expr, $placeholder:expr, $masked:expr) => {{
                 let initial = $value;
@@ -168,9 +327,7 @@ impl AppView {
                 let slot = cloud_field_mut(&mut this.cloud_sync, field);
                 if *slot != value {
                     *slot = value;
-                    this.cloud_sync.test.result = None;
-                    this.cloud_sync.confirm_action = None;
-                    this.cloud_sync.confirm_disconnect = false;
+                    this.cloud_sync_invalidate_form_checks();
                     cx.notify();
                 }
             });
@@ -184,19 +341,38 @@ impl AppView {
             return;
         };
         let values = [
-            (inputs.endpoint, self.cloud_sync.endpoint.clone()),
-            (inputs.bucket, self.cloud_sync.bucket.clone()),
-            (inputs.region, self.cloud_sync.region.clone()),
-            (inputs.prefix, self.cloud_sync.prefix.clone()),
-            (inputs.username, self.cloud_sync.username.clone()),
-            (inputs.secret, self.cloud_sync.secret.clone()),
-            (inputs.session_token, self.cloud_sync.session_token.clone()),
+            (inputs.endpoint.clone(), self.cloud_sync.endpoint.clone()),
+            (inputs.bucket.clone(), self.cloud_sync.bucket.clone()),
+            (inputs.region.clone(), self.cloud_sync.region.clone()),
+            (inputs.prefix.clone(), self.cloud_sync.prefix.clone()),
+            (inputs.username.clone(), self.cloud_sync.username.clone()),
+            (inputs.secret.clone(), self.cloud_sync.secret.clone()),
+            (inputs.session_token.clone(), self.cloud_sync.session_token.clone()),
         ];
         for (input, value) in values {
             if input.read(cx).value() != value {
                 input.update(cx, |state, cx| state.set_value(value, window, cx));
             }
         }
+        let masked = !self.cloud_sync.show_secret;
+        inputs
+            .secret
+            .update(cx, |state, cx| state.set_masked(masked, window, cx));
+    }
+
+    pub(crate) fn cloud_toggle_secret_visibility(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cloud_sync.show_secret = !self.cloud_sync.show_secret;
+        let masked = !self.cloud_sync.show_secret;
+        if let Some(inputs) = self.cloud_sync.inputs.clone() {
+            inputs
+                .secret
+                .update(cx, |state, cx| state.set_masked(masked, window, cx));
+        }
+        cx.notify();
     }
 
     pub(super) fn cloud_hover_button(
@@ -217,260 +393,172 @@ impl AppView {
             }))
     }
 
-    fn cloud_confirm_block(
-        &self,
+    /// 同步范围折叠块（Home、SyncChoice 与已连接页共用同一事实说明，绝不出现提案或未决项）。
+    pub(super) fn cloud_scope_block(
+        &mut self,
         s: &SettingsStyle,
-        action: CloudSyncAction,
         cx: &mut Context<Self>,
     ) -> Div {
-        let lib = self.lib.as_ref();
-        let name = lib.map(|info| info.name.clone()).unwrap_or_default();
-        let id = lib.map(|info| info.id.clone()).unwrap_or_default();
-        let root = lib
-            .map(|info| info.root.display().to_string())
-            .unwrap_or_default();
-        let remote = cloud_remote_location(
-            self.cloud_sync.provider,
-            self.cloud_sync.endpoint.trim(),
-            self.cloud_sync.bucket.trim(),
-            self.cloud_sync.region.trim(),
-            self.cloud_sync.prefix.trim(),
-        );
-        let title = match action {
-            CloudSyncAction::Create => crate::i18n::t("确认创建云端图库"),
-            CloudSyncAction::Join => crate::i18n::t("确认加入已有云端图库"),
-            CloudSyncAction::SyncNow => crate::i18n::t("确认连接并同步"),
-            CloudSyncAction::RetryBlocked => crate::i18n::t("确认重试失败项"),
-        };
-        let scope = crate::i18n::t(
-            "范围：当前图库的全部条目元数据（标题、标签、文件夹/收藏夹等）、文章正文，以及条目目录内的非视频附件（封面、图片、配图与离线页面等）。普通视频原件和实况照片的伴生视频不会上传（视频仅同步元数据，实况静图按普通图片同步）。不包含只读外部图库、iCloud 照片、本机设置、凭据或同步缓存。",
-        );
-        let direction = match action {
-            CloudSyncAction::Create => crate::i18n::t(
-                "方向：双向同步。先合入云端已有内容，再把本机变更分批上传；若远端属于其他图库会拒绝，不覆盖。",
-            ),
-            CloudSyncAction::Join => crate::i18n::t(
-                "方向：加入已有云端图库并把云端内容拉取到当前空图库，不覆盖云端已有内容；若当前图库已有内容，会保留原图库并改用新建入口选择新的空位置下载云端图库；之后双向同步。",
-            ),
-            _ => crate::i18n::t(
-                "方向：双向同步。先拉取云端变更，再分批上传本机变更；冲突会保留双方原稿。",
-            ),
-        };
-        let cancel_id = "set:conn:cloud:confirm-cancel";
-        let confirm_id = "set:conn:cloud:confirm-ok";
-        let confirm_label = match action {
-            CloudSyncAction::Create => crate::i18n::t("确认创建").to_string(),
-            CloudSyncAction::Join => crate::i18n::t("确认加入").to_string(),
-            _ => crate::i18n::t("确认连接并同步").to_string(),
-        };
-        let text = |text: String| {
-            div()
-                .w_full()
-                .min_w(px(0.))
-                .whitespace_normal()
-                .text_size(px(11.5))
-                .line_height(relative(1.4))
-                .text_color(s.text2)
-                .child(text)
-        };
-        let mut block = v_flex()
+        let open = self.cloud_sync.scope_open;
+        let id = "set:conn:cloud:scope";
+        let hover = self.hover_value(id);
+        let bg = mix(s.group_bg, s.control_bg, hover);
+        let summary = h_flex()
+            .id(id)
             .w_full()
-            .rounded(px(CONTROL_RADIUS))
-            .bg(s.control_bg)
-            .p(px(10.))
-            .gap(px(5.))
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(s.text_strong)
-                    .child(title),
-            )
-            .child(text(crate::i18n::tf(
-                "图库：{}（ID {}）",
-                &[("0", name), ("1", id)],
-            )))
-            .child(text(crate::i18n::tf("位置：{}", &[("0", root)])))
-            .child(text(crate::i18n::tf("远端：{}", &[("0", remote)])))
-            .child(text(scope.to_string()))
-            .child(text(direction.to_string()));
-        if !self
-            .cloud_sync
-            .profile
-            .as_ref()
-            .is_some_and(|profile| profile.auto_sync)
-        {
-            block = block.child(text(
-                crate::i18n::t("自动同步默认保持关闭；连接成功后不会自动保存凭据，可由你选择允许系统安全保存后再手动开启自动同步。").to_string(),
-            ));
-        }
-        block.child(
-            h_flex()
-                .w_full()
-                .justify_end()
-                .gap(px(8.))
-                .child(
-                    self.cloud_hover_button(
-                        s,
-                        cancel_id,
-                        SettingsButtonKind::Ghost,
-                        crate::i18n::t("取消").to_string(),
-                        true,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.cloud_sync_cancel_confirm(cx);
-                    })),
-                )
-                .child(
-                    self.cloud_hover_button(
-                        s,
-                        confirm_id,
-                        SettingsButtonKind::Primary,
-                        confirm_label,
-                        true,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.cloud_sync_confirm_run(cx);
-                    })),
-                ),
-        )
-    }
-
-    fn cloud_test_row(&mut self, s: &SettingsStyle, cx: &mut Context<Self>) -> Div {
-        let can_test = self.cloud_sync.build_target().is_ok();
-        let pending = self.cloud_sync.test.pending;
-        let busy = self.cloud_sync.run.pending;
-        let id = "set:conn:cloud:test";
-        let label = if pending {
-            crate::i18n::t("测试中…").to_string()
-        } else {
-            crate::i18n::t("测试连接").to_string()
-        };
-        let mut row = h_flex()
-            .w_full()
+            .min_w(px(0.))
             .items_center()
-            .gap(px(8.))
-            .pl(px(field_control_inset()))
-            .pt(px(4.))
+            .gap(px(10.))
+            .py(px(11.))
+            .cursor_pointer()
+            .child(icon_el(IconName::Folder, 16., s.text2))
             .child(
-                self.cloud_hover_button(
-                    s,
-                    id,
-                    SettingsButtonKind::Secondary,
-                    label,
-                    can_test && !pending && !busy,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.cloud_sync_test_connection(cx);
-                })),
-            );
-        let result = self.cloud_sync.test.result.clone();
-        let text = if pending {
-            Some((crate::i18n::t("正在只读测试连接…").to_string(), s.text2))
-        } else {
-            match result {
-                Some(Ok(())) => Some((
-                    crate::i18n::t("连接成功（只读检查，未写入云端，未开启自动同步）").to_string(),
-                    s.ok_dot,
-                )),
-                Some(Err(error)) => Some((error, self.palette.danger)),
-                None => None,
-            }
-        };
-        if let Some((text, color)) = text {
-            row = row.child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w(px(0.))
-                    .whitespace_normal()
-                    .text_size(px(11.5))
-                    .line_height(relative(1.4))
-                    .text_color(color)
-                    .child(text),
-            );
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(s.text_strong)
+                            .child(ct("同步范围")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(relative(1.4))
+                            .text_color(s.text2)
+                            .child(ct("正文、图片和非视频附件会同步。")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(relative(1.4))
+                            .text_color(s.text2)
+                            .child(ct("视频只同步标题、封面和配图等信息，原件不同步。")),
+                    ),
+            )
+            .child(icon_el(
+                if open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                },
+                13.,
+                s.text3,
+            ))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.set_hover_target(id, if *hovered { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.cloud_sync.scope_open = !this.cloud_sync.scope_open;
+                cx.notify();
+            }));
+        let mut surface = v_flex()
+            .w_full()
+            .min_w(px(0.))
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .bg(bg)
+            .px(px(14.))
+            .child(summary);
+        if open {
+            surface = surface
+                .child(cloud_divider(s))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(6.))
+                        .py(px(11.))
+                        .child(cloud_strong(s, ct("双向同步")))
+                        .child(cloud_note(
+                            s,
+                            ct("标题、正文、标签、文件夹、收藏、图片、封面、配图、离线网页和其他非视频附件。"),
+                        ))
+                        .child(cloud_strong(s, ct("视频")))
+                        .child(cloud_note(
+                            s,
+                            ct("仅同步标题、封面、配图和附件元信息；普通视频原件与实况照片的伴生视频留在本机，实况静图按普通图片同步。来源有效时，另一台电脑可按需下载视频。"),
+                        ))
+                        .child(cloud_note(
+                            s,
+                            ct("不包含外部只读图库、iCloud 照片、本机设置、凭据和缓存。"),
+                        )),
+                );
         }
-        row
+        surface
     }
 
-    fn cloud_form_rows(
+    pub(super) fn cloud_option_card(
         &mut self,
-        window: &mut Window,
         s: &SettingsStyle,
+        id: &'static str,
+        icon: IconName,
+        title: String,
+        desc: String,
+        enabled: bool,
         cx: &mut Context<Self>,
-    ) -> Vec<Div> {
-        self.ensure_cloud_sync_inputs(window, cx);
-        let inputs = self.cloud_sync.inputs.clone().expect("云同步输入框已创建");
-        let provider = self.cloud_sync.provider;
-        let locked_provider = self.cloud_sync.profile.is_some();
-        let mut rows = Vec::new();
-        let mut seg = neutral_seg(s);
-        for (option, label, id) in [
-            (CloudSyncProvider::WebDav, "WebDAV", "set:conn:cloud:webdav"),
-            (CloudSyncProvider::S3, "S3", "set:conn:cloud:s3"),
-        ] {
-            let active = provider == option;
-            let hover = self.hover_value(id);
-            let mut control = neutral_seg_option(s, id, label, active, hover).on_hover(
-                cx.listener(move |this, hovered: &bool, _, cx| {
-                    this.set_hover_target(id, if *hovered { 1. } else { 0. });
-                    cx.notify();
-                }),
-            );
-            if !locked_provider {
-                control = control.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if this.cloud_sync.provider != option {
-                        this.cloud_sync.provider = option;
-                        this.cloud_sync.test.result = None;
-                        this.cloud_sync.confirm_action = None;
-                        this.cloud_sync.confirm_disconnect = false;
-                        cx.notify();
-                    }
-                }));
+    ) -> Stateful<Div> {
+        let hover = if enabled { self.hover_value(id) } else { 0.0 };
+        let bg = mix(s.group_bg, s.control_bg, hover);
+        let card = h_flex()
+            .id(id)
+            .w_full()
+            .min_w(px(0.))
+            .items_center()
+            .gap(px(12.))
+            .p(px(15.))
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .bg(bg)
+            .when(enabled, |d| d.cursor_pointer())
+            .when(!enabled, |d| d.opacity(0.55))
+            .child(icon_el(icon, 20., s.text2))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(s.text_strong)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w(px(0.))
+                            .whitespace_normal()
+                            .text_size(px(11.5))
+                            .line_height(relative(1.45))
+                            .text_color(s.text2)
+                            .child(desc),
+                    ),
+            )
+            .child(icon_el(IconName::ChevronRight, 15., s.text3));
+        card.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            if enabled {
+                this.set_hover_target(id, if *hovered { 1. } else { 0. });
+                cx.notify();
             }
-            seg = seg.child(control);
+        }))
+    }
+
+    pub(super) fn cloud_info_surface(&self, s: &SettingsStyle, lines: Vec<Div>) -> Div {
+        let mut surface = cloud_surface(s).px(px(12.)).py(px(10.)).gap(px(4.));
+        for line in lines {
+            surface = surface.child(line);
         }
-        rows.push(div().child(field_line(crate::i18n::t("同步方式"), s, seg)));
-        if locked_provider {
-            rows.push(div().pt(px(2.)).child(muted_note(
-                s,
-                crate::i18n::t("凭据默认仅保存在本次会话内存，不写入磁盘、图库或日志；关闭应用后需重新输入。连接成功后可由你选择允许系统安全保存，用于重启后自动同步。"),
-            )));
+        surface
+    }
+
+    pub(super) fn cloud_local_names(&self) -> (String, String) {
+        match self.lib.as_ref() {
+            Some(info) => (info.name.clone(), info.id.clone()),
+            None => (ct("当前图库"), String::new()),
         }
-        let endpoint_el = cloud_input_element(s, &inputs.endpoint);
-        rows.push(div().child(field_line(crate::i18n::t("服务地址"), s, endpoint_el)));
-        match provider {
-            CloudSyncProvider::WebDav => {
-                let user_el = cloud_input_element(s, &inputs.username);
-                let secret_el = cloud_input_element(s, &inputs.secret);
-                rows.push(div().child(field_line(crate::i18n::t("用户名（可选）"), s, user_el)));
-                rows.push(div().child(field_line(crate::i18n::t("密码"), s, secret_el)));
-            }
-            CloudSyncProvider::S3 => {
-                let bucket_el = cloud_input_element(s, &inputs.bucket);
-                let region_el = cloud_input_element(s, &inputs.region);
-                let prefix_el = cloud_input_element(s, &inputs.prefix);
-                let key_el = cloud_input_element(s, &inputs.username);
-                let secret_el = cloud_input_element(s, &inputs.secret);
-                let token_el = cloud_input_element(s, &inputs.session_token);
-                rows.push(div().child(field_line(crate::i18n::t("存储桶"), s, bucket_el)));
-                rows.push(div().child(field_line(crate::i18n::t("区域"), s, region_el)));
-                rows.push(div().child(field_line(crate::i18n::t("对象前缀"), s, prefix_el)));
-                rows.push(div().child(field_line("Access Key ID", s, key_el)));
-                rows.push(div().child(field_line("Secret Key", s, secret_el)));
-                rows.push(div().child(field_line(crate::i18n::t("会话令牌（可选）"), s, token_el)));
-            }
-        }
-        if !locked_provider {
-            rows.push(div().pt(px(2.)).child(muted_note(
-                s,
-                crate::i18n::t("凭据默认仅保存在本次会话内存，不写入磁盘、图库或日志；关闭应用后需重新输入。连接成功后可由你选择允许系统安全保存，用于重启后自动同步。"),
-            )));
-        }
-        rows.push(self.cloud_test_row(s, cx));
-        rows
     }
 
     pub(crate) fn render_settings_cloud_sync(
@@ -488,210 +576,20 @@ impl AppView {
         )
         .map(crate::i18n::t);
         if let Some(reason) = disabled {
-            return cloud_page(&s, vec![div().py(px(8.)).child(muted_note(&s, reason))]);
+            return cloud_page_stack().child(cloud_note(&s, reason));
         }
-        let connected = self.cloud_sync.is_connected();
-        let mut rows = Vec::new();
-        if connected {
-            rows.extend(self.cloud_connected_rows(&s, window, cx));
-        } else {
-            let profile = self.cloud_sync.profile.clone();
-            let active_none_with_profile = profile.is_some();
-            if !active_none_with_profile {
-                if self.cloud_sync.credential_deleting {
-                    rows.push(div().py(px(4.)).child(muted_note(
-                        &s,
-                        crate::i18n::t("正在移除系统安全存储中的本机凭据…"),
-                    )));
-                }
-                if let Some(error) = self.cloud_sync.credential_error.clone() {
-                    rows.push(
-                        div()
-                            .py(px(4.))
-                            .w_full()
-                            .min_w(px(0.))
-                            .whitespace_normal()
-                            .text_size(px(11.5))
-                            .line_height(relative(1.4))
-                            .text_color(p.danger)
-                            .child(error),
-                    );
-                }
-            }
-            if active_none_with_profile && self.cloud_sync.credential_restoring {
-                rows.push(div().py(px(4.)).child(muted_note(
-                    &s,
-                    crate::i18n::t("正在从系统安全存储读取本图库凭据…"),
-                )));
-                return cloud_page(&s, rows);
-            }
-            if active_none_with_profile {
-                if let Some(notice) = self.cloud_sync.credential_notice.clone() {
-                    rows.push(
-                        div()
-                            .py(px(4.))
-                            .w_full()
-                            .min_w(px(0.))
-                            .whitespace_normal()
-                            .text_size(px(11.5))
-                            .line_height(relative(1.4))
-                            .text_color(p.danger)
-                            .child(notice),
-                    );
-                }
-                rows.push(div().py(px(4.)).child(muted_note(
-                    &s,
-                    crate::i18n::t("凭据默认仅保存在本次会话内存，重新输入后才能继续同步。已保存的连接范围与图库不会改变。"),
-                )));
-                if profile.as_ref().is_some_and(|profile| profile.auto_sync) {
-                    rows.push(div().py(px(4.)).child(muted_note(
-                        &s,
-                        crate::i18n::t(
-                            "自动同步已保存为开启；本会话重新连接前不会联网，连接成功后恢复。",
-                        ),
-                    )));
-                }
-                if let Some(error) = self.cloud_sync.credential_error.clone() {
-                    rows.push(
-                        div()
-                            .py(px(4.))
-                            .w_full()
-                            .min_w(px(0.))
-                            .whitespace_normal()
-                            .text_size(px(11.5))
-                            .line_height(relative(1.4))
-                            .text_color(p.danger)
-                            .child(error),
-                    );
-                }
-            }
-            rows.extend(self.cloud_form_rows(window, &s, cx));
-            let op = self.cloud_sync.provider;
-            let display = match op {
-                CloudSyncProvider::WebDav => "WebDAV",
-                CloudSyncProvider::S3 => "S3",
-            };
-            let mut intro = crate::i18n::tf(
-                "尚未连接 · 将使用 {} 创建或加入云端图库",
-                &[("0", display.to_string())],
-            );
-            if profile.is_some() {
-                intro = crate::i18n::t("已保存连接配置 · 等待本次会话凭据").to_string();
-            }
-            rows.push(div().py(px(4.)).child(muted_note(&s, intro)));
-            let busy = self.cloud_sync.run.pending || self.cloud_sync.test.pending;
-            if self.cloud_sync.status.enabled {
-                let id = "set:conn:cloud:connect-existing";
-                let label = if profile.is_some() {
-                    crate::i18n::t("重新连接并同步").to_string()
-                } else {
-                    crate::i18n::t("连接并同步").to_string()
-                };
-                rows.push(
-                    div().py(px(4.)).child(
-                        self.cloud_hover_button(
-                            &s,
-                            id,
-                            SettingsButtonKind::Primary,
-                            label,
-                            !busy,
-                            cx,
-                        )
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                this.cloud_sync_begin_confirm(CloudSyncAction::SyncNow, cx);
-                            },
-                        )),
-                    ),
-                );
-            } else {
-                let create_id = "set:conn:cloud:create";
-                let join_id = "set:conn:cloud:join";
-                rows.push(
-                    h_flex()
-                        .py(px(4.))
-                        .gap(px(8.))
-                        .child(
-                            self.cloud_hover_button(
-                                &s,
-                                create_id,
-                                SettingsButtonKind::Primary,
-                                crate::i18n::t("创建云端图库").to_string(),
-                                !busy,
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _, cx| {
-                                    this.cloud_sync_begin_confirm(CloudSyncAction::Create, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            self.cloud_hover_button(
-                                &s,
-                                join_id,
-                                SettingsButtonKind::Secondary,
-                                crate::i18n::t("加入已有云端图库").to_string(),
-                                !busy,
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _, cx| {
-                                    this.cloud_sync_begin_confirm(CloudSyncAction::Join, cx);
-                                },
-                            )),
-                        ),
-                );
-                rows.push(div().child(muted_note(
-                    &s,
-                    crate::i18n::t("只有空图库可以加入已有云端图库；非空图库会被安全拒绝，不写入云端。错库或损坏库头同样拒绝。"),
-                )));
-            }
-            if let Some(action) = self.cloud_sync.confirm_action {
-                rows.push(
-                    div()
-                        .py(px(4.))
-                        .child(self.cloud_confirm_block(&s, action, cx)),
-                );
-            }
-            if self.cloud_sync.run.pending {
-                let progress = self
-                    .cloud_sync
-                    .run
-                    .progress
-                    .as_ref()
-                    .map(cloud_progress_text)
-                    .unwrap_or_else(|| {
-                        cloud_action_label(
-                            self.cloud_sync
-                                .run
-                                .action
-                                .unwrap_or(CloudSyncAction::SyncNow),
-                        )
-                    });
-                rows.push(div().py(px(4.)).child(muted_note(&s, progress)));
-            }
-            if let Some(error) = &self.cloud_sync.run.error {
-                rows.push(
-                    div()
-                        .py(px(4.))
-                        .w_full()
-                        .min_w(px(0.))
-                        .whitespace_normal()
-                        .text_size(px(11.5))
-                        .text_color(p.danger)
-                        .child(error.clone()),
-                );
-            }
-            if profile.is_some() {
-                rows.push(
-                    div()
-                        .w_full()
-                        .py(px(4.))
-                        .child(self.cloud_conflicts_block(&s, window, cx)),
-                );
-            }
+        let page = self.cloud_sync.page;
+        match page {
+            CloudSyncPage::Home => self.render_cloud_home(&s, window, cx),
+            CloudSyncPage::Form => self.render_cloud_form(&s, window, cx),
+            CloudSyncPage::ChooseLibrary => self.render_cloud_choose_library(&s, window, cx),
+            CloudSyncPage::LocalChoice => self.render_cloud_local_choice(&s, window, cx),
+            CloudSyncPage::JoinConfirm => self.render_cloud_join_confirm(&s, cx),
+            CloudSyncPage::MergePreview => self.render_cloud_merge_preview(&s, cx),
+            CloudSyncPage::MergePreparing => self.render_cloud_merge_preparing(&s, cx),
+            CloudSyncPage::SyncChoice => self.render_cloud_sync_choice(&s, cx),
+            CloudSyncPage::Connected => self.render_cloud_connected(&s, window, cx),
+            CloudSyncPage::Disconnected => self.render_cloud_disconnected(&s, window, cx),
         }
-        cloud_page(&s, rows)
     }
 }
