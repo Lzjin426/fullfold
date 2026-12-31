@@ -1414,4 +1414,98 @@ it('native NFKC matches the full Unicode 16 fixture shared with the core table',
   expect('\u2026'.normalize('NFKC')).toBe('...');
 });
 
+
+it('scrubXhsUrlText round12 全角标点/NFKC 斜杠 host/Unicode 空白/长 host 与共享深层预算 parity', () => {
+  const id = '6b2a736d000000000902d745';
+  const clean = `https://www.xiaohongshu.com/explore/${id}`;
+  const deep = (value: string, layers: number): string =>
+    Array.from(new TextEncoder().encode(value), (byte) =>
+      `%${'25'.repeat(layers - 1)}${byte.toString(16).toUpperCase().padStart(2, '0')}`,
+    ).join('');
+  const cases: [string, string][] = [];
+  for (const ch of ['，', '。', '、', '！', '：', '）', '】', '》']) {
+    cases.push([
+      `https://www.xiaohongshu.com：443/explore/${id}?foo=1${ch}2&xsec_token=SECRET_R12_FWQ`,
+      `https://www.xiaohongshu.com：443/explore/${id}?foo=1${ch}2`,
+    ]);
+    cases.push([
+      `${clean}${ch}foo?xsec_token=SECRET_R12_FWP`,
+      `${clean}${ch}foo`,
+    ]);
+    cases.push([
+      `${clean}?foo=1${ch}2&xsec_token=SECRET_R12_FWQB`,
+      `${clean}?foo=1${ch}2`,
+    ]);
+    cases.push([
+      `www.xiaohongshu.com/explore/${id}${ch}foo?xsec_token=SECRET_R12_FWBP`,
+      `www.xiaohongshu.com/explore/${id}${ch}foo`,
+    ]);
+  }
+  for (const ch of ['℀', '℁', '℅', '℆']) {
+    cases.push([
+      `https://${ch}.xiaohongshu.com/explore/${id}?xsec_token=SECRET_R12_2100`,
+      `https://${ch}.xiaohongshu.com/explore/${id}`,
+    ]);
+  }
+  const spaces = [0x00a0, ...Array.from({ length: 11 }, (_, i) => 0x2000 + i), 0x202f, 0x205f, 0x3000];
+  for (const cp of spaces) {
+    const ch = String.fromCodePoint(cp);
+    cases.push([
+      `${clean}${ch}foo?xsec_token=SECRET_R12_WS_P`,
+      `${clean}${ch}foo`,
+    ]);
+    cases.push([
+      `${clean}?foo=${ch}&xsec_token=SECRET_R12_WS_Q`,
+      `${clean}?foo=${ch}`,
+    ]);
+  }
+  const longHost = `https://${'a'.repeat(2100)}.example.com/page?xsec_token=KEEP_LONGHOST_R12`;
+  cases.push([longHost, longHost]);
+  const deepValue = deep('KEEP_DEEPVAL', 100);
+  const nonXhsDeep = `https://example.com/page?xsec_token=${deepValue}`;
+  cases.push([nonXhsDeep, nonXhsDeep]);
+  const fooDeep = deep('v', 100);
+  cases.push([
+    `${clean}?foo=${fooDeep}&xsec_token=SECRET_R12_FOODEEP`,
+    `${clean}?foo=${fooDeep}`,
+  ]);
+  cases.push([
+    `${clean}/${deep('xsec_token', 100)}=SECRET_R12_PATH`,
+    `${clean}/`,
+  ]);
+  cases.push([
+    `${clean}#${deep('xsec_token', 100)}=SECRET_R12_FRAG`,
+    clean,
+  ]);
+  cases.push([
+    `${clean}?${deep('xsec_token', 500)}=SECRET_R12_KEY500&foo=1`,
+    `${clean}?foo=1`,
+  ]);
+  const nestedInner = deep(`${clean}?xsec_token=SECRET_R12_NEST`, 50);
+  cases.push([
+    `https://example.com/go?u=${nestedInner}&utm_source=keep_outer`,
+    `https://example.com/go?u=${deep(clean, 50)}&utm_source=keep_outer`,
+  ]);
+  for (const [input, expected] of cases) {
+    const out = scrubXhsUrlText(input);
+    expect(out, input).toBe(expected);
+    expect(out.toLowerCase(), input).not.toContain('secret_');
+    expect(scrubXhsUrlText(out), `idempotent ${out}`).toBe(out);
+  }
+  for (const layers of [20, 25, 100]) {
+    const value = deep('v', layers);
+    const start = Date.now();
+    const out = scrubXhsUrlText(
+      `www.xiaohongshu.com/explore/${id}?foo=${value}&xsec_token=SECRET_R12_TW`,
+    );
+    expect(Date.now() - start).toBeLessThan(1000);
+    expect(out).toBe(`www.xiaohongshu.com/explore/${id}?foo=${value}`);
+    const nonXhsInput = `https://example.com/page?xsec_token=${deep('KEEP_DEEPVAL', layers)}`;
+    const start2 = Date.now();
+    expect(scrubXhsUrlText(nonXhsInput)).toBe(nonXhsInput);
+    expect(Date.now() - start2).toBeLessThan(1000);
+  }
+  expect(scrubXhsUrlText(longHost)).toContain('xsec_token=KEEP_LONGHOST_R12');
+});
+
 });

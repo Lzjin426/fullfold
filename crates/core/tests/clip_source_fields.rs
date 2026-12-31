@@ -4751,3 +4751,177 @@ fn boundary_round11_public_tree_matrix_scrubs_nfkc_entity_percent_layers_and_pre
         assert!(content.contains(keep), "expected preserved {keep}\n{content}");
     }
 }
+
+#[test]
+fn boundary_round12_public_tree_matrix_scrubs_fullwidth_nfkc_slash_whitespace_and_deep_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{id}");
+    let deep = |value: &str, layers: usize| -> String {
+        let mut out = String::new();
+        for byte in value.bytes() {
+            out.push('%');
+            for _ in 1..layers {
+                out.push_str("25");
+            }
+            out.push_str(&format!("{byte:02X}"));
+        }
+        out
+    };
+    let mut vectors: Vec<(String, String, String)> = Vec::new();
+    let mut add = |name: &str, input: String, expected: String| {
+        vectors.push((name.to_string(), input, expected));
+    };
+    let mut idx = 0usize;
+    for ch in ['，', '。', '、', '！', '：', '）', '】', '》'] {
+        idx += 1;
+        add(
+            &format!("FW_PATH_{idx}"),
+            format!("{clean}{ch}foo?xsec_token=SECRET_R12_TR_FWP"),
+            format!("{clean}{ch}foo"),
+        );
+        add(
+            &format!("FW_QUERY_{idx}"),
+            format!("{clean}?foo=1{ch}2&xsec_token=SECRET_R12_TR_FWQ"),
+            format!("{clean}?foo=1{ch}2"),
+        );
+    }
+    add(
+        "FW_PORT",
+        format!("https://www.xiaohongshu.com：443/explore/{id}?xsec_token=SECRET_R12_TR_FWCP"),
+        format!("https://www.xiaohongshu.com：443/explore/{id}"),
+    );
+    add(
+        "FW_BARE_PATH",
+        format!("www.xiaohongshu.com/explore/{id}：foo?xsec_token=SECRET_R12_TR_FWBP"),
+        format!("www.xiaohongshu.com/explore/{id}：foo"),
+    );
+    for (i, ch) in ['℀', '℁', '℅', '℆'].into_iter().enumerate() {
+        add(
+            &format!("NFKC_SLASH_HOST_{}", i + 1),
+            format!("https://{ch}.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R12_TR_2100"),
+            format!("https://{ch}.xiaohongshu.com/explore/{id}"),
+        );
+    }
+    let mut spaces = vec![0x00A0u32];
+    spaces.extend(0x2000..=0x200A);
+    spaces.extend([0x202F, 0x205F, 0x3000]);
+    for cp in spaces {
+        let ch = char::from_u32(cp).unwrap();
+        add(
+            &format!("UNICODE_WS_PATH_{cp:04X}"),
+            format!("{clean}{ch}foo?xsec_token=SECRET_R12_TR_WS_P"),
+            format!("{clean}{ch}foo"),
+        );
+        add(
+            &format!("UNICODE_WS_QVAL_{cp:04X}"),
+            format!("{clean}?foo={ch}&xsec_token=SECRET_R12_TR_WS_Q"),
+            format!("{clean}?foo={ch}"),
+        );
+    }
+    let long_host = format!("https://{}.example.com/page?xsec_token=KEEP_LONGHOST_R12", "a".repeat(2100));
+    add("LONG_HOST_NONXHS", long_host.clone(), long_host);
+    let deep_value = deep("KEEP_DEEPVAL", 100);
+    add(
+        "NONXHS_DEEP_100",
+        format!("https://example.com/page?xsec_token={deep_value}"),
+        format!("https://example.com/page?xsec_token={deep_value}"),
+    );
+    let foo_deep = deep("v", 100);
+    add(
+        "XHS_FOO_DEEP_100",
+        format!("{clean}?foo={foo_deep}&xsec_token=SECRET_R12_TR_FOODEEP"),
+        format!("{clean}?foo={foo_deep}"),
+    );
+    add(
+        "XHS_KEY_DEEP_500_FOO",
+        format!("{clean}?{}=SECRET_R12_TR_KEY500&foo=1", deep("xsec_token", 500)),
+        format!("{clean}?foo=1"),
+    );
+    let nested_clean = deep(&clean, 50);
+    add(
+        "NONXHS_NEST_DEEP_U",
+        format!("https://example.com/go?u={}&utm_source=keep_outer", deep(&format!("{clean}?xsec_token=SECRET_R12_TR_NEST"), 50)),
+        format!("https://example.com/go?u={nested_clean}&utm_source=keep_outer"),
+    );
+    let body: String = vectors
+        .iter()
+        .map(|(name, input, _expected)| format!("- {name}: {input}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/boundary-r12".to_string(),
+            title: "第十二轮边界".to_string(),
+            site: "example.com".to_string(),
+            excerpt: Some(body.clone()),
+            ..Default::default()
+        },
+        note: body.clone(),
+        article: Some(CaptureArticle {
+            markdown: body.clone(),
+            html: format!(
+                "<!doctype html><html><body><pre>{body}</pre><a href=\"{clean}？xsec_token=SECRET_R12_TR_HTML_FWQ\">a</a><a href=\"https://℀.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R12_TR_HTML_2100\">b</a><a href=\"https://example.com/page?xsec_token%3DKEEP_R12_HTML\">c</a></body></html>"
+            ),
+            text: body.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let item_id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &item_id);
+    let content = fs::read_to_string(item_dir.join("files/content.md")).unwrap();
+    for (name, _input, expected) in &vectors {
+        assert!(content.contains(&format!("- {name}: {expected}")), "{name}\n{content}");
+    }
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap();
+    let item = fs::read_to_string(item_dir.join("item.json")).unwrap();
+    let quiet_md = lib.export_quiet_markdown(&item_id, false).unwrap().markdown;
+    let article_export = lib
+        .article_markdown_for_export(&item_id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    for (label, text) in [
+        ("content", &content),
+        ("snapshot", &snapshot),
+        ("item", &item),
+        ("quiet", &quiet_md),
+        ("article_export", &article_export),
+    ] {
+        assert!(!text.to_lowercase().contains("secret_r12_"), "{label} leaked");
+    }
+    assert_no_prefix_in_tree(&root, "SECRET_R12_");
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R12_");
+    let query = format!(
+        "{:?}",
+        lib.query(
+            &fullfold_core::Filter::default(),
+            fullfold_core::Sort::AddedDesc,
+            0,
+            20
+        )
+        .unwrap()
+    );
+    assert!(!query.to_lowercase().contains("secret_r12_"), "{query}");
+    let search = format!("{:?}", lib.search_groups("SECRET_R12_", None, 20).unwrap());
+    assert!(!search.to_lowercase().contains("secret_"), "{search}");
+    for keep in ["KEEP_LONGHOST_R12", "NONXHS_DEEP_100:", "keep_outer", "foo=1"] {
+        assert!(content.contains(keep), "expected preserved {keep}");
+    }
+    assert!(snapshot.contains("KEEP_R12_HTML"), "expected preserved HTML non-XHS token");
+    assert!(!content.contains("SECRET_R12_TR_HTML"), "html anchor leaked");
+}

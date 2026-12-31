@@ -29,21 +29,44 @@ function isTrackingParam(key: string): boolean {
 type ParamDropMode = 'none' | 'sensitive' | 'tracking';
 
 const MAX_SCAN_DEPTH = 64;
-const MIN_NORMALIZE_STEPS = 512;
-const MAX_NORMALIZE_STEPS = 8192;
-const MIN_NORMALIZE_WORK_BYTES = 1024 * 1024;
-const MAX_NORMALIZE_WORK_BYTES = 512 * 1024 * 1024;
+const MIN_SCAN_WORK_BYTES = 1024 * 1024;
+const MAX_SCAN_WORK_BYTES = 512 * 1024 * 1024;
+const SCAN_WORK_MULTIPLIER = 1024;
+const MIN_SCAN_STEPS = 1024;
+const MAX_SCAN_STEPS = 200000;
 
-function normalizeBudget(inputLen: number): [number, number] {
-  const steps = Math.min(
-    MAX_NORMALIZE_STEPS,
-    Math.max(MIN_NORMALIZE_STEPS, inputLen * 8),
-  );
-  const work = Math.min(
-    MAX_NORMALIZE_WORK_BYTES,
-    Math.max(MIN_NORMALIZE_WORK_BYTES, inputLen * 16),
-  );
-  return [steps, work];
+class ScanBudget {
+  workUsed = 0;
+  stepsUsed = 0;
+  exhausted = false;
+  readonly workLimit: number;
+  readonly stepsLimit: number;
+
+  constructor(inputLen: number) {
+    this.workLimit = Math.min(
+      MAX_SCAN_WORK_BYTES,
+      Math.max(MIN_SCAN_WORK_BYTES, inputLen * SCAN_WORK_MULTIPLIER),
+    );
+    this.stepsLimit = Math.min(
+      MAX_SCAN_STEPS,
+      Math.max(MIN_SCAN_STEPS, inputLen * 8),
+    );
+  }
+
+  charge(work: number, steps = 1): boolean {
+    if (this.exhausted) return false;
+    this.workUsed += work;
+    this.stepsUsed += steps;
+    if (this.workUsed > this.workLimit || this.stepsUsed > this.stepsLimit) {
+      this.exhausted = true;
+      return false;
+    }
+    return true;
+  }
+
+  isExhausted(): boolean {
+    return this.exhausted;
+  }
 }
 
 function isSensitiveXsecParam(key: string): boolean {
@@ -57,26 +80,32 @@ function shouldDropParamKey(key: string, mode: ParamDropMode): boolean {
   return isTrackingParam(key);
 }
 
-function decodeMatchFixpoint(raw: string): string {
+function decodeMatchFixpointBudgeted(raw: string, budget: ScanBudget): string | null {
   if (isAsciiString(raw) && !raw.includes('&') && !raw.includes('%')) return raw;
-  const [maxSteps, maxWork] = normalizeBudget(raw.length);
   let current = raw;
-  let work = 0;
-  for (let i = 0; i < maxSteps; i += 1) {
+  for (;;) {
     const before = current;
     const mapped = mapHostUnicode(current);
     const entities = decodeHtmlEntitiesLite(mapped);
     const percent = percentDecodeOnce(entities);
-    work += current.length + percent.length;
+    if (!budget.charge(current.length + percent.length, 1)) return null;
     current = percent;
     if (current === before) break;
-    if (work > maxWork) break;
   }
   return current;
 }
 
+function decodeKeyForMatchBudgeted(raw: string, budget: ScanBudget): string | null {
+  const trimmed = raw.trim();
+  const decoded = decodeMatchFixpointBudgeted(trimmed, budget);
+  if (decoded === null) return null;
+  return decoded.trim();
+}
+
 function decodeKeyForMatch(raw: string): string {
-  return decodeMatchFixpoint(raw.trim()).trim();
+  const trimmed = raw.trim();
+  const budget = new ScanBudget(trimmed.length);
+  return decodeKeyForMatchBudgeted(trimmed, budget) ?? trimmed;
 }
 
 /**
@@ -208,9 +237,12 @@ function pushMappedChar(
   ch: string,
   start: number,
   end: number,
+  syntheticSlash = false,
 ): void {
   out.text += ch;
-  for (let k = 0; k < ch.length; k += 1) out.map.push({ start, end });
+  for (let k = 0; k < ch.length; k += 1) {
+    out.map.push(syntheticSlash ? { start, end, syntheticSlash: true } : { start, end });
+  }
 }
 
 function decodeEntitiesOnceWithMap(input: string): [string, ByteSpan[]] | null {
@@ -409,7 +441,7 @@ function mapHostUnicode(input: string): string {
   return out;
 }
 
-function textLayerMentionsXhsUrl(text: string): boolean {
+function textLayerMentionsXhsUrl(text: string, budget: ScanBudget): boolean {
   if (!text) return false;
   const lower = text.toLowerCase();
   for (let i = 0; i + 1 < text.length; i += 1) {
@@ -437,26 +469,29 @@ function textLayerMentionsXhsUrl(text: string): boolean {
     while (end < text.length && !/[\s/?#\\"'<>`|]/.test(text[end]!)) end += 1;
     if (end > start) {
       const authority = text.slice(start, end);
-      if (classifyHost(extractHostRaw(authority)) === 'xhs') return true;
+      if (classifyHost(extractHostRaw(authority), budget) === 'xhs') return true;
     }
   }
   return false;
 }
 
-function textMentionsXhsUrl(text: string): boolean {
+function textMentionsXhsUrlBudgeted(text: string, budget: ScanBudget): boolean {
   if (!text) return false;
-  const [maxSteps, maxWork] = normalizeBudget(text.length);
-  let current = decodeMatchFixpoint(text);
-  let work = 0;
-  for (let i = 0; i < maxSteps; i += 1) {
-    if (textLayerMentionsXhsUrl(current)) return true;
+  let current = decodeMatchFixpointBudgeted(text, budget);
+  if (current === null) return true;
+  for (;;) {
+    if (textLayerMentionsXhsUrl(current, budget)) return true;
     const next = percentDecodeOnce(current);
-    work += current.length + next.length;
+    if (!budget.charge(current.length + next.length, 1)) return true;
     if (next === current) break;
-    if (work > maxWork) return true;
     current = next;
   }
-  return work > maxWork;
+  return false;
+}
+
+function textMentionsXhsUrl(text: string): boolean {
+  const budget = new ScanBudget(text.length);
+  return textMentionsXhsUrlBudgeted(text, budget);
 }
 
 type HostClass = 'xhs' | 'other' | 'uncertain';
@@ -472,13 +507,19 @@ function extractHostRaw(authority: string): string {
   return hostPort;
 }
 
-function classifyHost(rawHost: string): HostClass {
-  if (rawHost.length > 2048) return 'uncertain';
-  const mapped = decodeMatchFixpoint(rawHost);
+function classifyHostBudgeted(rawHost: string, budget: ScanBudget): HostClass {
+  if (
+    rawHost.length > 2048 &&
+    (!isAsciiString(rawHost) || rawHost.includes('%') || rawHost.includes('&'))
+  ) {
+    return 'uncertain';
+  }
+  const mapped = decodeMatchFixpointBudgeted(rawHost, budget);
+  if (mapped === null) return 'uncertain';
   const trimmed = mapped.trim().replace(/^\.+|\.+$/g, '').toLowerCase();
   if (
     !trimmed ||
-    /[\s -]/.test(trimmed) ||
+    /[\s\u0000-\u001f]/.test(trimmed) ||
     /[/?#]/.test(trimmed) ||
     trimmed.includes('..')
   ) {
@@ -502,8 +543,21 @@ function classifyHost(rawHost: string): HostClass {
     if (trimmed === 'xiaohongshu.com' || trimmed.endsWith('.xiaohongshu.com')) {
       return 'xhs';
     }
+    if (
+      /^[a-z0-9._\-[\]:]+$/.test(trimmed) &&
+      trimmed.includes('.') &&
+      !trimmed.startsWith('.') &&
+      !trimmed.endsWith('.') &&
+      (rawHost.length > 2048 || trimmed.length > 2048)
+    ) {
+      return 'other';
+    }
     return 'uncertain';
   }
+}
+
+function classifyHost(rawHost: string, budget?: ScanBudget): HostClass {
+  return classifyHostBudgeted(rawHost, budget ?? new ScanBudget(rawHost.length));
 }
 
 function startsQuoteEntity(tail: string): boolean {
@@ -535,29 +589,39 @@ function quoteTerminatorBefore(raw: string, start: number): QuoteTerminator | nu
 }
 
 /** 扫描 URL 候选终点：保留 query 中合法引号/花括号/不平衡括号/反斜杠并保留后缀。 */
+function isFullwidthUrlPunct(ch: string): boolean {
+  return CHINESE_URL_DELIMITERS.includes(ch);
+}
+
+function shouldTerminateFullwidthPunct(raw: string, after: number): boolean {
+  const tail = raw.slice(Math.min(after, raw.length));
+  let end = tail.length;
+  for (let i = 0; i < tail.length; i += 1) {
+    const ch = tail[i]!;
+    if (/[\t\n\v\f\r ]/.test(ch) || ['<', '>', '`', '|'].includes(ch)) {
+      end = i;
+      break;
+    }
+  }
+  const window = tail.slice(0, end);
+  const lower = window.toLowerCase();
+  if (lower.includes('xsec_token') || lower.includes('xsec_source')) return false;
+  return !/[?&;#%=]/.test(window);
+}
+
 function scanUrlEnd(raw: string, start: number, quote: QuoteTerminator | null): [number, number] {
-  const boundedStart = Math.min(start, raw.length);
-  const schemeSep = raw.indexOf('://', boundedStart);
-  const authorityStart =
-    schemeSep >= 0 ? schemeSep + 3 : raw.startsWith('//', boundedStart) ? boundedStart + 2 : boundedStart;
-  const authorityTail = raw.slice(Math.min(authorityStart, raw.length));
-  const authorityMatch = authorityTail.match(/[/?#\\]/);
-  const authorityEnd = authorityMatch
-    ? authorityStart + (authorityMatch.index ?? 0)
-    : raw.length;
   let i = Math.min(start, raw.length);
   let paren = 0;
   let bracket = 0;
   let brace = 0;
   while (i < raw.length) {
     const ch = raw[i]!;
-    if (/\s/.test(ch) || ['<', '>', '`', '|'].includes(ch)) break;
+    if (/[\t\n\v\f\r ]/.test(ch) || ['<', '>', '`', '|'].includes(ch)) break;
     if (quote) {
       if (quote.kind === 'literal' && ch === quote.ch) break;
       if (quote.kind === 'entity' && ch === '&' && startsQuoteEntity(raw.slice(i))) break;
     }
-    const inAuthority = i >= authorityStart && i < authorityEnd;
-    if (CHINESE_URL_DELIMITERS.includes(ch) && (ch !== '。' || !inAuthority)) break;
+    if (isFullwidthUrlPunct(ch) && shouldTerminateFullwidthPunct(raw, i + ch.length)) break;
     if (ch === '(') paren += 1;
     else if (ch === ')') paren -= 1;
     else if (ch === '[') bracket += 1;
@@ -611,7 +675,7 @@ function scrubNestedValue(
   return scrubQueryParts(raw, mode, depth + 1);
 }
 
-type ByteSpan = { start: number; end: number };
+type ByteSpan = { start: number; end: number; syntheticSlash?: boolean };
 
 const utf8Encoder = new TextEncoder();
 
@@ -1260,8 +1324,13 @@ function decodeEscapesWithMap(input: string): [string, ByteSpan[]] {
   return [text, map];
 }
 
-function scrubEscapedUrls(raw: string, depth: number): string {
+function scrubEscapedUrls(
+  raw: string,
+  depth: number,
+  budget: ScanBudget = new ScanBudget(raw.length),
+): string {
   if (!raw.includes('\\') || depth > MAX_SCAN_DEPTH) return raw;
+  if (!budget.charge(raw.length * 4, 2)) return '';
   const [decoded, map] = decodeEscapesWithMap(raw);
   if (decoded === raw) return raw;
   const spans: ByteSpan[] = [];
@@ -1324,7 +1393,7 @@ function isEncodedCandidateBoundary(raw: string, pos: number): boolean {
   return !/[a-zA-Z0-9%.]/.test(prev);
 }
 
-function prefixCleanableCandidate(text: string): boolean {
+function prefixCleanableCandidate(text: string, budget: ScanBudget): boolean {
   const lower = text.toLowerCase();
   if (
     lower.startsWith('http://') ||
@@ -1339,31 +1408,34 @@ function prefixCleanableCandidate(text: string): boolean {
   const match = rest.match(/[/?#\\\s"'<>`|]/);
   const end = match ? (match.index ?? 0) : rest.length;
   if (end === 0) return false;
-  return classifyHost(extractHostRaw(rest.slice(0, end))) === 'xhs';
+  const authority = rest.slice(0, end);
+  if (authority.includes('%')) return false;
+  return classifyHost(extractHostRaw(authority), budget) === 'xhs';
 }
 
-function decodedPrefixCleanable(raw: string, start: number): boolean {
-  const [maxSteps, maxWork] = normalizeBudget(Math.min(512, raw.length - start));
+function decodedPrefixCleanable(raw: string, start: number, budget: ScanBudget): boolean {
   let current = raw.slice(start, start + 512);
-  let work = 0;
-  for (let i = 0; i < maxSteps; i += 1) {
-    if (prefixCleanableCandidate(current)) return true;
+  for (;;) {
+    if (prefixCleanableCandidate(current, budget)) return true;
     const mapped = mapHostUnicode(current);
     const entities = decodeHtmlEntitiesLite(mapped);
     const next = percentDecodeOnce(entities);
-    work += current.length + next.length;
+    if (!budget.charge(current.length + next.length, 1)) return true;
     if (next === current) break;
-    if (work > maxWork) return true;
     current = next;
   }
-  return work > maxWork;
+  return false;
 }
 
 function isPercentMarkerChar(ch: string): boolean {
   return ch === '%' || ch === String.fromCharCode(0xff05) || ch === String.fromCharCode(0xfe6a);
 }
 
-function scrubEncodedCandidatesTop(raw: string, depth: number): string {
+function scrubEncodedCandidatesTop(
+  raw: string,
+  depth: number,
+  budget: ScanBudget = new ScanBudget(raw.length),
+): string {
   if (
     raw.length < 5 ||
     (!raw.includes('%') &&
@@ -1400,7 +1472,7 @@ function scrubEncodedCandidatesTop(raw: string, depth: number): string {
         i += 1;
         continue;
       }
-      if (failedPrefixStart === j || !decodedPrefixCleanable(raw, j)) {
+      if (failedPrefixStart === j || !decodedPrefixCleanable(raw, j, budget)) {
         failedPrefixStart = j;
         i += 1;
         continue;
@@ -1415,9 +1487,14 @@ function scrubEncodedCandidatesTop(raw: string, depth: number): string {
     const candidate = raw.slice(start, suffixStart);
     const suffix = raw.slice(suffixStart, rawEnd);
     const splitOuter = start > 0 && raw[start - 1] === '=';
+    if (splitOuter && !decodedPrefixCleanable(raw, start, budget)) {
+      failedPrefixStart = start;
+      i = Math.max(i + 1, suffixStart);
+      continue;
+    }
     const value = splitOuter
-      ? cleanTopEncodedCandidate(candidate, depth + 1)
-      : cleanCandidateWithLayers(candidate, depth + 1);
+      ? cleanTopEncodedCandidate(candidate, depth + 1, budget)
+      : cleanCandidateWithLayers(candidate, depth + 1, budget);
     if (value !== null && value !== candidate) {
       if (!changed) changed = true;
       out += raw.slice(cursor, start) + value + suffix;
@@ -1433,7 +1510,11 @@ function scrubEncodedCandidatesTop(raw: string, depth: number): string {
   return out;
 }
 
-function scrubBareXhsFailClosedChunks(raw: string, depth: number): string {
+function scrubBareXhsFailClosedChunks(
+  raw: string,
+  depth: number,
+  budget: ScanBudget,
+): string {
   let out = '';
   for (const part of raw.split(/(\s+)/)) {
     if (!part) continue;
@@ -1441,21 +1522,25 @@ function scrubBareXhsFailClosedChunks(raw: string, depth: number): string {
       out += part;
       continue;
     }
-    const normalized = normalizeDetectionView(rootView(part));
+    const normalized = normalizeDetectionView(rootView(part), budget);
     if (normalized.complete) {
-      out += scrubBareXhsHostsTop(part, depth);
+      out += scrubBareXhsHostsTop(part, depth, budget);
     }
   }
   return out;
 }
 
-function scrubBareXhsHostsTop(raw: string, depth: number): string {
+function scrubBareXhsHostsTop(
+  raw: string,
+  depth: number,
+  budget: ScanBudget = new ScanBudget(raw.length),
+): string {
   if (raw.length < 25 || depth > MAX_SCAN_DEPTH) return raw;
   let scan = raw;
   let view: LayerView | null = null;
   if (!isAsciiString(raw) || raw.includes('&')) {
-    const normalized = normalizeDetectionView(rootView(raw));
-    if (!normalized.complete) return scrubBareXhsFailClosedChunks(raw, depth);
+    const normalized = normalizeDetectionView(rootView(raw), budget);
+    if (!normalized.complete) return scrubBareXhsFailClosedChunks(raw, depth, budget);
     view = normalized.view;
     scan = view.text;
   }
@@ -1532,12 +1617,17 @@ function scrubBareXhsHostsTop(raw: string, depth: number): string {
     }
     const rawPrevContinuation =
       rawHostStart > 0 && /[a-zA-Z0-9._%-]/.test(raw[rawHostStart - 1]!);
+    const prevSyntheticSlash =
+      !!view && hostStart > 0 && !!view.map[hostStart - 1]?.syntheticSlash;
     if (hostStart > 0) {
       const prev = scan[hostStart - 1]!;
       const blocked =
         rawPrevContinuation ||
         /[a-zA-Z0-9._%-]/.test(prev) ||
-        (('/:').includes(prev) && !rawPrevEncodedSep && !allowEncodedSchemePrefix);
+        (('/:').includes(prev) &&
+          !rawPrevEncodedSep &&
+          !allowEncodedSchemePrefix &&
+          !prevSyntheticSlash);
       if (blocked) {
         i += prefix.length;
         continue;
@@ -1549,7 +1639,7 @@ function scrubBareXhsHostsTop(raw: string, depth: number): string {
       if (portEnd > hostEnd + 1) hostEnd = portEnd;
     }
     const host = scan.slice(hostStart, hostEnd);
-    const hostClass = classifyHost(extractHostRaw(host));
+    const hostClass = classifyHost(extractHostRaw(host), budget);
     if (hostClass === 'other') {
       i += prefix.length;
       continue;
@@ -1570,7 +1660,7 @@ function scrubBareXhsHostsTop(raw: string, depth: number): string {
     const candidate = raw.slice(rawHostStart, suffixStart);
     const suffix = raw.slice(suffixStart, rawEnd);
     const withScheme = `https://${candidate}`;
-    const cleaned = cleanCandidateWithLayers(withScheme, depth + 1);
+    const cleaned = cleanCandidateWithLayers(withScheme, depth + 1, budget);
     if (cleaned === null) {
       i = Math.max(i + prefix.length, resumeIndex(suffixStart));
       continue;
@@ -1797,18 +1887,24 @@ function candidateParsesAsUrl(rawCandidate: string): boolean {
   return false;
 }
 
-function cleanCandidateWithLayers(candidateRaw: string, depth: number): string | null {
+function cleanCandidateWithLayers(
+  candidateRaw: string,
+  depth: number,
+  budget: ScanBudget = new ScanBudget(candidateRaw.length),
+): string | null {
   if (!candidateRaw.trim() || depth > MAX_SCAN_DEPTH) return null;
+  if (budget.isExhausted()) return '';
   if (
     candidateRaw.length >= 4096 &&
     isFullyPercentEncodedAscii(candidateRaw)
   ) {
-    const fast = cleanFullyPercentEncodedCandidate(candidateRaw, depth);
+    const fast = cleanFullyPercentEncodedCandidate(candidateRaw, depth, budget);
     if (fast !== null) return fast;
   }
-  const normalized = normalizeStructureView(rootView(candidateRaw));
-  if (!normalized.complete) return '';
-  const spans = cleanViewCandidate(normalized.view, depth + 1, true);
+  const normalized = normalizeStructureView(rootView(candidateRaw), budget);
+  if (!normalized.complete || budget.isExhausted()) return '';
+  const spans = cleanViewCandidate(normalized.view, depth + 1, true, budget);
+  if (budget.isExhausted()) return '';
   if (!spans || !spans.length) return null;
   const out = applyRawSpans(candidateRaw, spans);
   return out !== candidateRaw ? out : null;
@@ -1867,7 +1963,9 @@ function composeLocalMap(local: ByteSpan[], parent: ByteSpan[]): ByteSpan[] {
   return local.map((span) => {
     const start = parent[span.start]?.start ?? 0;
     const end = span.end > span.start ? (parent[span.end - 1]?.end ?? start) : start;
-    return { start, end };
+    return span.syntheticSlash
+      ? { start, end, syntheticSlash: true }
+      : { start, end };
   });
 }
 
@@ -1898,9 +1996,12 @@ function viewNfkc(view: LayerView): LayerView {
     const code = view.text.codePointAt(i)!;
     const ch = String.fromCodePoint(code);
     const mapped = nfkcUrlChar(ch);
+    const syntheticSlash = mapped.length > 1 && mapped.includes('/') && ch !== '/';
     const rawStart = view.map[i]?.start ?? 0;
     const rawEnd = view.map[i + ch.length - 1]?.end ?? rawStart;
-    for (const mch of mapped) pushMappedChar(out, mch, rawStart, rawEnd);
+    for (const mch of mapped) {
+      pushMappedChar(out, mch, rawStart, rawEnd, syntheticSlash && mch === '/');
+    }
     i += ch.length;
   }
   return out;
@@ -1908,28 +2009,31 @@ function viewNfkc(view: LayerView): LayerView {
 
 type NormalizeResult = { view: LayerView; complete: boolean };
 
-function normalizeStructureView(view: LayerView): NormalizeResult {
+function normalizeStructureView(
+  view: LayerView,
+  budget: ScanBudget = new ScanBudget(view.text.length),
+): NormalizeResult {
   if (isAsciiString(view.text) && !view.text.includes('&')) {
     return { view, complete: true };
   }
-  const [maxSteps, maxWork] = normalizeBudget(view.text.length);
   let current = view;
-  let work = 0;
-  for (let k = 0; k < maxSteps; k += 1) {
+  for (;;) {
     const before = current.text;
     const mapped = viewNfkc(current);
-    work += mapped.text.length;
     const entity = mapped.text.includes('&') ? viewEntityOnce(mapped) : null;
     const next = entity ?? mapped;
-    if (entity) work += mapped.text.length;
-    if (work > maxWork) return { view: current, complete: false };
+    if (!budget.charge(current.text.length + next.text.length, 1)) {
+      return { view: current, complete: false };
+    }
     if (next.text === before) return { view: next, complete: true };
     current = next;
   }
-  return { view: current, complete: false };
 }
 
-function normalizeDetectionView(view: LayerView): NormalizeResult {
+function normalizeDetectionView(
+  view: LayerView,
+  budget: ScanBudget = new ScanBudget(view.text.length),
+): NormalizeResult {
   if (
     isAsciiString(view.text) &&
     !view.text.includes('&') &&
@@ -1937,33 +2041,25 @@ function normalizeDetectionView(view: LayerView): NormalizeResult {
   ) {
     return { view, complete: true };
   }
-  const [maxSteps, maxWork] = normalizeBudget(view.text.length);
   let current = view;
-  let work = 0;
-  for (let k = 0; k < maxSteps; k += 1) {
+  for (;;) {
     const before = current.text;
     const mapped = viewNfkc(current);
-    work += mapped.text.length;
     let next = mapped;
     if (next.text.includes('&')) {
       const entity = viewEntityOnce(next);
-      if (entity) {
-        work += next.text.length;
-        next = entity;
-      }
+      if (entity) next = entity;
     }
     if (next.text.includes('%')) {
       const percent = viewPercentChild(next);
-      if (percent) {
-        work += next.text.length;
-        next = percent;
-      }
+      if (percent) next = percent;
     }
-    if (work > maxWork) return { view: current, complete: false };
+    if (!budget.charge(current.text.length + next.text.length, 1)) {
+      return { view: current, complete: false };
+    }
     if (next.text === before) return { view: next, complete: true };
     current = next;
   }
-  return { view: current, complete: false };
 }
 
 function viewPercentChild(view: LayerView): LayerView | null {
@@ -2013,29 +2109,31 @@ function decodeFullyPercentAscii(input: string): string | null {
   }
 }
 
-function cleanFullyPercentEncodedCandidate(raw: string, depth: number): string | null {
+function cleanFullyPercentEncodedCandidate(
+  raw: string,
+  depth: number,
+  budget: ScanBudget = new ScanBudget(raw.length),
+): string | null {
   if (depth > MAX_SCAN_DEPTH || !isFullyPercentEncodedAscii(raw)) return null;
-  const [maxSteps, maxWork] = normalizeBudget(raw.length);
+  if (budget.isExhausted()) return '';
+  let layers = 0;
   let current = raw;
-  let steps = 0;
-  let work = 0;
-  while (steps < maxSteps && isFullyPercentEncodedAscii(current)) {
-    work += current.length;
-    if (work > maxWork) return '';
+  while (isFullyPercentEncodedAscii(current)) {
+    if (!budget.charge(current.length, 1)) return '';
     const next = decodeFullyPercentAscii(current);
     if (next === null) return '';
     if (next === current) break;
     current = next;
-    steps += 1;
+    layers += 1;
   }
-  if (steps >= maxSteps && isFullyPercentEncodedAscii(current)) return '';
-  if (steps === 0) return null;
-  const leaf = normalizeStructureView(rootView(current));
-  if (!leaf.complete) return '';
-  const leafSpans = scanEmbeddedUrlsInView(leaf.view, depth + 1);
+  if (layers === 0) return null;
+  const leaf = normalizeStructureView(rootView(current), budget);
+  if (!leaf.complete || budget.isExhausted()) return '';
+  const leafSpans = scanEmbeddedUrlsInView(leaf.view, depth + 1, budget);
+  if (budget.isExhausted()) return '';
   if (!leafSpans.length) return null;
   let mapped = leafSpans;
-  for (let k = 0; k < steps; k += 1) {
+  for (let k = 0; k < layers; k += 1) {
     const next: ByteSpan[] = [];
     for (const span of mapped) {
       if (span.start < span.end) {
@@ -2089,14 +2187,20 @@ function findEmbeddedUrlStart(text: string, from: number): [number, boolean] | n
   return null;
 }
 
-function scanEmbeddedUrlsInView(view: LayerView, depth: number): ByteSpan[] {
-  if (depth > MAX_SCAN_DEPTH || !view.text) return [];
+function scanEmbeddedUrlsInView(
+  view: LayerView,
+  depth: number,
+  budget: ScanBudget = new ScanBudget(view.text.length),
+): ByteSpan[] {
+  if (depth > MAX_SCAN_DEPTH || !view.text || budget.isExhausted()) return [];
+  if (!budget.charge(view.text.length, 1)) return [];
   const spans: ByteSpan[] = [];
   let cursor = 0;
   while (cursor < view.text.length) {
     const found = findEmbeddedUrlStart(view.text, cursor);
     if (!found) break;
     const [start, bare] = found;
+    if (start >= view.text.length) break;
     const [suffixStart, rawEnd] = scanUrlEnd(
       view.text,
       start,
@@ -2107,49 +2211,64 @@ function scanEmbeddedUrlsInView(view: LayerView, depth: number): ByteSpan[] {
       continue;
     }
     const candidate = viewSlice(view, start, suffixStart);
-    const cleaned = cleanViewCandidate(candidate, depth + 1, bare);
+    const cleaned = cleanViewCandidate(candidate, depth + 1, bare, budget);
     if (cleaned) spans.push(...cleaned);
+    if (budget.isExhausted()) break;
     cursor = Math.max(start + 1, rawEnd);
   }
   return spans;
 }
 
-function cleanSmallValueView(view: LayerView, mode: ParamDropMode, depth: number): ByteSpan[] {
+function cleanSmallValueView(
+  view: LayerView,
+  mode: ParamDropMode,
+  depth: number,
+  budget: ScanBudget = new ScanBudget(view.text.length),
+): ByteSpan[] {
   if (depth > MAX_SCAN_DEPTH || !view.text) return [];
-  const [maxSteps, maxWork] = normalizeBudget(view.text.length);
   const failClosed = (): ByteSpan[] => {
     const span = viewRawSpan(view, 0, view.text.length);
     return span ? [span] : [];
   };
+  if (budget.isExhausted()) return failClosed();
   let current = view;
   const spans: ByteSpan[] = [];
-  let work = 0;
-  for (let k = 0; k <= maxSteps; k += 1) {
-    const normalized = normalizeStructureView(current);
-    if (!normalized.complete) return failClosed();
+  for (;;) {
+    const normalized = normalizeStructureView(current, budget);
+    if (!normalized.complete || budget.isExhausted()) return failClosed();
     current = normalized.view;
-    work += current.text.length;
-    if (work > maxWork) return failClosed();
-    spans.push(...scanEmbeddedUrlsInView(current, depth));
+    if (!budget.charge(current.text.length, 1)) return failClosed();
+    spans.push(...scanEmbeddedUrlsInView(current, depth, budget));
+    if (budget.isExhausted()) return failClosed();
     const leading = current.text.length - current.text.trimStart().length;
     const embeddedStart = findEmbeddedUrlStart(current.text, 0);
     const startsWithUrl = embeddedStart !== null && embeddedStart[0] === leading;
     if (!startsWithUrl) {
-      spans.push(...cleanValueSyntaxView(current, mode, depth + 1)[0]);
+      const [syntax] = cleanValueSyntaxView(
+        current,
+        mode,
+        depth + 1,
+        false,
+        budget,
+      );
+      spans.push(...syntax);
     }
+    if (budget.isExhausted()) return failClosed();
     const child = viewPercentChild(current);
     if (!child) return spans;
     current = child;
   }
-  return failClosed();
 }
 
 function cleanParamsView(
   view: LayerView,
   mode: ParamDropMode,
   depth: number,
+  allowPercentDescend: boolean,
+  budget: ScanBudget = new ScanBudget(view.text.length),
 ): [ByteSpan[], boolean] {
   if (depth > MAX_SCAN_DEPTH || !view.text) return [[], false];
+  if (budget.isExhausted()) return [[], true];
   const text = view.text;
   const tokens: { start: number; end: number; sep: number | null }[] = [];
   let tokenStart = 0;
@@ -2173,16 +2292,54 @@ function cleanParamsView(
   let anyKept = false;
   let queryHasXhs: boolean | null = null;
   for (let idx = 0; idx < tokens.length; idx += 1) {
+    if (budget.isExhausted()) return [[], true];
     const { start: ts, end: te } = tokens[idx]!;
     const tokenText = text.slice(ts, te);
+    const tokenView = viewSlice(view, ts, te);
     const eqRel = tokenText.indexOf('=');
+    const keyHasPercent =
+      eqRel >= 0
+        ? tokenText.slice(0, eqRel).includes('%')
+        : tokenText.includes('%');
+    const deferPercentToken =
+      !allowPercentDescend &&
+      tokenText.includes('%') &&
+      viewPercentChild(tokenView) !== null;
     let keyDecoded: string;
     let hasEq: boolean;
     if (eqRel >= 0) {
-      keyDecoded = decodeKeyForMatch(text.slice(ts, ts + eqRel));
+      const keyView = viewSlice(view, ts, ts + eqRel);
+      if (!allowPercentDescend && keyHasPercent) {
+        keyDecoded = keyView.text;
+      } else {
+        const decoded = decodeKeyForMatchBudgeted(keyView.text, budget);
+        if (decoded === null) {
+          if (!allowPercentDescend) {
+            keyDecoded = keyView.text;
+          } else {
+            return [[], true];
+          }
+        } else {
+          keyDecoded = decoded;
+        }
+      }
       hasEq = true;
     } else {
-      const full = decodeKeyForMatch(tokenText);
+      let full: string;
+      if (!allowPercentDescend && keyHasPercent) {
+        full = tokenText;
+      } else {
+        const decoded = decodeKeyForMatchBudgeted(tokenText, budget);
+        if (decoded === null) {
+          if (!allowPercentDescend) {
+            full = tokenText;
+          } else {
+            return [[], true];
+          }
+        } else {
+          full = decoded;
+        }
+      }
       const eqFull = full.indexOf('=');
       if (eqFull >= 0) {
         keyDecoded = full.slice(0, eqFull);
@@ -2201,37 +2358,85 @@ function cleanParamsView(
       dropped[idx] = true;
       continue;
     }
+    if (mode !== 'none' && hasEq) {
+      const slashIdx = keyDecoded.lastIndexOf('/');
+      if (slashIdx >= 0) {
+        const keyTail = keyDecoded.slice(slashIdx + 1);
+        if (shouldDropParamKey(keyTail, mode)) {
+          const keyEndRel =
+            eqRel >= 0 ? Math.min(eqRel, tokenText.length) : tokenText.length;
+          const rawSlash = tokenText.slice(0, keyEndRel).lastIndexOf('/');
+          if (rawSlash >= 0) {
+            const span = viewRawSpan(view, ts + rawSlash + 1, te);
+            if (span) spans.push(span);
+            anyKept = true;
+            continue;
+          }
+        }
+      }
+    }
     anyKept = true;
-    const tokenView = viewSlice(view, ts, te);
+    if (deferPercentToken) continue;
     const qmark = tokenText.indexOf('?');
     const hash = tokenText.indexOf('#');
     const syntaxBeforeEq = (pos: number) => pos >= 0 && (eqRel < 0 || pos < eqRel);
     const starts = findEmbeddedUrlStart(tokenText, 0);
     const startsWithUrl = starts !== null && starts[0] === 0;
     if (startsWithUrl) {
-      spans.push(...cleanSmallValueView(tokenView, effectiveNestedMode(mode), depth + 1));
+      spans.push(
+        ...cleanSmallValueView(
+          tokenView,
+          effectiveNestedMode(mode),
+          depth + 1,
+          budget,
+        ),
+      );
     } else if (syntaxBeforeEq(qmark) || syntaxBeforeEq(hash)) {
       spans.push(
-        ...cleanValueSyntaxView(tokenView, effectiveNestedMode(mode), depth + 1)[0],
+        ...cleanValueSyntaxView(
+          tokenView,
+          effectiveNestedMode(mode),
+          depth + 1,
+          allowPercentDescend,
+          budget,
+        )[0],
       );
     } else if (eqRel >= 0) {
       const valueView = viewSlice(view, ts + eqRel + 1, te);
-      spans.push(...cleanSmallValueView(valueView, effectiveNestedMode(mode), depth + 1));
-    } else if (tokenText.includes('%')) {
+      spans.push(
+        ...cleanSmallValueView(
+          valueView,
+          effectiveNestedMode(mode),
+          depth + 1,
+          budget,
+        ),
+      );
+    } else if (allowPercentDescend && tokenText.includes('%')) {
       const child = viewPercentChild(tokenView);
       if (child) {
-        const normalized = normalizeStructureView(child);
-        if (!normalized.complete) {
-          const span = viewRawSpan(view, ts, te);
-          if (span) spans.push(span);
-          continue;
+        const childNorm = normalizeStructureView(child, budget);
+        if (!childNorm.complete || budget.isExhausted()) return [[], true];
+        let xhsContext = false;
+        if (mode === 'none') {
+          if (queryHasXhs === null) {
+            queryHasXhs = textMentionsXhsUrlBudgeted(view.text, budget);
+          }
+          xhsContext = queryHasXhs;
         }
-        if (queryHasXhs === null) queryHasXhs = textMentionsXhsUrl(view.text);
-        const nestedMode = encodedSyntaxNestedMode(mode, queryHasXhs);
-        spans.push(...cleanSmallValueView(normalized.view, nestedMode, depth + 1));
+        const nestedMode = encodedSyntaxNestedMode(mode, xhsContext);
+        spans.push(
+          ...cleanSmallValueView(
+            childNorm.view,
+            nestedMode,
+            depth + 1,
+            budget,
+          ),
+        );
       }
     }
+    if (budget.isExhausted()) return [[], true];
   }
+  if (budget.isExhausted()) return [[], true];
   if (!anyKept) return [spans, true];
   let idx = 0;
   while (idx < tokens.length) {
@@ -2261,14 +2466,22 @@ function cleanFragmentAtLayer(
   view: LayerView,
   mode: ParamDropMode,
   depth: number,
+  budget: ScanBudget = new ScanBudget(view.text.length),
 ): [ByteSpan[], boolean] {
   if (depth > MAX_SCAN_DEPTH || !view.text) return [[], true];
+  if (budget.isExhausted()) return [[], true];
   const qpos = view.text.indexOf('?');
   if (qpos >= 0) {
     const head = viewSlice(view, 0, qpos);
     const query = viewSlice(view, qpos + 1, view.text.length);
-    const [spans, headAll] = cleanParamsView(head, mode, depth + 1);
-    const [querySpans, queryAll] = cleanParamsView(query, mode, depth + 1);
+    const [spans, headAll] = cleanParamsView(head, mode, depth + 1, false, budget);
+    const [querySpans, queryAll] = cleanParamsView(
+      query,
+      mode,
+      depth + 1,
+      false,
+      budget,
+    );
     spans.push(...querySpans);
     if (headAll && head.text) {
       const span = viewRawSpan(view, 0, qpos);
@@ -2282,55 +2495,58 @@ function cleanFragmentAtLayer(
     const queryRemoved = !query.text || queryAll;
     return [spans, headRemoved && queryRemoved];
   }
-  return cleanParamsView(view, mode, depth + 1);
+  return cleanParamsView(view, mode, depth + 1, false, budget);
 }
 
 function cleanFragmentValueView(
   view: LayerView,
   mode: ParamDropMode,
   depth: number,
+  budget: ScanBudget = new ScanBudget(view.text.length),
 ): [ByteSpan[], boolean] {
   if (depth > MAX_SCAN_DEPTH || !view.text) return [[], true];
-  const normalized = normalizeStructureView(view);
-  if (!normalized.complete) {
+  const failClosed = (): [ByteSpan[], boolean] => {
     const span = viewRawSpan(view, 0, view.text.length);
     return [span ? [span] : [], true];
-  }
-  const [spans, allRemoved] = cleanFragmentAtLayer(normalized.view, mode, depth);
-  const [maxSteps, maxWork] = normalizeBudget(view.text.length);
+  };
+  if (budget.isExhausted()) return failClosed();
+  const normalized = normalizeStructureView(view, budget);
+  if (!normalized.complete || budget.isExhausted()) return failClosed();
+  const [spans, allRemoved] = cleanFragmentAtLayer(
+    normalized.view,
+    mode,
+    depth,
+    budget,
+  );
   let current = normalized.view;
-  let work = current.text.length;
-  for (let k = 0; k < maxSteps; k += 1) {
+  for (;;) {
+    if (budget.isExhausted()) return failClosed();
     const child = viewPercentChild(current);
     if (!child) return [spans, allRemoved];
-    const childNorm = normalizeStructureView(child);
-    if (!childNorm.complete) {
-      const span = viewRawSpan(view, 0, view.text.length);
-      return [span ? [span] : [], true];
-    }
+    const childNorm = normalizeStructureView(child, budget);
+    if (!childNorm.complete || budget.isExhausted()) return failClosed();
     current = childNorm.view;
-    work += current.text.length;
-    if (work > maxWork) {
-      const span = viewRawSpan(view, 0, view.text.length);
-      return [span ? [span] : [], true];
-    }
-    const [nested] = cleanFragmentAtLayer(
+    if (!budget.charge(current.text.length, 1)) return failClosed();
+    const [nested, nestedAll] = cleanFragmentAtLayer(
       current,
       effectiveNestedMode(mode),
       depth,
+      budget,
     );
     spans.push(...nested);
+    if (nestedAll) return [spans, true];
   }
-  const span = viewRawSpan(view, 0, view.text.length);
-  return [span ? [span] : [], true];
 }
 
 function cleanValueSyntaxView(
   view: LayerView,
   mode: ParamDropMode,
   depth: number,
+  allowPercentDescend: boolean,
+  budget: ScanBudget = new ScanBudget(view.text.length),
 ): [ByteSpan[], boolean] {
   if (depth > MAX_SCAN_DEPTH || !view.text) return [[], true];
+  if (budget.isExhausted()) return [[], true];
   const text = view.text;
   const hashPos = text.indexOf('#');
   const beforeFragEnd = hashPos >= 0 ? hashPos : text.length;
@@ -2339,7 +2555,13 @@ function cleanValueSyntaxView(
   const headEnd = qpos >= 0 ? qpos : beforeFragEnd;
   const head = viewSlice(view, 0, headEnd);
   const spans: ByteSpan[] = [];
-  const [headSpans, headAll] = cleanParamsView(head, mode, depth + 1);
+  const [headSpans, headAll] = cleanParamsView(
+    head,
+    mode,
+    depth + 1,
+    allowPercentDescend,
+    budget,
+  );
   spans.push(...headSpans);
   if (headAll && head.text) {
     const span = viewRawSpan(view, 0, headEnd);
@@ -2348,7 +2570,13 @@ function cleanValueSyntaxView(
   let queryRemoved = true;
   if (qpos >= 0) {
     const query = viewSlice(view, qpos + 1, beforeFragEnd);
-    const [querySpans, queryAll] = cleanParamsView(query, mode, depth + 1);
+    const [querySpans, queryAll] = cleanParamsView(
+      query,
+      mode,
+      depth + 1,
+      allowPercentDescend,
+      budget,
+    );
     spans.push(...querySpans);
     if (queryAll && query.text) {
       const span = viewRawSpan(view, qpos, beforeFragEnd);
@@ -2362,7 +2590,12 @@ function cleanValueSyntaxView(
   if (hashPos >= 0) {
     const fragment = viewSlice(view, hashPos + 1, text.length);
     if (fragment.text) {
-      const [fragSpans, fragAll] = cleanFragmentValueView(fragment, mode, depth + 1);
+      const [fragSpans, fragAll] = cleanFragmentValueView(
+        fragment,
+        mode,
+        depth + 1,
+        budget,
+      );
       spans.push(...fragSpans);
       if (fragAll) {
         const span = viewRawSpan(view, hashPos, text.length);
@@ -2374,12 +2607,40 @@ function cleanValueSyntaxView(
   return [spans, beforeFragRemoved && (hashPos < 0 || fragmentRemoved)];
 }
 
+function findStructuralDelimiter(
+  view: LayerView,
+  start: number,
+  end: number,
+  delims: Set<string>,
+): number | null {
+  const stop = Math.max(start, Math.min(view.text.length, end));
+  for (let i = start; i < stop; i += 1) {
+    const ch = view.text[i]!;
+    if (!delims.has(ch)) continue;
+    if (ch === '/' && view.map[i]?.syntheticSlash) continue;
+    return i;
+  }
+  return null;
+}
+
+function textWithoutSyntheticSlash(view: LayerView, start: number, end: number): string {
+  const stop = Math.max(start, Math.min(view.text.length, end));
+  let out = '';
+  for (let i = start; i < stop; i += 1) {
+    const ch = view.text[i]!;
+    if (ch === '/' && view.map[i]?.syntheticSlash) continue;
+    out += ch;
+  }
+  return out;
+}
+
 function parseUrlView(
   view: LayerView,
   depth: number,
   allowBare: boolean,
+  budget: ScanBudget = new ScanBudget(view.text.length),
 ): ByteSpan[] | null {
-  if (depth > MAX_SCAN_DEPTH || !view.text) return null;
+  if (depth > MAX_SCAN_DEPTH || !view.text || budget.isExhausted()) return null;
   const text = view.text;
   const lower = text.toLowerCase();
   let restStart: number;
@@ -2412,12 +2673,18 @@ function parseUrlView(
     isBare = true;
   } else return null;
   while (text[restStart] === '/') restStart += 1;
-  const tail = text.slice(restStart);
-  const delimMatch = tail.match(/[/?#\\]/);
-  const authorityEnd = restStart + (delimMatch?.index ?? tail.length);
-  const authority = text.slice(restStart, authorityEnd);
-  if (!authority) return null;
-  const hostClass = classifyHost(extractHostRaw(authority));
+  const authorityEnd =
+    findStructuralDelimiter(
+      view,
+      restStart,
+      text.length,
+      new Set(['/', '?', '#', String.fromCharCode(92)]),
+    ) ?? text.length;
+  if (authorityEnd <= restStart) return null;
+  const authority = textWithoutSyntheticSlash(view, restStart, authorityEnd);
+  if (isBare && authority.includes('%')) return null;
+  const hostClass = classifyHostBudgeted(extractHostRaw(authority), budget);
+  if (budget.isExhausted()) return null;
   if ((isBare || isSingle) && hostClass !== 'xhs') return null;
   const fragRel = text.slice(authorityEnd).indexOf('#');
   const fragPos = fragRel >= 0 ? authorityEnd + fragRel : -1;
@@ -2427,7 +2694,9 @@ function parseUrlView(
   const pathEnd = queryPos >= 0 ? queryPos : beforeFragEnd;
   const pathView = viewSlice(view, authorityEnd, pathEnd);
   const isXhs = hostClass === 'xhs';
-  const pathMentions = !!pathView.text && textMentionsXhsUrl(pathView.text);
+  const pathMentions =
+    !!pathView.text && textMentionsXhsUrlBudgeted(pathView.text, budget);
+  if (budget.isExhausted()) return null;
   const pathMode: ParamDropMode = isXhs
     ? 'tracking'
     : hostClass === 'uncertain'
@@ -2442,12 +2711,18 @@ function parseUrlView(
         : 'none';
   const spans: ByteSpan[] = [];
   if (pathView.text) {
-    spans.push(...cleanSmallValueView(pathView, pathMode, depth + 1));
+    spans.push(...cleanSmallValueView(pathView, pathMode, depth + 1, budget));
   }
   if (queryPos >= 0) {
     const queryView = viewSlice(view, queryPos + 1, beforeFragEnd);
     if (queryView.text) {
-      const [querySpans, queryAll] = cleanParamsView(queryView, queryMode, depth + 1);
+      const [querySpans, queryAll] = cleanParamsView(
+        queryView,
+        queryMode,
+        depth + 1,
+        true,
+        budget,
+      );
       spans.push(...querySpans);
       if (queryAll) {
         const span = viewRawSpan(view, queryPos, beforeFragEnd);
@@ -2462,6 +2737,7 @@ function parseUrlView(
         fragmentView,
         queryMode,
         depth + 1,
+        budget,
       );
       spans.push(...fragSpans);
       if (fragAll) {
@@ -2470,6 +2746,7 @@ function parseUrlView(
       }
     }
   }
+  if (budget.isExhausted()) return null;
   return spans;
 }
 
@@ -2477,31 +2754,38 @@ function cleanViewCandidate(
   view: LayerView,
   depth: number,
   allowBare: boolean,
+  budget: ScanBudget = new ScanBudget(view.text.length),
 ): ByteSpan[] | null {
   if (depth > MAX_SCAN_DEPTH || !view.text) return null;
-  const [maxSteps, maxWork] = normalizeBudget(view.text.length);
   const failClosed = (): ByteSpan[] => {
     const span = viewRawSpan(view, 0, view.text.length);
     return span ? [span] : [];
   };
+  if (budget.isExhausted()) return failClosed();
   let current = view;
-  let work = 0;
-  for (let k = 0; k <= maxSteps; k += 1) {
-    const normalized = normalizeStructureView(current);
-    if (!normalized.complete) return failClosed();
+  for (;;) {
+    const normalized = normalizeStructureView(current, budget);
+    if (!normalized.complete || budget.isExhausted()) return failClosed();
     current = normalized.view;
-    work += current.text.length;
-    if (work > maxWork) return failClosed();
-    const spans = parseUrlView(current, depth, allowBare);
-    if (spans) return spans;
+    if (!budget.charge(current.text.length, 1)) return failClosed();
+    const spans = parseUrlView(current, depth, allowBare, budget);
+    if (spans) {
+      if (budget.isExhausted()) return failClosed();
+      return spans;
+    }
+    if (budget.isExhausted()) return failClosed();
     const child = viewPercentChild(current);
     if (!child) return null;
     current = child;
   }
-  return failClosed();
 }
 
-function cleanTopEncodedCandidate(candidate: string, depth: number): string | null {
+function cleanTopEncodedCandidate(
+  candidate: string,
+  depth: number,
+  budget: ScanBudget = new ScanBudget(candidate.length),
+): string | null {
+  if (budget.isExhausted()) return '';
   const segments: [number, number][] = [];
   let segStart = 0;
   let i = 0;
@@ -2531,21 +2815,29 @@ function cleanTopEncodedCandidate(candidate: string, depth: number): string | nu
     i += 1;
   }
   if (segStart < candidate.length) segments.push([segStart, candidate.length]);
-  if (!hasSep) return cleanCandidateWithLayers(candidate, depth);
+  if (!hasSep) return cleanCandidateWithLayers(candidate, depth, budget);
   let out = '';
   let changed = false;
   let cursor = 0;
   for (const [start, end] of segments) {
+    if (budget.isExhausted()) return '';
     if (start > cursor) out += candidate.slice(cursor, start);
     const segment = candidate.slice(start, end);
-    let cleaned = cleanCandidateWithLayers(segment, depth);
+    let cleaned = cleanCandidateWithLayers(segment, depth, budget);
     if (cleaned === null) {
-      const normalized = normalizeStructureView(rootView(segment));
-      if (!normalized.complete) {
+      const normalized = normalizeStructureView(rootView(segment), budget);
+      if (!normalized.complete || budget.isExhausted()) {
         cleaned = '';
       } else {
-        const spans = cleanSmallValueView(normalized.view, 'none', depth + 1);
-        if (spans.length) {
+        const spans = cleanSmallValueView(
+          normalized.view,
+          'none',
+          depth + 1,
+          budget,
+        );
+        if (budget.isExhausted()) {
+          cleaned = '';
+        } else if (spans.length) {
           const next = applyRawSpans(segment, spans);
           if (next !== segment) cleaned = next;
         }
@@ -2558,10 +2850,15 @@ function cleanTopEncodedCandidate(candidate: string, depth: number): string | nu
     cursor = end;
   }
   if (cursor < candidate.length) out += candidate.slice(cursor);
+  if (budget.isExhausted()) return '';
   return changed && out !== candidate ? out : null;
 }
 
-function scrubXhsUrlTextDepth(raw: string, depth: number): string {
+function scrubXhsUrlTextDepth(
+  raw: string,
+  depth: number,
+  budget: ScanBudget = new ScanBudget(raw.length),
+): string {
   if (!raw || depth > MAX_SCAN_DEPTH) return raw;
   const lower = raw.toLowerCase();
   let out = '';
@@ -2592,7 +2889,7 @@ function scrubXhsUrlTextDepth(raw: string, depth: number): string {
       const [suffixStart, rawEnd] = scanUrlEnd(raw, start, quoteTerminatorBefore(raw, start));
       const candidate = raw.slice(start, suffixStart);
       const suffix = raw.slice(suffixStart, rawEnd);
-      const cleaned = cleanCandidateWithLayers(candidate, depth + 1);
+      const cleaned = cleanCandidateWithLayers(candidate, depth + 1, budget);
       if (cleaned !== null) {
         out += raw.slice(cursor, start) + cleaned + suffix;
         cursor = rawEnd;
@@ -2618,7 +2915,7 @@ function scrubXhsUrlTextDepth(raw: string, depth: number): string {
     const [suffixStart, rawEnd] = scanUrlEnd(raw, start, quoteTerminatorBefore(raw, start));
     const candidate = raw.slice(start, suffixStart);
     const suffix = raw.slice(suffixStart, rawEnd);
-    const cleaned = cleanCandidateWithLayers(candidate, depth + 1);
+    const cleaned = cleanCandidateWithLayers(candidate, depth + 1, budget);
     if (cleaned !== null) {
       out += raw.slice(cursor, start) + cleaned + suffix;
       cursor = rawEnd;
@@ -2646,12 +2943,13 @@ function scrubXhsUrlTextDepth(raw: string, depth: number): string {
 void cleanUrlCandidate;
 
 export function scrubXhsUrlText(raw: string): string {
+  const budget = new ScanBudget(raw.length);
   let cleaned = raw;
-  if (cleaned.includes('\\')) cleaned = scrubEscapedUrls(cleaned, 0);
-  cleaned = scrubXhsUrlTextDepth(cleaned, 0);
-  cleaned = scrubEncodedCandidatesTop(cleaned, 0);
-  cleaned = scrubBareXhsHostsTop(cleaned, 0);
-  if (cleaned.includes('\\')) cleaned = scrubEscapedUrls(cleaned, 0);
+  if (cleaned.includes('\\')) cleaned = scrubEscapedUrls(cleaned, 0, budget);
+  cleaned = scrubXhsUrlTextDepth(cleaned, 0, budget);
+  cleaned = scrubEncodedCandidatesTop(cleaned, 0, budget);
+  cleaned = scrubBareXhsHostsTop(cleaned, 0, budget);
+  if (cleaned.includes('\\')) cleaned = scrubEscapedUrls(cleaned, 0, budget);
   return cleaned;
 }
 
