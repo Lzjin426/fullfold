@@ -297,9 +297,7 @@ impl AppView {
             Ok(()) => {
                 self.cloud_sync.credential_error = None;
                 if let Some(profile) = self.cloud_sync.profile.as_mut() {
-                    if profile.last_error == Some(CloudSyncErrorCategory::SecureStoreFailed) {
-                        profile.clear_failure();
-                    }
+                    profile.clear_secure_store_failure();
                 }
                 if let Some(info) = self.cloud_credential_library_for_tasks() {
                     save_prefs_for(&info, self.cloud_sync.profile.as_ref());
@@ -411,6 +409,12 @@ impl AppView {
                 } else {
                     self.cloud_sync.credential_deleting = false;
                     self.cloud_sync.credential_error = None;
+                    if let Some(profile) = self.cloud_sync.profile.as_mut() {
+                        profile.clear_secure_store_failure();
+                    }
+                    if let Some(info) = self.cloud_credential_library_for_tasks() {
+                        save_prefs_for(&info, self.cloud_sync.profile.as_ref());
+                    }
                     self.show_notice(
                         crate::i18n::t("已关闭系统安全保存并移除本机保存的凭据").to_string(),
                     );
