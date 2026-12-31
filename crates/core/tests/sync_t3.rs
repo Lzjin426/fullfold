@@ -123,6 +123,7 @@ fn article_payload() -> CapturePayload {
             reading_min: 1,
             template: None,
             chat: None,
+            ..Default::default()
         }),
         tags: vec!["t3".to_string()],
         note: "t3 note".to_string(),

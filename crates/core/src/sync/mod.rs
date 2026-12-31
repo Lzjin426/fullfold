@@ -17,6 +17,12 @@ mod hooks;
 pub(crate) mod install;
 mod lock;
 mod merge;
+mod merge_apply;
+mod merge_common;
+mod merge_plan;
+mod merge_snapshot;
+mod merge_stage;
+mod merge_upload;
 pub mod merge_join;
 mod protocol;
 mod purged;
@@ -29,6 +35,7 @@ pub use catalog::{
     CATALOG_PAGE_SIZE, CATALOG_RECENT_LIMIT, CatalogBlobRef, CatalogEntry, CatalogItem,
     CatalogRebuildReport, CatalogSlice,
 };
+pub(crate) use catalog::catalog_remote_counts;
 pub use catalog_read::CatalogReader;
 pub use engine::{PullReport, PushReport, SyncStatus};
 pub use protocol::{

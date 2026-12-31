@@ -3012,34 +3012,19 @@ impl CloudSyncStorage {
         }
     }
 
-    fn create_webdav_directory_if_missing(&self) -> Result<()> {
+    fn create_webdav_directory_if_missing(&self) -> Result<bool> {
         match self {
-            Self::WebDav(storage) => {
-                let created = storage.create_base_collection()?;
-                let _ = created;
-                Ok(())
-            }
-            Self::S3(_) => Ok(()),
+            Self::WebDav(storage) => storage.create_base_collection(),
+            Self::S3(_) => Ok(true),
         }
     }
 }
 
-fn read_catalog_counts(storage: &dyn SyncStorage) -> Option<(usize, usize)> {
-    let bytes = storage.get("catalog/manifest.json").ok().flatten()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let pages = value.get("pages")?.as_array()?;
-    let mut live = 0usize;
-    let mut total = 0usize;
-    for page in pages {
-        let count = page.get("count")?.as_u64()? as usize;
-        let live_count = page.get("live_count")?.as_u64()? as usize;
-        if live_count > count {
-            return None;
-        }
-        total = total.saturating_add(count);
-        live = live.saturating_add(live_count);
-    }
-    Some((live, total.saturating_sub(live)))
+fn read_catalog_counts(
+    storage: &dyn SyncStorage,
+    expected_library_id: &str,
+) -> Option<(usize, usize)> {
+    crate::sync::catalog_remote_counts(storage, expected_library_id)
 }
 
 fn inspect_cloud_target(storage: &CloudSyncStorage) -> Result<CloudSyncTargetInspection> {
@@ -3059,10 +3044,11 @@ fn inspect_cloud_target(storage: &CloudSyncStorage) -> Result<CloudSyncTargetIns
             )));
         }
         crate::sync::validate_library_id(&header.library_id)?;
-        let (active_items, trashed_items) = match read_catalog_counts(storage) {
-            Some((live, trashed)) => (Some(live), Some(trashed)),
-            None => (None, None),
-        };
+        let (active_items, trashed_items) =
+            match read_catalog_counts(storage, &header.library_id) {
+                Some((live, trashed)) => (Some(live), Some(trashed)),
+                None => (None, None),
+            };
         return Ok(CloudSyncTargetInspection {
             directory: CloudSyncDirectoryState::LibraryExists,
             library_id: Some(header.library_id),
@@ -3094,25 +3080,35 @@ fn prepare_cloud_create_target(storage: &CloudSyncStorage) -> Result<()> {
             "目标目录/前缀已有文件或其他内容占用，请更换独立目录".to_string(),
         )),
         CloudSyncTargetInspection {
-            directory: CloudSyncDirectoryState::Missing,
-            ..
-        } => {
-            storage.create_webdav_directory_if_missing()?;
-            let after = inspect_cloud_target(storage)?;
-            match after.directory {
-                CloudSyncDirectoryState::Empty | CloudSyncDirectoryState::Missing => Ok(()),
-                CloudSyncDirectoryState::LibraryExists => Err(CoreError::Unsupported(
-                    "目录在创建期间出现云端图库，请更换独立目录".to_string(),
-                )),
-                CloudSyncDirectoryState::Occupied => Err(CoreError::Unsupported(
-                    "目录创建后检测到已存在文件占用，请更换独立目录".to_string(),
-                )),
-            }
-        }
-        CloudSyncTargetInspection {
             directory: CloudSyncDirectoryState::Empty,
             ..
         } => Ok(()),
+        CloudSyncTargetInspection {
+            directory: CloudSyncDirectoryState::Missing,
+            ..
+        } => match storage {
+            CloudSyncStorage::S3(_) => Ok(()),
+            CloudSyncStorage::WebDav(_) => {
+                let created = storage.create_webdav_directory_if_missing()?;
+                if !created {
+                    return Err(CoreError::Unsupported(
+                        "目标目录已存在，无法确认可安全新建，请重新检查或更换独立目录".to_string(),
+                    ));
+                }
+                match inspect_cloud_target(storage)?.directory {
+                    CloudSyncDirectoryState::Empty => Ok(()),
+                    CloudSyncDirectoryState::LibraryExists => Err(CoreError::Unsupported(
+                        "目录在创建期间出现云端图库，请更换独立目录".to_string(),
+                    )),
+                    CloudSyncDirectoryState::Occupied => Err(CoreError::Unsupported(
+                        "目录创建后检测到已存在文件占用，请更换独立目录".to_string(),
+                    )),
+                    CloudSyncDirectoryState::Missing => Err(CoreError::Unsupported(
+                        "目录创建后仍无法读取，请检查服务地址或目录权限".to_string(),
+                    )),
+                }
+            }
+        },
     }
 }
 
@@ -3124,48 +3120,20 @@ fn read_cloud_pending_list(ff: &Fullfold, limit: usize) -> Result<CloudSyncPendi
     let store = crate::sync::open_existing_store(ff, &library_id)?;
     let status = store.status()?;
     let mut entries: Vec<CloudSyncPendingItem> = Vec::new();
-    let blocked = store.blocked_entries()?;
-    let blocked_count = blocked.len();
-    let mut blocked_map: std::collections::BTreeMap<String, String> =
-        blocked.into_iter().collect();
-    for (item_id, change) in store.list_pending(limit)? {
+    let blocked_entries = store.blocked_entries()?;
+    let blocked_count = blocked_entries.len();
+    // 被隔离（超预算/校验失败）的条目优先返回，保证首屏有限条数能看到原因。
+    for (item_id, reason) in blocked_entries {
         if entries.len() >= limit {
             break;
         }
-        let reason = blocked_map.remove(&item_id);
-        let state = if reason.is_some() {
-            CloudSyncPendingState::Blocked
-        } else {
-            CloudSyncPendingState::Pending
+        let (title, kind) = match store.get_pending(&item_id)? {
+            Some(change) => cloud_pending_item_label(ff, &item_id, &change.body),
+            None => (
+                cloud_pending_fallback_label(&item_id),
+                cloud_pending_kind_for(ff, &item_id),
+            ),
         };
-        let (title, kind) = cloud_pending_item_label(ff, &item_id, &change.body);
-        entries.push(CloudSyncPendingItem {
-            item_id,
-            title,
-            kind,
-            state,
-            reason,
-        });
-    }
-    for (item_id, reason) in blocked_map {
-        if entries.len() >= limit {
-            break;
-        }
-        let (title, kind) = (
-            if item_id == crate::sync::PURGE_ITEM_ID {
-                "清空回收站操作".to_string()
-            } else if item_id == crate::sync::LIBRARY_ITEM_ID {
-                "图库结构（文件夹与标签）".to_string()
-            } else {
-                ff.locate(&item_id)
-                    .ok()
-                    .and_then(|located| crate::model::read_item_json(&located.dir).ok())
-                    .map(|item| item.title)
-                    .filter(|title| !title.trim().is_empty())
-                    .unwrap_or_else(|| "待上传条目".to_string())
-            },
-            cloud_pending_kind_for(ff, &item_id),
-        );
         entries.push(CloudSyncPendingItem {
             item_id,
             title,
@@ -3174,11 +3142,34 @@ fn read_cloud_pending_list(ff: &Fullfold, limit: usize) -> Result<CloudSyncPendi
             reason: Some(reason),
         });
     }
+    if entries.len() < limit {
+        let remaining = limit - entries.len();
+        for (item_id, change) in store.list_pending(remaining)? {
+            let (title, kind) = cloud_pending_item_label(ff, &item_id, &change.body);
+            entries.push(CloudSyncPendingItem {
+                item_id,
+                title,
+                kind,
+                state: CloudSyncPendingState::Pending,
+                reason: None,
+            });
+        }
+    }
     Ok(CloudSyncPendingList {
-        total: status.pending_changes,
+        total: status.pending_changes.max(blocked_count),
         blocked: status.blocked_changes.max(blocked_count),
         entries,
     })
+}
+
+fn cloud_pending_fallback_label(item_id: &str) -> String {
+    if item_id == crate::sync::PURGE_ITEM_ID {
+        "清空回收站操作".to_string()
+    } else if item_id == crate::sync::LIBRARY_ITEM_ID {
+        "图库结构（文件夹与标签）".to_string()
+    } else {
+        "待上传条目".to_string()
+    }
 }
 
 fn cloud_pending_kind_for(ff: &Fullfold, item_id: &str) -> CloudSyncPendingKind {
@@ -3199,6 +3190,25 @@ fn cloud_pending_kind_for(ff: &Fullfold, item_id: &str) -> CloudSyncPendingKind 
         .unwrap_or(CloudSyncPendingKind::Unknown)
 }
 
+fn sanitize_pending_title(raw: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.trim().chars().take(160) {
+        if ch.is_control() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                out.push(' ');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    let cleaned = out.trim().to_string();
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned
+    }
+}
+
 fn cloud_pending_item_label(
     ff: &Fullfold,
     item_id: &str,
@@ -3214,12 +3224,12 @@ fn cloud_pending_item_label(
             CloudSyncPendingKind::Purge,
         ),
         crate::sync::ChangeBody::Create { item, .. } => {
-            let title = item
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .filter(|title| !title.trim().is_empty())
-                .unwrap_or("未命名条目")
-                .to_string();
+            let title = sanitize_pending_title(
+                item.get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(""),
+                "未命名条目",
+            );
             let kind = match item.get("kind").and_then(serde_json::Value::as_str) {
                 Some("article") => CloudSyncPendingKind::Article,
                 Some("video") => CloudSyncPendingKind::Video,
@@ -3233,8 +3243,7 @@ fn cloud_pending_item_label(
                 .locate(item_id)
                 .ok()
                 .and_then(|located| crate::model::read_item_json(&located.dir).ok())
-                .map(|item| item.title)
-                .filter(|title| !title.trim().is_empty())
+                .map(|item| sanitize_pending_title(&item.title, "待上传条目"))
                 .unwrap_or_else(|| "待上传条目".to_string());
             (title, cloud_pending_kind_for(ff, item_id))
         }
@@ -3485,27 +3494,30 @@ fn accumulate_push_report(summary: &mut CloudSyncSummary, report: &crate::sync::
     summary.blocked_changes = report.blocked_changes;
 }
 
-fn preflight_create_remote(storage: &dyn SyncStorage, library_id: &str) -> Result<()> {
-    let Some(bytes) = storage.get("library.json")? else {
-        return Ok(());
-    };
-    let header: RemoteLibrary = serde_json::from_slice(&bytes)
-        .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
-    if header.protocol > SYNC_PROTOCOL_LATEST {
-        return Err(CoreError::Unsupported(format!(
-            "远端协议版本过高：{}（本机支持 {}..={}）",
-            header.protocol, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST
-        )));
-    }
-    if header.protocol != SYNC_PROTOCOL {
-        return Err(CoreError::Unsupported(format!(
-            "远端图库协议版本 {} 与本机图库版本 {} 不一致，已拒绝覆盖",
-            header.protocol, SYNC_PROTOCOL
-        )));
-    }
-    if header.library_id != library_id {
+fn preflight_create_remote(storage: &dyn SyncStorage, _library_id: &str) -> Result<()> {
+    if let Some(bytes) = storage.get("library.json")? {
+        let header: RemoteLibrary = serde_json::from_slice(&bytes)
+            .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
+        if header.protocol > SYNC_PROTOCOL_LATEST {
+            return Err(CoreError::Unsupported(format!(
+                "远端协议版本过高：{}（本机支持 {}..={}）",
+                header.protocol, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST
+            )));
+        }
+        if header.protocol != SYNC_PROTOCOL {
+            return Err(CoreError::Unsupported(format!(
+                "远端图库协议版本 {} 与本机图库版本 {} 不一致，已拒绝覆盖；旧格式云库不自动迁移",
+                header.protocol, SYNC_PROTOCOL
+            )));
+        }
+        crate::sync::validate_library_id(&header.library_id)?;
         return Err(CoreError::Unsupported(
-            "远端图库属于其他图库，已拒绝覆盖".to_string(),
+            "目标目录已有云端图库，请更换独立目录；不会覆盖已有图库".to_string(),
+        ));
+    }
+    if !storage.list("")?.is_empty() {
+        return Err(CoreError::Unsupported(
+            "目标目录/前缀已有文件或其他内容占用，请更换独立目录".to_string(),
         ));
     }
     Ok(())
@@ -4062,6 +4074,10 @@ impl Fullfold {
                         "当前图库尚未启用同步，无法重试待处理变更".to_string(),
                     ));
                 }
+                if crate::sync::merge_join::merge_upload_active(self) {
+                    // 合并库重试被隔离项前也先核对远端同 ID 碰撞，避免盲推覆盖云端新内容。
+                    let _ = crate::sync::merge_join::guard_merge_upload_collisions(self, storage)?;
+                }
                 progress(CloudSyncProgress::RetryingBlocked);
                 let report = self.sync_retry_blocked(storage)?;
                 accumulate_push_report(&mut summary, &report);
@@ -4069,13 +4085,9 @@ impl Fullfold {
         }
         check_cloud_sync_cancel(cancel)?;
         let merge_mode = crate::sync::merge_join::merge_upload_active(self);
-        if merge_mode
-            && crate::sync::merge_join::guard_merge_upload_collisions(self, storage)?
-            && action != CloudSyncAction::Create
-            && action != CloudSyncAction::Join
-        {
+        if merge_mode {
             // 先处理云端新批次与本机合并导入条目的同 ID 碰撞，再拉取收敛。
-            check_cloud_sync_cancel(cancel)?;
+            let _ = crate::sync::merge_join::guard_merge_upload_collisions(self, storage)?;
         }
         progress(CloudSyncProgress::Pulling);
         let pull = self.sync_pull(storage)?;
@@ -4095,13 +4107,9 @@ impl Fullfold {
         let mut batch = 0usize;
         loop {
             check_cloud_sync_cancel(cancel)?;
-            if merge_mode
-                && batch > 0
-                && crate::sync::merge_join::guard_merge_upload_collisions(self, storage)?
-                && action != CloudSyncAction::Create
-                && action != CloudSyncAction::Join
-            {
+            if merge_mode && crate::sync::merge_join::guard_merge_upload_collisions(self, storage)? {
                 // 每批上传前核对云端新增批次；有变化先拉取/按同 ID 规则重编号再继续。
+                check_cloud_sync_cancel(cancel)?;
                 let extra = self.sync_pull(storage)?;
                 summary.pulled_batches += extra.batches;
                 summary.pulled_changes += extra.changes;
@@ -8489,6 +8497,7 @@ mod sync_conflict_index_tests {
                 reading_min: 1,
                 template: None,
                 chat: None,
+                ..Default::default()
             }),
             tags: vec!["conflict-index".to_string()],
             note: "conflict-index".to_string(),

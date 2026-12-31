@@ -755,7 +755,6 @@ pub(crate) use rects::{
 };
 use state::{first_quiet_image, write_state_at};
 pub(crate) use state::{startup_space, startup_theme};
-
 #[cfg(test)]
 mod tests {
     #[test]

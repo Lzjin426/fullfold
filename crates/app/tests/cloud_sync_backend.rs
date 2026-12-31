@@ -95,6 +95,8 @@ fn article_payload(markdown: &str, seed: u8, title: &str) -> CapturePayload {
             reading_min: 1,
             template: None,
             chat: None,
+            quote_avatars: Vec::new(),
+            require_all_images: false,
         }),
         tags: vec!["sync".to_string()],
         note: "conflict".to_string(),
@@ -193,11 +195,18 @@ fn readonly_test_connection_wrong_library_and_nonempty_join_are_safe() {
     let err = run_action(&lib_a, &target, CloudSyncAction::Create)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("其他图库"), "{err}");
+    assert!(
+        err.contains("已有云端图库") || err.contains("更换独立目录") || err.contains("其他图库"),
+        "{err}"
+    );
     let after = server.requests();
-    assert_eq!(
-        &after[before..],
-        &[("GET".to_string(), "/dav/library.json".to_string())]
+    assert!(
+        after[before..].iter().all(|(method, path)| {
+            method == "GET"
+                && (path == "/dav/library.json" || path == "/dav/catalog/manifest.json")
+        }),
+        "unexpected remote requests: {:?}",
+        &after[before..]
     );
     assert_eq!(
         server.get_raw("library.json").as_deref(),
@@ -246,7 +255,14 @@ fn empty_cloud_library_can_be_joined_immediately_after_create() {
     assert_eq!(joined.items_created, 0);
     assert_eq!(joiner.info().id, creator.info().id);
 
-    run_action(&creator, &target, CloudSyncAction::Create).unwrap();
+    // 已有云端图库的目录再次新建必须拒绝并提示更换独立目录，绝不覆盖库头。
+    let err = run_action(&creator, &target, CloudSyncAction::Create)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("已有云端图库") || err.contains("更换独立目录"),
+        "{err}"
+    );
     let header_writes = server.requests().into_iter().filter(|(method, path)| {
         method == "PUT" && path == "/dav/library.json"
     }).count();
