@@ -80,6 +80,8 @@ pub struct LibraryExportReport {
     pub elapsed_ms: u64,
     /// 导出过程中的问题明细（损坏条目等）。
     pub issues: Vec<MigrationIssue>,
+    /// 因旧剪藏含无法安全解析内容而被隔离的条目数（需重新剪藏）。
+    pub quarantined_items: usize,
 }
 
 /// 跨平台非法文件名字符集合清洗：保留可读文字，替换非法字符并去掉尾随点/空格。

@@ -49,6 +49,32 @@ fn respond_snapshot_html_scrubs_legacy_snapshot_without_touching_file() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "旧 snapshot.html 不得改写");
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[test]
+fn respond_snapshot_html_returns_recapture_notice_page_for_unparseable_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snapshot.html");
+    let clean = "https://www.xiaohongshu.com/explore/6b2a736d000000000902d745";
+    let mut encoded = String::new();
+    for byte in format!("{clean}?xsec_token=SECRET_APP_SNAP_DEEP&foo=1").bytes() {
+        encoded.push('%');
+        for _ in 1..48 {
+            encoded.push_str("25");
+        }
+        encoded.push_str(&format!("{byte:02X}"));
+    }
+    let raw = format!("<!doctype html><html><body><p>旧隐私正文</p><pre>{encoded}</pre></body></html>");
+    std::fs::write(&path, &raw).unwrap();
+    let response = respond_snapshot_html(&path, Some("https://example.com/src"));
+    let body = String::from_utf8(response.body().to_vec()).unwrap();
+    assert!(body.contains("重新剪藏"), "{body}");
+    assert!(body.contains("原件仍保留"), "{body}");
+    assert!(!body.contains("SECRET_APP_SNAP_DEEP"), "{body}");
+    assert!(!body.contains("旧隐私正文"), "隔离页不得包含旧 snapshot 原文: {body}");
+    assert!(!body.contains(BRIDGE_MARKER), "隔离页不注入快照桥");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "旧 snapshot.html 不得改写");
+}
+
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn sanitized_snapshot_open_path_uses_clean_temp_copy() {
@@ -61,6 +87,33 @@ fn sanitized_snapshot_open_path_uses_clean_temp_copy() {
     let cleaned = std::fs::read_to_string(&opened).unwrap();
     assert!(!cleaned.contains("SECRET_APP_OPEN"), "{cleaned}");
     assert!(cleaned.contains("https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "旧 snapshot.html 不得改写");
+    let _ = std::fs::remove_file(&opened);
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn sanitized_snapshot_open_path_quarantines_unparseable_snapshot_with_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snapshot.html");
+    let clean = "https://www.xiaohongshu.com/explore/6b2a736d000000000902d745";
+    let mut encoded = String::new();
+    for byte in format!("{clean}?xsec_token=SECRET_APP_OPEN_DEEP").bytes() {
+        encoded.push('%');
+        for _ in 1..48 {
+            encoded.push_str("25");
+        }
+        encoded.push_str(&format!("{byte:02X}"));
+    }
+    let raw = format!("<html><body><p>旧正文不应外开</p><pre>{encoded}</pre></body></html>");
+    std::fs::write(&path, &raw).unwrap();
+    let opened = sanitized_snapshot_open_path(&path).unwrap();
+    assert_ne!(opened, path);
+    let page = std::fs::read_to_string(&opened).unwrap();
+    assert!(page.contains("重新剪藏"), "{page}");
+    assert!(page.contains("原件仍保留"), "{page}");
+    assert!(!page.contains("SECRET_APP_OPEN_DEEP"), "{page}");
+    assert!(!page.contains("旧正文不应外开"), "{page}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw, "旧 snapshot.html 不得改写");
     let _ = std::fs::remove_file(&opened);
 }

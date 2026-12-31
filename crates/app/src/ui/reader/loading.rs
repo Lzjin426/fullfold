@@ -174,6 +174,7 @@ impl AppView {
         clip.tv_extensions = None;
         clip.ext_width = None;
         clip.error = error;
+        clip.quarantine = None;
         clip.loading = false;
         clip.tv_state = None;
         clip._tv_sub = None;
@@ -256,6 +257,7 @@ impl AppView {
         clip.tv_state = None;
         clip._tv_sub = None;
         clip.error = Some(crate::error_copy::humanize(&message));
+        clip.quarantine = None;
         clip.loading = false;
         clip.template_state = TemplateViewState::default();
         clip.view_mode = ReaderViewMode::Clean;
@@ -274,6 +276,7 @@ impl AppView {
         dir: Option<PathBuf>,
         markdown: Option<std::result::Result<String, String>>,
         snapshot: Option<PathBuf>,
+        quarantine: Option<fullfold_core::QuarantineReason>,
         video: Option<crate::bg::ReaderVideoState>,
         cx: &mut Context<Self>,
     ) {
@@ -334,6 +337,33 @@ impl AppView {
                 video,
                 cx,
             ) {
+                cx.notify();
+            }
+            return;
+        }
+
+        if let Some(reason) = quarantine {
+            if self.commit_reader_article(
+                id.clone(),
+                item,
+                dir,
+                None,
+                None,
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                None,
+                video,
+                cx,
+            ) {
+                if let Some(clip) = self.clip_reader.as_mut() {
+                    clip.quarantine = Some(reason);
+                    clip.markdown = None;
+                    clip.snapshot = None;
+                }
+                self.close_reader_find_silent(cx);
+                self.translation.reader = Default::default();
+                self.translation.sel = Default::default();
                 cx.notify();
             }
             return;

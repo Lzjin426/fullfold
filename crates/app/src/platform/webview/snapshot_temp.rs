@@ -160,7 +160,12 @@ pub(crate) fn sanitized_snapshot_open_path(path: &Path) -> Result<PathBuf, Strin
     cleanup_stale_snapshot_open_copies();
     let html = std::fs::read_to_string(path)
         .map_err(|err| format!("读取快照失败：{err}"))?;
-    let cleaned = fullfold_core::sanitize_public_snapshot_html(&html);
+    let cleaned = match fullfold_core::project_public_snapshot_html(&html) {
+        fullfold_core::PublicText::Safe(text) => text,
+        fullfold_core::PublicText::Quarantined(_) => {
+            crate::platform::webview::links::quarantine_snapshot_page()
+        }
+    };
     let dir = process_copy_dir();
     create_private_copy_dir(&dir).map_err(|err| format!("创建快照临时目录失败：{err}"))?;
     let stamp = SystemTime::now()

@@ -110,6 +110,17 @@ pub fn quiet_import(
                 continue;
             }
         };
+        if export.quarantine.is_some() {
+            failed.push((
+                title,
+                format!(
+                    "{}。{}",
+                    crate::i18n::t(fullfold_core::QUARANTINE_NOTICE_TITLE),
+                    crate::i18n::t(fullfold_core::QUARANTINE_NOTICE_BODY)
+                ),
+            ));
+            continue;
+        }
         let clean_title = quiet_cli::sanitize_quiet_title(&title);
         let xml = replace_xml_title(&export.xml, &clean_title);
         let (xml, created_assets) =

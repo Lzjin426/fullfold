@@ -425,6 +425,11 @@ impl AppView {
         let Some(clip) = &self.clip_reader else {
             return false;
         };
+        if clip.quarantine.is_some() {
+            self.show_notice(crate::i18n::t("旧剪藏正文已隔离，请重新剪藏后再试").into());
+            cx.notify();
+            return true;
+        }
         let Some(item) = &clip.item else {
             return false;
         };
@@ -517,6 +522,11 @@ impl AppView {
     }
 
     pub fn clip_reader_copy_markdown(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.clip_reader.as_ref().is_some_and(|c| c.quarantine.is_some()) {
+            self.show_notice(crate::i18n::t("旧剪藏正文已隔离，请重新剪藏后再试").into());
+            cx.notify();
+            return false;
+        }
         let Some((plain, _)) = self.clip_export_data() else {
             self.show_notice(crate::i18n::t("正文还在加载，稍后再试").into());
             cx.notify();
@@ -529,6 +539,11 @@ impl AppView {
     }
 
     pub fn clip_reader_copy_html(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.clip_reader.as_ref().is_some_and(|c| c.quarantine.is_some()) {
+            self.show_notice(crate::i18n::t("旧剪藏正文已隔离，请重新剪藏后再试").into());
+            cx.notify();
+            return false;
+        }
         let Some((_, html)) = self.clip_export_data() else {
             self.show_notice(crate::i18n::t("正文还在加载，稍后再试").into());
             cx.notify();

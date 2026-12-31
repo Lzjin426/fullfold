@@ -7,6 +7,11 @@ use super::*;
 pub(super) fn run(tx: &MsgSink, backend: Option<&SharedBackend>, id: ItemId, dest: PathBuf, target_lang: Option<&str>) {
     let result = match backend {
         Some(b) => match target_lang.map_or_else(|| b.export_quiet(&id), |lang| b.export_quiet_bilingual(&id, lang)) {
+            Ok(quiet) if quiet.quarantine.is_some() => Err(format!(
+                "{}。{}",
+                crate::i18n::t(fullfold_core::QUARANTINE_NOTICE_TITLE),
+                crate::i18n::t(fullfold_core::QUARANTINE_NOTICE_BODY)
+            )),
             Ok(quiet) => (|| -> std::result::Result<PathBuf, String> {
                 let dst = unique_dest(
                     dest.parent().unwrap_or(std::path::Path::new(".")),

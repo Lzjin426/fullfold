@@ -232,20 +232,21 @@ impl Worker {
                             });
                             #[cfg(target_family = "wasm")]
                             let dir: Option<PathBuf> = None;
-                            let (markdown, snapshot) = if item.kind == ItemKind::Article {
+                            let (markdown, snapshot, quarantine) = if item.kind == ItemKind::Article {
                                 match b.article(&id) {
+                                    Ok(doc) if doc.quarantine.is_some() => (None, None, doc.quarantine),
                                     #[cfg(not(target_family = "wasm"))]
                                     Ok(doc) => {
                                         let md = b.article_markdown(&id).map_err(err);
                                         let snap = doc.html_path.filter(|path| path.is_file());
-                                        (Some(md), snap)
+                                        (Some(md), snap, None)
                                     }
                                     #[cfg(target_family = "wasm")]
-                                    Ok(doc) => (Some(Ok(doc.text)), doc.html_path),
-                                    Err(e) => (Some(Err(err(e))), None),
+                                    Ok(doc) => (Some(Ok(doc.text)), doc.html_path, None),
+                                    Err(e) => (Some(Err(err(e))), None, None),
                                 }
                             } else {
-                                (None, None)
+                                (None, None, None)
                             };
                             let _ = self.tx.send(Msg::ArticleFull {
                                 id,
@@ -253,6 +254,7 @@ impl Worker {
                                 dir,
                                 markdown,
                                 snapshot,
+                                quarantine,
                                 video,
                             });
                         }
@@ -263,6 +265,7 @@ impl Worker {
                                 dir: None,
                                 markdown: None,
                                 snapshot: None,
+                                quarantine: None,
                                 video: None,
                             });
                         }
@@ -274,6 +277,7 @@ impl Worker {
                             dir: None,
                             markdown: None,
                             snapshot: None,
+                            quarantine: None,
                             video: None,
                         });
                     }

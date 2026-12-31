@@ -518,8 +518,14 @@ pub(crate) fn respond_snapshot_html(
     };
     match std::fs::read_to_string(path) {
         Ok(html) => {
-            let html = fullfold_core::sanitize_public_snapshot_html(&html);
-            response(inject_snapshot_bridge_html(&html, source_url))
+            match fullfold_core::project_public_snapshot_html(&html) {
+                fullfold_core::PublicText::Safe(cleaned) => {
+                    response(inject_snapshot_bridge_html(&cleaned, source_url))
+                }
+                fullfold_core::PublicText::Quarantined(_) => {
+                    response(quarantine_snapshot_page())
+                }
+            }
         }
         Err(_) => wry::http::Response::builder()
             .status(404)
@@ -527,6 +533,34 @@ pub(crate) fn respond_snapshot_html(
             .body(std::borrow::Cow::Borrowed(&b"not found"[..]))
             .expect("静态应答构造"),
     }
+}
+
+/// 旧快照无法安全解析时返回的安全提示页（绝不回退原 HTML 或任何原文）。
+pub(crate) fn quarantine_snapshot_page() -> String {
+    fn escape(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    }
+    let title = escape(crate::i18n::t(fullfold_core::QUARANTINE_NOTICE_TITLE));
+    let body = escape(crate::i18n::t(fullfold_core::QUARANTINE_NOTICE_BODY));
+    format!(
+        concat!(
+            "<!doctype html><html><head><meta charset=\"utf-8\">",
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+            "<title>{title}</title><style>",
+            "html,body{{margin:0;height:100%;background:#f6f5f2;color:#1f2328;",
+            "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei UI',sans-serif;}}",
+            "main{{min-height:100%;display:flex;flex-direction:column;align-items:center;",
+            "justify-content:center;gap:14px;padding:32px;box-sizing:border-box;text-align:center;}}",
+            "h1{{margin:0;font-size:18px;font-weight:600;}}",
+            "p{{margin:0;max-width:560px;font-size:13px;line-height:1.7;color:#5b6270;}}",
+            "</style></head><body><main><h1>{title}</h1><p>{body}</p></main></body></html>"
+        ),
+        title = title,
+        body = body
+    )
 }
 
 #[cfg(test)]

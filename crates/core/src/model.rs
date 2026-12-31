@@ -521,8 +521,10 @@ pub fn item_dir_is_article_cover(item_dir: &Path) -> Option<bool> {
     Some(item.kind == ItemKind::Article && item.cover.is_some())
 }
 
-/// 从磁盘读取并解析 `item.json`。
-pub(crate) fn read_item_json(item_dir: &Path) -> Result<ItemJson> {
+/// 从磁盘读取并解析 `item.json`（同时返回公开字段隔离原因，供阅读器/导出提示）。
+pub(crate) fn read_item_json_with_audit(
+    item_dir: &Path,
+) -> Result<(ItemJson, Option<crate::article::QuarantineReason>)> {
     let path = item_dir.join("item.json");
     let bytes = fs::read(&path)?;
     let item: ItemJson = serde_json::from_slice(&bytes)
@@ -535,11 +537,24 @@ pub(crate) fn read_item_json(item_dir: &Path) -> Result<ItemJson> {
             MAX_ITEM_SCHEMA_VERSION
         )));
     }
-    // 公开读/索引/API 统一走内存脱敏投影；旧 item.json 本地字节不写回，私有
+    // 公开读/索引/API 统一走内存隔离投影；旧 item.json 本地字节不写回，私有
     // source_open_url 仅保留本机最小打开链接。
     let mut item = item;
-    scrub_public_item_fields(&mut item);
-    Ok(item)
+    let reason = scrub_public_item_fields_audited(&mut item);
+    Ok((item, reason))
+}
+
+/// 从磁盘读取并解析 `item.json`，返回公开投影后的内存副本。
+pub(crate) fn read_item_json(item_dir: &Path) -> Result<ItemJson> {
+    read_item_json_with_audit(item_dir).map(|(item, _)| item)
+}
+
+/// 只审计某条目 `item.json` 的公开字段是否需要隔离（不修改原文件）。
+pub(crate) fn item_json_public_quarantine(item_dir: &Path) -> Option<crate::article::QuarantineReason> {
+    let Some((_item, reason)) = read_item_json_with_audit(item_dir).ok() else {
+        return None;
+    };
+    reason
 }
 
 /// 查找高于当前支持版本的 `item.json`（与 `index::scan` 同一扫描口径）。
@@ -599,46 +614,71 @@ pub(crate) fn touch_item_json(item: &mut ItemJson, at_ms: i64) {
     item.rev = item.rev.saturating_add(1);
 }
 
-/// 递归清洗 JSON 值中的全部公开字符串（对象键、数字与私有字段另由调用方保留/排除）。
-fn scrub_public_json_strings(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::String(text) => {
-            *text = crate::article::scrub_share_token_urls_in_text(text);
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                scrub_public_json_strings(item);
+/// 递归投影 JSON 值中的全部公开字符串；返回首个隔离原因。
+fn scrub_public_json_strings(
+    value: &mut serde_json::Value,
+) -> Option<crate::article::QuarantineReason> {
+    fn walk(
+        value: &mut serde_json::Value,
+        reason: &mut Option<crate::article::QuarantineReason>,
+    ) {
+        match value {
+            serde_json::Value::String(text) => {
+                match crate::article::project_public_text(text) {
+                    crate::article::PublicText::Safe(cleaned) => *text = cleaned,
+                    crate::article::PublicText::Quarantined(found) => {
+                        reason.get_or_insert(found);
+                        text.clear();
+                    }
+                }
             }
-        }
-        serde_json::Value::Object(map) => {
-            for item in map.values_mut() {
-                scrub_public_json_strings(item);
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, reason);
+                }
             }
+            serde_json::Value::Object(map) => {
+                for item in map.values_mut() {
+                    walk(item, reason);
+                }
+            }
+            _ => {}
         }
-        _ => {}
     }
+    let mut reason = None;
+    walk(value, &mut reason);
+    reason
 }
 
-/// 原地清洗 `ItemJson` 的全部公开字段（含嵌套 chat/highlights/notes/videos/extra），
-/// 唯一例外是本机私有 `source_open_url`（保留最小化后的打开链接）。
-pub(crate) fn scrub_public_item_fields(item: &mut ItemJson) {
+/// 原地投影 `ItemJson` 的全部公开字段（含嵌套 chat/highlights/notes/videos/extra），
+/// 唯一例外是本机私有 `source_open_url`（保留最小化后的打开链接）；返回隔离原因。
+pub(crate) fn scrub_public_item_fields_audited(
+    item: &mut ItemJson,
+) -> Option<crate::article::QuarantineReason> {
     let private = item.source_open_url.clone();
+    let mut reason = None;
     if let Ok(mut value) = serde_json::to_value(&*item) {
-        scrub_public_json_strings(&mut value);
+        reason = scrub_public_json_strings(&mut value);
         if let Ok(mut cleaned) = serde_json::from_value::<ItemJson>(value) {
             cleaned.source_open_url = private;
             *item = cleaned;
         }
     }
+    reason
+}
+
+/// 原地清洗 `ItemJson` 的全部公开字段；隔离字段清空（绝不保留原文）。
+pub(crate) fn scrub_public_item_fields(item: &mut ItemJson) {
+    let _ = scrub_public_item_fields_audited(item);
 }
 
 /// 统一公开投影：导出的 `item.json` 与 `manifest.json` 必须从同一份脱敏副本派生。
-/// 清空私有 `source_open_url` 并递归清洗全部公开字符串；不修改库内原记录。
+/// 清空私有 `source_open_url` 并递归清洗/隔离全部公开字符串；不修改库内原记录。
 pub(crate) fn public_item_projection(item: &ItemJson) -> ItemJson {
     let mut projected = item.clone();
     projected.source_open_url = None;
     if let Ok(mut value) = serde_json::to_value(&projected) {
-        scrub_public_json_strings(&mut value);
+        let _ = scrub_public_json_strings(&mut value);
         if let Ok(cleaned) = serde_json::from_value::<ItemJson>(value) {
             return cleaned;
         }

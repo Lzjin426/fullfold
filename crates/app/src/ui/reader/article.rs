@@ -10,6 +10,27 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = self.palette;
+        if self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|clip| clip.quarantine.is_some())
+        {
+            return div()
+                .relative()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .w_full()
+                .child(crate::ui::empty_state::empty_page_body(
+                    crate::ui::empty_state::empty_page_glyph(IconName::Archive, true, &p),
+                    crate::ui::empty_state::empty_page_text(
+                        &p,
+                        crate::i18n::t(fullfold_core::QUARANTINE_NOTICE_TITLE).to_string(),
+                        crate::i18n::t(fullfold_core::QUARANTINE_NOTICE_BODY).to_string(),
+                        p.text,
+                    ),
+                ));
+        }
         // 目录刻度条贴阅读区左缘；目录卡展开时绝对定位悬浮，正文始终左右对称居中。
         let (pane_w, max_w, side_pad, compact, pane_x0) = self.reader_pane_geometry();
         let font_size = fullfold_core::config::typography::clamp_reader_font_size(

@@ -396,4 +396,10 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("当前演示库暂不支持独立阅读窗", "The demo library does not support separate reader windows yet"),
     ("松手打开独立阅读窗", "Release to open in Reader Window"),
     ("{} 轮对话", "{0} turns"),
+    ("这篇旧剪藏含有无法安全解析的内容", "This older clip contains content that cannot be parsed safely"),
+    ("为避免泄露隐私分享参数，正文已隔离，当前不展示也不导出。旧记录原件仍保留、未被改动；请重新剪藏该页面（或重新剪藏为新的剪藏）以恢复完整阅读。", "To avoid leaking private sharing parameters, the article has been quarantined and is neither shown nor exported. The original record is preserved unchanged; re-clip this page (or save a new clip) to restore the full article."),
+    ("旧剪藏正文已隔离，请重新剪藏后再试", "This older clip's content was quarantined; re-clip the page and try again"),
+    ("旧剪藏含有无法安全解析的内容，请重新剪藏", "This older clip contains content that cannot be parsed safely; please re-clip it"),
+    ("已隔离", "quarantined"),
+    ("；{n} 篇旧剪藏内容已隔离，请重新剪藏", "; {n} older clips were quarantined; re-clip them to restore content"),
 ];

@@ -147,7 +147,7 @@ fn collect_extra_article_assets(
 /// 把条目转为 Obsidian/文件夹导出输入；返回 `(markdown, item_dir, sources, missing_local, remote_links)`。
 fn load_item_document(
     backend: &SharedBackend, item: &Item, plain_folder: bool, target_lang: Option<&str>,
-) -> Result<(String, PathBuf, Vec<AssetSource>, usize, usize), String> {
+) -> Result<(String, PathBuf, Vec<AssetSource>, usize, usize, bool), String> {
     match item.kind {
         ItemKind::Article => {
             let article = backend.article(&item.id).map_err(err)?;
@@ -157,22 +157,25 @@ fn load_item_document(
                 .and_then(|p| p.parent())
                 .map(Path::to_path_buf)
                 .ok_or_else(|| crate::i18n::t("无法定位条目目录").to_string())?;
-            let markdown = match target_lang {
-                Some(lang) => match backend
+            let quarantined = article.quarantine.is_some();
+            let markdown = match (quarantined, target_lang) {
+                (true, _) => fullfold_core::quarantine_notice_markdown(),
+                (false, Some(lang)) => match backend
                     .article_markdown_for_export(&item.id, true, lang)
                     .map_err(err)?
                 {
                     Some(markdown) => markdown,
                     None => backend.article_markdown(&item.id).map_err(err)?,
                 },
-                None => backend.article_markdown(&item.id).map_err(err)?,
+                (false, None) => backend.article_markdown(&item.id).map_err(err)?,
             };
+            if quarantined { return Ok((markdown, item_dir, Vec::new(), 0, 0, true)); }
             let mut sources =
                 obsidian_export::note_asset_sources(&item_dir, &markdown, item.cover.as_deref());
             let (missing, remote) = collect_extra_article_assets(
                 &item_dir, &markdown, &item.inline_images, &item.failed_images, &mut sources,
             );
-            Ok((markdown, item_dir, sources, missing, remote))
+            Ok((markdown, item_dir, sources, missing, remote, false))
         }
         ItemKind::Image => {
             let original = backend.original_path(&item.id).map_err(err)?;
@@ -190,7 +193,7 @@ fn load_item_document(
                 key,
                 path: original,
             }];
-            Ok((markdown, dir, sources, 0, 0))
+            Ok((markdown, dir, sources, 0, 0, false))
         }
         ItemKind::Video => Err(crate::i18n::t(if plain_folder {
             "视频暂不支持导出到文件夹"
@@ -341,7 +344,8 @@ fn export_obsidian_items_with(
         .unwrap_or_else(|| "Obsidian".to_string());
 
     let total = ids.len();
-    let (mut ok, mut written_images, mut missing_images, mut remote_images) = (0usize, 0usize, 0usize, 0usize);
+    let (mut ok, mut written_images, mut missing_images, mut remote_images, mut quarantined) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut last_rel = String::new();
     let mut last_used_cli = false;
     let mut failures: Vec<String> = Vec::new();
@@ -363,7 +367,7 @@ fn export_obsidian_items_with(
             item.title.clone()
         };
         progress(ix + 1, total, &display_title);
-        let (markdown, _item_dir, sources, item_missing, item_remote) =
+        let (markdown, _item_dir, sources, item_missing, item_remote, item_quarantined) =
             match load_item_document(backend, &item, plain_folder, target_lang) {
                 Ok(doc) => doc,
                 Err(e) => {
@@ -371,6 +375,7 @@ fn export_obsidian_items_with(
                     continue;
                 }
             };
+        if item_quarantined { quarantined += 1; }
         let added = added_date_text(&item);
         let note = ObsidianNote {
             title: &display_title,
@@ -462,6 +467,12 @@ fn export_obsidian_items_with(
     }
     if last_used_cli && total == 1 {
         msg.push_str(crate::i18n::t(" · 官方 CLI"));
+    }
+    if quarantined > 0 {
+        msg.push_str(&crate::i18n::tf(
+            "；{n} 篇旧剪藏内容已隔离，请重新剪藏",
+            &[("n", quarantined.to_string())],
+        ));
     }
     Ok(msg)
 }

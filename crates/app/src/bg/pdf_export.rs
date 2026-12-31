@@ -381,14 +381,20 @@ fn load_pdf_source(
     match item.kind {
         ItemKind::Article => {
             let article = backend.article(&item.id).map_err(|e| e.to_string())?;
+            if article.quarantine.is_some() {
+                return Err(format!(
+                    "{}。{}",
+                    crate::i18n::t(fullfold_core::QUARANTINE_NOTICE_TITLE),
+                    crate::i18n::t(fullfold_core::QUARANTINE_NOTICE_BODY)
+                ));
+            }
             let item_dir = article
                 .markdown_path
                 .parent()
                 .and_then(|p| p.parent())
                 .map(Path::to_path_buf)
                 .ok_or_else(|| crate::i18n::t("无法定位条目目录").to_string())?;
-            let markdown = std::fs::read_to_string(&article.markdown_path)
-                .map_err(|e| crate::i18n::tf("读取正文失败：{e}", &[("e", e.to_string())]))?;
+            let markdown = backend.article_markdown(&item.id).map_err(|e| e.to_string())?;
             Ok((markdown, item_dir, item.highlights.clone()))
         }
         ItemKind::Video => {

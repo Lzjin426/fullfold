@@ -28,7 +28,8 @@ use crate::library_txn::{
 };
 use crate::meta;
 use crate::model::{
-    FolderRecord, ItemJson, LibraryJson, PendingFolderCleanup, canonical_dir, read_item_json, read_library,
+    FolderRecord, ItemJson, LibraryJson, PendingFolderCleanup, canonical_dir, read_item_json,
+    read_item_json_with_audit, read_library,
     set_deleted_at, write_item_json,
 };
 use crate::palette;
@@ -709,6 +710,27 @@ impl Fullfold {
         Ok((hits, total))
     }
 
+}
+
+
+/// 公开读取文章正文：有界投影；隔离时返回安全提示 Markdown 与原因，绝不返回原文。
+fn public_article_markdown(
+    item_dir: &Path,
+    metadata_reason: Option<crate::article::QuarantineReason>,
+) -> Result<(String, Option<crate::article::QuarantineReason>)> {
+    let raw = fs::read_to_string(item_dir.join("files").join("content.md"))?;
+    let mut reason = metadata_reason;
+    let cleaned = match crate::article::project_public_text(&raw) {
+        crate::article::PublicText::Safe(text) => text,
+        crate::article::PublicText::Quarantined(found) => {
+            reason.get_or_insert(found);
+            String::new()
+        }
+    };
+    if let Some(found) = reason {
+        return Ok((crate::article::quarantine_notice_markdown(), Some(found)));
+    }
+    Ok((cleaned, None))
 }
 
 impl Backend for Fullfold {
@@ -1476,7 +1498,7 @@ impl Backend for Fullfold {
 
     fn article(&self, id: &ItemId) -> Result<ArticleDoc> {
         let located = self.locate(id)?;
-        let item = read_item_json(&located.dir)?;
+        let (item, metadata_reason) = read_item_json_with_audit(&located.dir)?;
         if item.kind != ItemKind::Article {
             return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
         }
@@ -1485,13 +1507,42 @@ impl Backend for Fullfold {
             return Err(CoreError::Corrupt(format!("文章 {id} 缺少正文文件")));
         }
         let html = located.dir.join("files").join("snapshot.html");
-        let content = fs::read_to_string(&markdown)?;
-        let content = crate::article::scrub_share_token_urls_in_text(&content);
+        let raw_content = fs::read_to_string(&markdown)?;
+        let mut reason = metadata_reason;
+        let content = match crate::article::project_public_text(&raw_content) {
+            crate::article::PublicText::Safe(text) => text,
+            crate::article::PublicText::Quarantined(found) => {
+                reason.get_or_insert(found);
+                String::new()
+            }
+        };
+        let snapshot_ok = if html.is_file() {
+            let raw_html = fs::read_to_string(&html)?;
+            match crate::article::project_public_snapshot_html(&raw_html) {
+                crate::article::PublicText::Safe(_) => true,
+                crate::article::PublicText::Quarantined(found) => {
+                    reason.get_or_insert(found);
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if let Some(found) = reason {
+            return Ok(ArticleDoc {
+                markdown_path: markdown,
+                // 隔离记录不暴露快照路径，快照协议/外开另有安全提示页兜底。
+                html_path: None,
+                text: crate::article::quarantine_notice_text(),
+                quarantine: Some(found),
+            });
+        }
         Ok(ArticleDoc {
             markdown_path: markdown,
             // 没有快照文件就是 None：桌面端会自动落回纯净阅读，而不是把 Markdown 当网页快照。
-            html_path: html.is_file().then_some(html),
+            html_path: snapshot_ok.then_some(html),
             text: article::plain_text(&content),
+            quarantine: None,
         })
     }
 
@@ -1502,12 +1553,11 @@ impl Backend for Fullfold {
 
     fn export_quiet(&self, id: &ItemId) -> Result<QuietExport> {
         let located = self.locate(id)?;
-        let item = read_item_json(&located.dir)?;
+        let (item, metadata_reason) = read_item_json_with_audit(&located.dir)?;
         if item.kind != ItemKind::Article {
             return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
         }
-        let markdown_path = located.dir.join("files").join("content.md");
-        let markdown = fs::read_to_string(&markdown_path)?;
+        let (markdown, quarantine) = public_article_markdown(&located.dir, metadata_reason)?;
         let (image_widths, image_dims) = quiet_image_export_meta(&item);
         let report = article::quiet_export_report(
             &located.dir,
@@ -1527,6 +1577,7 @@ impl Backend for Fullfold {
         );
         Ok(QuietExport {
             xml: report.xml,
+            quarantine,
             assets: report.assets,
             asset_names: report.asset_names,
             unplaced: report.unplaced,
@@ -1540,12 +1591,11 @@ impl Backend for Fullfold {
         include_highlights: bool,
     ) -> Result<QuietExport> {
         let located = self.locate(id)?;
-        let item = read_item_json(&located.dir)?;
+        let (item, metadata_reason) = read_item_json_with_audit(&located.dir)?;
         if item.kind != ItemKind::Article {
             return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
         }
-        let markdown_path = located.dir.join("files").join("content.md");
-        let markdown = fs::read_to_string(&markdown_path)?;
+        let (markdown, quarantine) = public_article_markdown(&located.dir, metadata_reason)?;
         let empty: Vec<crate::api::Highlight> = Vec::new();
         let highlights = if include_highlights {
             &item.highlights
@@ -1571,6 +1621,7 @@ impl Backend for Fullfold {
         );
         Ok(QuietExport {
             xml: report.xml,
+            quarantine,
             assets: report.assets,
             asset_names: report.asset_names,
             unplaced: report.unplaced,
@@ -1584,10 +1635,11 @@ impl Backend for Fullfold {
         include_highlights: bool,
     ) -> Result<QuietMarkdownExport> {
         let located = self.locate(id)?;
-        let item = read_item_json(&located.dir)?;
+        let (item, metadata_reason) = read_item_json_with_audit(&located.dir)?;
+        let mut quarantine = metadata_reason;
         let (markdown, assets) = if item.kind == ItemKind::Article {
-            let markdown_path = located.dir.join("files").join("content.md");
-            let markdown = fs::read_to_string(&markdown_path)?;
+            let (markdown, reason) = public_article_markdown(&located.dir, metadata_reason)?;
+            quarantine = reason;
             let (image_widths, image_dims) = quiet_image_export_meta(&item);
             article::quiet_markdown_article(
                 &located.dir,
@@ -1626,6 +1678,7 @@ impl Backend for Fullfold {
         Ok(QuietMarkdownExport {
             title: item.title,
             markdown,
+            quarantine,
             assets,
         })
     }
@@ -1671,12 +1724,14 @@ impl Backend for Fullfold {
         target_lang: &str,
     ) -> Result<Option<String>> {
         let located = self.locate(id)?;
-        let item = read_item_json(&located.dir)?;
+        let (item, metadata_reason) = read_item_json_with_audit(&located.dir)?;
         if item.kind != ItemKind::Article {
             return Ok(None);
         }
-        let markdown = fs::read_to_string(located.dir.join("files").join("content.md"))?;
-        let markdown = crate::article::scrub_share_token_urls_in_text(&markdown);
+        let (markdown, quarantine) = public_article_markdown(&located.dir, metadata_reason)?;
+        if quarantine.is_some() {
+            return Ok(Some(markdown));
+        }
         if !bilingual {
             return Ok(Some(markdown));
         }
@@ -1690,12 +1745,16 @@ impl Backend for Fullfold {
         target_lang: &str,
     ) -> Result<QuietExport> {
         let located = self.locate(id)?;
-        let item = read_item_json(&located.dir)?;
+        let (item, metadata_reason) = read_item_json_with_audit(&located.dir)?;
         if item.kind != ItemKind::Article {
             return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
         }
-        let markdown = fs::read_to_string(located.dir.join("files").join("content.md"))?;
-        let markdown = self.bilingual_article_markdown(id, &markdown, target_lang)?;
+        let (markdown, quarantine) = public_article_markdown(&located.dir, metadata_reason)?;
+        let markdown = if quarantine.is_some() {
+            markdown
+        } else {
+            self.bilingual_article_markdown(id, &markdown, target_lang)?
+        };
         let empty: Vec<crate::api::Highlight> = Vec::new();
         let highlights = if include_highlights {
             &item.highlights
@@ -1721,6 +1780,7 @@ impl Backend for Fullfold {
         );
         Ok(QuietExport {
             xml: report.xml,
+            quarantine,
             assets: report.assets,
             asset_names: report.asset_names,
             unplaced: report.unplaced,
@@ -1735,10 +1795,16 @@ impl Backend for Fullfold {
         target_lang: &str,
     ) -> Result<QuietMarkdownExport> {
         let located = self.locate(id)?;
-        let item = read_item_json(&located.dir)?;
+        let (item, metadata_reason) = read_item_json_with_audit(&located.dir)?;
+        let mut quarantine = metadata_reason;
         let (markdown, assets) = if item.kind == ItemKind::Article {
-            let markdown = fs::read_to_string(located.dir.join("files").join("content.md"))?;
-            let markdown = self.bilingual_article_markdown(id, &markdown, target_lang)?;
+            let (markdown, reason) = public_article_markdown(&located.dir, metadata_reason)?;
+            quarantine = reason;
+            let markdown = if quarantine.is_some() {
+                markdown
+            } else {
+                self.bilingual_article_markdown(id, &markdown, target_lang)?
+            };
             let (image_widths, image_dims) = quiet_image_export_meta(&item);
             article::quiet_markdown_article(
                 &located.dir,
@@ -1774,18 +1840,23 @@ impl Backend for Fullfold {
         Ok(QuietMarkdownExport {
             title: item.title,
             markdown,
+            quarantine,
             assets,
         })
     }
 
     fn export_quiet_bilingual(&self, id: &ItemId, target_lang: &str) -> Result<QuietExport> {
         let located = self.locate(id)?;
-        let item = read_item_json(&located.dir)?;
+        let (item, metadata_reason) = read_item_json_with_audit(&located.dir)?;
         if item.kind != ItemKind::Article {
             return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
         }
-        let markdown = fs::read_to_string(located.dir.join("files").join("content.md"))?;
-        let markdown = self.bilingual_article_markdown(id, &markdown, target_lang)?;
+        let (markdown, quarantine) = public_article_markdown(&located.dir, metadata_reason)?;
+        let markdown = if quarantine.is_some() {
+            markdown
+        } else {
+            self.bilingual_article_markdown(id, &markdown, target_lang)?
+        };
         let (image_widths, image_dims) = quiet_image_export_meta(&item);
         let report = article::quiet_export_report(
             &located.dir,
@@ -1805,6 +1876,7 @@ impl Backend for Fullfold {
         );
         Ok(QuietExport {
             xml: report.xml,
+            quarantine,
             assets: report.assets,
             asset_names: report.asset_names,
             unplaced: report.unplaced,

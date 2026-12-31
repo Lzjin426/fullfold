@@ -322,6 +322,35 @@ pub enum CoreError {
 /// 核心库统一返回类型。
 pub type Result<T> = std::result::Result<T, CoreError>;
 
+/// 旧剪藏隔离提示标题（与 App i18n 文案键同源）。
+pub const QUARANTINE_NOTICE_TITLE: &str = "这篇旧剪藏含有无法安全解析的内容";
+/// 旧剪藏隔离提示正文（与 App i18n 文案键同源）。
+pub const QUARANTINE_NOTICE_BODY: &str = "为避免泄露隐私分享参数，正文已隔离，当前不展示也不导出。旧记录原件仍保留、未被改动；请重新剪藏该页面（或重新剪藏为新的剪藏）以恢复完整阅读。";
+
+
+/// 旧剪藏公开内容无法安全解析时的隔离原因（派生投影，不写回本地旧记录）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuarantineReason {
+    /// 解析预算耗尽，无法证明剩余内容安全。
+    BudgetExhausted,
+    /// 编码层数超过固定上限，无法确认最终明文。
+    OpaqueEncoding,
+    /// 有界清洗后仍残留可疑敏感参数结构。
+    UnresolvedSensitiveStructure,
+}
+
+impl QuarantineReason {
+    /// 稳定机器可读标识（清单/测试用）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BudgetExhausted => "budget_exhausted",
+            Self::OpaqueEncoding => "opaque_encoding",
+            Self::UnresolvedSensitiveStructure => "unresolved_sensitive_structure",
+        }
+    }
+}
+
 /// 批量删除（彻底删除/清空回收站）的真实结果。
 ///
 /// 部分条目失败时不丢弃已完成项：界面按 `deleted` 精确裁剪撤销栈并刷新，
@@ -1523,8 +1552,10 @@ pub struct ArticleDoc {
     pub markdown_path: PathBuf,
     /// `files/snapshot.html` 绝对路径；来源没有正文 HTML（提取失败或旧版扩展）时为 `None`。
     pub html_path: Option<PathBuf>,
-    /// 从 Markdown 提取的纯文本。
+    /// 从 Markdown 提取的纯文本；隔离时仅含安全提示文本。
     pub text: String,
+    /// 旧剪藏公开内容无法安全解析时的隔离原因；安全时为 `None`。
+    pub quarantine: Option<QuarantineReason>,
 }
 
 /// Quiet 导出结果；XML 为 DocxXML 片段。
@@ -1532,6 +1563,8 @@ pub struct ArticleDoc {
 pub struct QuietExport {
     /// DocxXML 字符串。
     pub xml: String,
+    /// 旧剪藏公开内容被隔离时的原因（xml 仅为安全提示片段）。
+    pub quarantine: Option<QuarantineReason>,
     /// 需要复制到 Quiet 库 `.assets/` 的本地文件。
     pub assets: Vec<PathBuf>,
     /// 与 `assets` 一一对应的 XML 文件名。
@@ -1562,8 +1595,10 @@ pub struct QuietXmlBlock {
 pub struct QuietMarkdownExport {
     /// 建议文档标题。
     pub title: String,
-    /// Markdown 正文（本地图片使用相对文件名引用）。
+    /// Markdown 正文（本地图片使用相对文件名引用）；隔离时仅为安全提示。
     pub markdown: String,
+    /// 旧剪藏公开内容被隔离时的原因；安全时为 `None`。
+    pub quarantine: Option<QuarantineReason>,
     /// 需与 `.md` 同目录暂存的本地图片路径，供 `quiet import` 一并导入。
     pub assets: Vec<PathBuf>,
 }

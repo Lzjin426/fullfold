@@ -108,6 +108,9 @@ struct ManifestItem {
     item_json: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     markdown_path: Option<String>,
+    /// 旧剪藏含无法安全解析内容时的隔离原因；内容已替换为重新剪藏提示。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quarantine_reason: Option<String>,
     files: Vec<String>,
 }
 
@@ -284,16 +287,48 @@ impl Fullfold {
                 return Err(fail(&temp_dir, error.into()));
             }
             let mut file_rels: Vec<String> = Vec::new();
-            match copy_item_tree(&item.dir, &export_dir, cancel, &mut file_rels) {
-                Ok(()) => {}
+            let mut item_quarantine =
+                crate::model::item_json_public_quarantine(&item.dir);
+            let content_projection = if item.json.kind == ItemKind::Article {
+                match fs::read_to_string(item.dir.join("files").join("content.md")) {
+                    Ok(raw) => Some(crate::article::project_public_text(&raw)),
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+            if let Some(crate::article::PublicText::Quarantined(reason)) = &content_projection {
+                item_quarantine.get_or_insert(*reason);
+            }
+            match copy_item_tree(
+                &item.dir,
+                &export_dir,
+                cancel,
+                &mut file_rels,
+            ) {
+                Ok(reason) => {
+                    if let Some(found) = reason {
+                        item_quarantine.get_or_insert(found);
+                    }
+                }
                 Err(CoreError::Canceled) => {
                     cleanup_temp(&temp_dir);
                     return Ok(canceled_export_report(final_dir, started, issues));
                 }
                 Err(error) => return Err(fail(&temp_dir, error)),
             }
+            if let Some(found) = item_quarantine {
+                push_issue(
+                    &mut issues,
+                    format!("{}#{}", item_rel_dir, item.json.id),
+                    format!(
+                        "旧剪藏含有无法安全解析的内容，已隔离，请重新剪藏（{}）",
+                        found.as_str()
+                    ),
+                );
+            }
             // 统一公开投影：导出 item.json 与 manifest.json 必须共享同一份脱敏副本；
-            // 清空私有 source_open_url 并递归清洗全部公开/嵌套字段，绝不修改库内原记录。
+            // 清空私有 source_open_url 并递归清洗/隔离全部公开/嵌套字段，绝不修改库内原记录。
             let mut sanitized = crate::model::public_item_projection(&item.json);
             if options.redact_local_paths {
                 sanitized.source_path = None;
@@ -316,15 +351,22 @@ impl Fullfold {
                 .collect();
             let markdown_rel = if options.markdown {
                 let body = if sanitized.kind == ItemKind::Article {
-                    match fs::read_to_string(item.dir.join("files").join("content.md")) {
-                        Ok(text) => Some(text),
-                        Err(error) => {
-                            push_issue(
-                                &mut issues,
-                                format!("{}#{}", item_rel_dir, sanitized.id),
-                                format!("正文读取失败：{}", friendly_io_reason(&error)),
-                            );
-                            None
+                    if item_quarantine.is_some() {
+                        Some(crate::article::quarantine_notice_markdown())
+                    } else {
+                        match &content_projection {
+                            Some(crate::article::PublicText::Safe(text)) => Some(text.clone()),
+                            Some(crate::article::PublicText::Quarantined(_)) => {
+                                Some(crate::article::quarantine_notice_markdown())
+                            }
+                            None => {
+                                push_issue(
+                                    &mut issues,
+                                    format!("{}#{}", item_rel_dir, sanitized.id),
+                                    "正文读取失败：文件缺失或无法读取".to_string(),
+                                );
+                                None
+                            }
                         }
                     }
                 } else {
@@ -383,6 +425,7 @@ impl Fullfold {
                 library_dir: item_rel_dir.clone(),
                 item_json: item_json_rel,
                 markdown_path: markdown_rel,
+                quarantine_reason: item_quarantine.map(|reason| reason.as_str().to_string()),
                 files: export_files,
             });
         }
@@ -591,6 +634,10 @@ impl Fullfold {
             failed: 0,
             canceling: false,
         });
+        let quarantined_items = issues
+            .iter()
+            .filter(|issue| issue.reason.contains("请重新剪藏"))
+            .count();
         Ok(LibraryExportReport {
             output_dir: final_dir,
             zip_path,
@@ -602,6 +649,7 @@ impl Fullfold {
             canceled: false,
             elapsed_ms: started.elapsed().as_millis() as u64,
             issues,
+            quarantined_items,
         })
     }
 }
@@ -781,7 +829,8 @@ fn copy_item_tree(
     export_dir: &Path,
     cancel: &AtomicBool,
     files: &mut Vec<String>,
-) -> Result<()> {
+) -> Result<Option<crate::article::QuarantineReason>> {
+    let mut quarantine = None;
     for entry in WalkDir::new(src_dir)
         .follow_links(false)
         .sort_by_file_name()
@@ -813,10 +862,12 @@ fn copy_item_tree(
         }
         copy_stream_no_hash(entry.path(), &target, cancel)?;
         // 导出副本兜底：文本/版本文件不设大小/NUL 阈值；UTF-8/UTF-16 按原编码清洗写回。
-        scrub_export_file(&target, &rel)?;
+        if let Some(found) = scrub_export_file(&target, &rel)? {
+            quarantine.get_or_insert(found);
+        }
         files.push(rel);
     }
-    Ok(())
+    Ok(quarantine)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1022,12 +1073,17 @@ fn scrub_virtual_text_spans(
     bytes: &[u8],
     virtual_text: &str,
     virtual_map: &[(usize, usize)],
-) -> Option<Vec<(usize, usize)>> {
-    let cleaned = crate::article::scrub_share_token_urls_in_text(virtual_text);
+) -> std::result::Result<Option<Vec<(usize, usize)>>, crate::article::QuarantineReason> {
+    let cleaned = match crate::article::project_public_text(virtual_text) {
+        crate::article::PublicText::Safe(text) => text,
+        crate::article::PublicText::Quarantined(reason) => return Err(reason),
+    };
     if cleaned == virtual_text {
-        return None;
+        return Ok(None);
     }
-    let deleted = deleted_virtual_spans(virtual_text, &cleaned)?;
+    let Some(deleted) = deleted_virtual_spans(virtual_text, &cleaned) else {
+        return Ok(None);
+    };
     let mut raw_spans: Vec<(usize, usize)> = Vec::new();
     for (start, end) in deleted {
         if start >= end || end > virtual_map.len() {
@@ -1052,17 +1108,20 @@ fn scrub_virtual_text_spans(
         }
     }
     if raw_spans.is_empty() || bytes.is_empty() {
-        return None;
+        return Ok(None);
     }
-    Some(raw_spans)
+    Ok(Some(raw_spans))
 }
 
-fn scrub_malformed_utf16_bom_lossless(bytes: &[u8], little_endian: bool) -> Option<Vec<u8>> {
+fn scrub_malformed_utf16_bom_lossless(
+    bytes: &[u8],
+    little_endian: bool,
+) -> std::result::Result<Option<Vec<u8>>, crate::article::QuarantineReason> {
     let (virtual_text, virtual_map) = malformed_utf16_bom_to_virtual_text(bytes, little_endian);
-    let Some(mut raw_spans) = scrub_virtual_text_spans(bytes, &virtual_text, &virtual_map) else {
-        return None;
+    let Some(mut raw_spans) = scrub_virtual_text_spans(bytes, &virtual_text, &virtual_map)? else {
+        return Ok(None);
     };
-    Some(apply_byte_spans(bytes, &mut raw_spans))
+    Ok(Some(apply_byte_spans(bytes, &mut raw_spans)))
 }
 
 fn apply_byte_spans(bytes: &[u8], spans: &mut Vec<(usize, usize)>) -> Vec<u8> {
@@ -1093,40 +1152,60 @@ fn apply_byte_spans(bytes: &[u8], spans: &mut Vec<(usize, usize)>) -> Vec<u8> {
 /// 字节级无损脱敏：将可识别字节映射为虚拟文本，复用统一 URL/嵌套/百分号/转义
 /// 扫描语义定位敏感参数 span，再只删除原始字节中的命中 span；其余字节（含非法
 /// UTF-8、NUL、GBK 编码字节与畸形 UTF-16 BOM 中未命中单元）逐字节保留。
-fn scrub_export_bytes_lossless(bytes: &[u8]) -> Vec<u8> {
+fn scrub_export_bytes_lossless(
+    bytes: &[u8],
+) -> std::result::Result<Vec<u8>, crate::article::QuarantineReason> {
     if bytes.starts_with(&[0xFF, 0xFE]) {
-        if let Some(cleaned) = scrub_malformed_utf16_bom_lossless(bytes, true) {
-            return cleaned;
+        if let Some(cleaned) = scrub_malformed_utf16_bom_lossless(bytes, true)? {
+            return Ok(cleaned);
         }
-        return bytes.to_vec();
+        return Ok(bytes.to_vec());
     }
     if bytes.starts_with(&[0xFE, 0xFF]) {
-        if let Some(cleaned) = scrub_malformed_utf16_bom_lossless(bytes, false) {
-            return cleaned;
+        if let Some(cleaned) = scrub_malformed_utf16_bom_lossless(bytes, false)? {
+            return Ok(cleaned);
         }
-        return bytes.to_vec();
+        return Ok(bytes.to_vec());
     }
     let (virtual_text, virtual_map) = bytes_to_virtual_text(bytes);
-    let Some(mut raw_spans) = scrub_virtual_text_spans(bytes, &virtual_text, &virtual_map) else {
-        return bytes.to_vec();
+    let Some(mut raw_spans) = scrub_virtual_text_spans(bytes, &virtual_text, &virtual_map)? else {
+        return Ok(bytes.to_vec());
     };
-    apply_byte_spans(bytes, &mut raw_spans)
+    Ok(apply_byte_spans(bytes, &mut raw_spans))
 }
 
-fn scrub_export_file(target: &Path, _rel: &str) -> Result<()> {
+fn scrub_export_file(
+    target: &Path,
+    _rel: &str,
+) -> Result<Option<crate::article::QuarantineReason>> {
     let bytes = fs::read(target)?;
     if let Some((text, encoding)) = decode_export_text(&bytes) {
-        let cleaned = crate::article::scrub_share_token_urls_in_text(&text);
-        if cleaned != text {
-            fs::write(target, encode_export_text(&cleaned, encoding))?;
+        match crate::article::project_public_text(&text) {
+            crate::article::PublicText::Safe(cleaned) => {
+                if cleaned != text {
+                    fs::write(target, encode_export_text(&cleaned, encoding))?;
+                }
+                return Ok(None);
+            }
+            crate::article::PublicText::Quarantined(reason) => {
+                let notice = crate::article::quarantine_notice_markdown();
+                fs::write(target, encode_export_text(&notice, encoding))?;
+                return Ok(Some(reason));
+            }
         }
-        return Ok(());
     }
-    let cleaned = scrub_export_bytes_lossless(&bytes);
-    if cleaned != bytes {
-        fs::write(target, cleaned)?;
+    match scrub_export_bytes_lossless(&bytes) {
+        Ok(cleaned) => {
+            if cleaned != bytes {
+                fs::write(target, cleaned)?;
+            }
+            Ok(None)
+        }
+        Err(reason) => {
+            fs::write(target, crate::article::quarantine_notice_markdown().as_bytes())?;
+            Ok(Some(reason))
+        }
     }
-    Ok(())
 }
 
 fn folder_chain(library: &LibraryJson, id: &str) -> Vec<FolderRecord> {

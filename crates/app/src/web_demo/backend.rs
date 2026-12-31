@@ -345,6 +345,7 @@ impl Backend for DemoBackend {
             markdown_path: PathBuf::from(format!("demo-assets/articles/{id}.md")),
             html_path: snapshot,
             text: markdown,
+            quarantine: None,
         })
     }
 

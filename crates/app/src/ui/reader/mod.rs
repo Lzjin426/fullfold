@@ -14,7 +14,6 @@ use gpui_kit::component::text::{
 use gpui_kit::component::{h_flex, v_flex, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-
 use crate::api::{Highlight, HighlightOp, Item, ItemId, ItemKind, ItemStatus, Patch};
 use fullfold_core::highlight::HighlightStyle;
 use crate::bg::Job;
@@ -23,9 +22,7 @@ use crate::site_name;
 use crate::ui::menu::list_natural_height;
 use crate::ui::widgets::*;
 use crate::AppView;
-
 mod quiet_banner;
-
 #[cfg(test)]
 pub(crate) use quiet_banner::{quiet_banner_kind, QuietBannerKind};
 
@@ -186,6 +183,8 @@ pub(crate) struct ClipReaderState {
     /// 视频条目的可播放状态（非视频恒为 `None`）。
     pub video: Option<crate::bg::ReaderVideoState>,
     pub error: Option<String>,
+    /// 旧剪藏公开内容被隔离时的原因；用于展示重新剪藏提示。
+    pub quarantine: Option<fullfold_core::QuarantineReason>,
     pub loading: bool,
     pub tv_state: Option<Entity<TextViewState>>,
     pub _tv_sub: Option<Subscription>,
@@ -486,6 +485,7 @@ impl ClipReaderState {
             markdown: None,
             video: None,
             error: None,
+            quarantine: None,
             loading: true,
             tv_state: None,
             _tv_sub: None,

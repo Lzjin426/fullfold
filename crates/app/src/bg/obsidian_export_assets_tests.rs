@@ -126,3 +126,53 @@ fn folder_export_keeps_failures_and_image_stats_in_one_notice() {
     assert!(msg.contains("已写 1 张本地图"), "图片写入统计缺失：{msg}");
     assert!(msg.contains("1 张缺失"), "缺失图片统计缺失：{msg}");
 }
+
+#[test]
+fn folder_export_quarantines_legacy_unparseable_article_with_recapture_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend: SharedBackend = Arc::new(Fullfold::open(&dir.path().join("lib")).unwrap());
+    let (id, item_dir) = seed_multi_image_article(&backend, "旧剪藏导出隔离", "# 初始\n\n正文");
+    let clean = "https://www.xiaohongshu.com/explore/6b2a736d000000000902d745";
+    let mut encoded = String::new();
+    for byte in format!("{clean}?xsec_token=SECRET_OB_OLD&foo=1").bytes() {
+        encoded.push('%');
+        for _ in 1..48 {
+            encoded.push_str("25");
+        }
+        encoded.push_str(&format!("{byte:02X}"));
+    }
+    let old_body = format!("# 旧正文\n\n{encoded}");
+    let content_path = item_dir.join("files/content.md");
+    std::fs::write(&content_path, old_body.as_bytes()).unwrap();
+    let before = std::fs::read(&content_path).unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let msg = export_obsidian_items_with(
+        &backend,
+        &[id],
+        &out,
+        "",
+        false,
+        false,
+        None,
+        true,
+        None,
+        None,
+        &mut |_, _, _| {},
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert!(msg.contains("已隔离"), "导出通知需提示隔离: {msg}");
+    assert!(msg.contains("重新剪藏"), "导出通知需提示重新剪藏: {msg}");
+    let note = std::fs::read_to_string(out.join("旧剪藏导出隔离.md")).unwrap();
+    assert!(note.contains("重新剪藏"), "{note}");
+    assert!(note.contains("原件仍保留"), "{note}");
+    assert!(!note.contains("SECRET_OB_OLD"), "{note}");
+    for entry in std::fs::read_dir(&out).unwrap().flatten() {
+        if entry.path().is_file() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            assert!(!text.contains("SECRET_OB_OLD"), "导出文件泄漏: {}", entry.path().display());
+        }
+    }
+    assert_eq!(std::fs::read(&content_path).unwrap(), before, "旧记录本地字节不得改写");
+}

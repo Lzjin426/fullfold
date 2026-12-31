@@ -522,9 +522,19 @@ impl AppView {
                 dir,
                 markdown,
                 snapshot,
+                quarantine,
                 video,
             } => {
-                self.apply_article_full(id, item, dir, markdown, snapshot, video, cx);
+                self.apply_article_full(
+                    id,
+                    item,
+                    dir,
+                    markdown,
+                    snapshot,
+                    quarantine,
+                    video,
+                    cx,
+                );
             }
             Msg::ArticleImageStatuses {
                 library_gen,
