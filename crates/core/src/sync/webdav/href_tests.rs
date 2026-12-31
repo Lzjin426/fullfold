@@ -112,3 +112,60 @@ fn propfind_xml_keeps_href_controls_visible_to_validation() {
         b"<multistatus><response><href><![CDATA[/dav/test/\xff]]></href></response></multistatus>";
     assert!(parse_multistatus(invalid_utf8).is_err());
 }
+
+#[test]
+fn propfind_xml_ignores_collection_tags_outside_the_resource_type_path() {
+    for (href, properties) in [
+        ("/dav/file<collection/>", ""),
+        ("/dav/file", "<collection/>"),
+        (
+            "/dav/file",
+            "<propstat><prop><collection/></prop></propstat>",
+        ),
+        (
+            "/dav/file",
+            "<propstat><prop><other><collection/></other></prop></propstat>",
+        ),
+        (
+            "/dav/file",
+            "<propstat><prop><resourcetype><other><collection/></other></resourcetype></prop></propstat>",
+        ),
+        (
+            "/dav/file",
+            "<propstat><prop><resourcetype/><other><collection/></other></prop></propstat>",
+        ),
+        (
+            "/dav/file",
+            "<location><propstat><prop><resourcetype><collection/></resourcetype></prop></propstat></location>",
+        ),
+    ] {
+        let xml = format!(
+            r#"<multistatus xmlns="DAV:"><response><href>{href}</href>{properties}</response></multistatus>"#
+        );
+        let entries = parse_multistatus(xml.as_bytes()).unwrap();
+        assert_eq!(entries.len(), 1, "{xml}");
+        assert_eq!(entries[0].href, "/dav/file", "{xml}");
+        assert!(!entries[0].is_collection, "{xml}");
+    }
+}
+
+#[test]
+fn propfind_xml_reads_standard_collection_types_per_response() {
+    let entries = parse_multistatus(br#"
+        <D:multistatus xmlns:D="DAV:">
+          <D:response><D:href>/dav/a</D:href>
+            <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
+          </D:response>
+          <D:response><D:href>/dav/file</D:href>
+            <D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat>
+          </D:response>
+          <response xmlns="DAV:"><href>/dav/b/</href>
+            <propstat><prop><resourcetype><collection></collection></resourcetype></prop></propstat>
+          </response>
+        </D:multistatus>
+    "#).unwrap();
+    assert_eq!(entries.len(), 3);
+    assert!(entries[0].is_collection);
+    assert!(!entries[1].is_collection);
+    assert!(entries[2].is_collection);
+}

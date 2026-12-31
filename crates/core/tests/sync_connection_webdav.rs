@@ -300,8 +300,9 @@ fn webdav_inspect_reports_states_and_errors_without_writing() {
             ("/dav/nonempty/", true),
             ("/dav/nonempty/%E7%BB%84%201.json", false),
         ])),
-        ("PROPFIND", "/dav/file/") => MockResponse::new(207)
-            .body(propfind_collection(&[("/dav/file/", false)])),
+        ("PROPFIND", "/dav/file/") => MockResponse::new(207).body(
+            r#"<D:multistatus xmlns:D="DAV:" xmlns:X="urn:test"><D:response><D:href>/dav/file/</D:href><D:propstat><D:prop><D:resourcetype/><X:other><D:collection/></X:other></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#,
+        ),
         ("PROPFIND", "/dav/auth/") => MockResponse::new(401),
         ("PROPFIND", "/dav/forbidden/") => MockResponse::new(403),
         ("PROPFIND", "/dav/broken/") => {
@@ -335,6 +336,12 @@ fn webdav_inspect_reports_states_and_errors_without_writing() {
     assert_eq!(nonempty.directory, CloudSyncDirectoryState::Occupied);
     let file = lib.cloud_sync_inspect(&webdav_target(&server, "file")).unwrap();
     assert_eq!(file.directory, CloudSyncDirectoryState::Occupied);
+    let storage = WebDavStorage::new(&server.endpoint("/dav/file/"), "", "").unwrap();
+    for result in [storage.test_connection(), storage.list("").map(|_| ())] {
+        assert!(matches!(
+            result, Err(CoreError::Corrupt(message)) if message.contains("不是集合")
+        ));
+    }
 
     let auth = lib
         .cloud_sync_inspect(&webdav_target(&server, "auth"))

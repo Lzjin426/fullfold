@@ -1400,16 +1400,17 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
     let mut current: Option<DavEntry> = None;
     let mut in_href = false;
     let mut depth = 0;
-    let mut saw_root = false;
+    let mut collection_path_depth = 0;
     let mut closed_root = false;
     loop {
         match reader.read_event() {
             Ok(Event::Start(element)) => {
                 depth += 1;
                 match (element.local_name().as_ref(), depth, current.as_mut()) {
-                    (b"multistatus", 1, _) => saw_root = true,
-                    (b"response", 2, None) if saw_root => {
+                    (b"multistatus", 1, _) => collection_path_depth = depth,
+                    (b"response", 2, None) if collection_path_depth == 1 => {
                         current = Some(DavEntry::default());
+                        collection_path_depth = depth;
                     }
                     (b"response", _, _) => {
                         return Err(CoreError::Corrupt(
@@ -1423,7 +1424,15 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
                             "WebDAV 多状态响应包含多个资源 href".to_string(),
                         ));
                     }
-                    (b"collection", _, Some(entry)) => entry.is_collection = true,
+                    // 只沿当前响应的 propstat/prop/resourcetype 父链识别集合。
+                    (b"propstat", 3, _) | (b"prop", 4, _) | (b"resourcetype", 5, _)
+                        if collection_path_depth == depth - 1 =>
+                    {
+                        collection_path_depth = depth;
+                    }
+                    (b"collection", 6, Some(entry)) if collection_path_depth == 5 => {
+                        entry.is_collection = true;
+                    }
                     _ => {}
                 }
             }
@@ -1466,6 +1475,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
                     _ => {}
                 }
                 depth -= 1;
+                collection_path_depth = collection_path_depth.min(depth);
             }
             Ok(Event::Eof) => break,
             Err(error) => {
