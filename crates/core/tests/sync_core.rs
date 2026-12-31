@@ -1263,6 +1263,7 @@ fn article_markdown_and_images_roundtrip_with_per_attachment_progress() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..Default::default()
         }),
         tags: vec!["article-tag".to_string()],
         note: "文章备注".to_string(),

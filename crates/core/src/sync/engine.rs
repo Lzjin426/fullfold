@@ -271,7 +271,7 @@ impl Fullfold {
         // 2) 只读库头 GET 在写锁外等待；期间本机剪藏/改名可正常完成。
         let header_bytes = storage
             .get(LIBRARY_KEY)?
-            .ok_or_else(|| CoreError::NotFound("未找到云端图库，第一台请创建或检查目录/账号".to_string()))?;
+            .ok_or_else(|| CoreError::NotFound("未找到云端图库（远端图库不存在），第一台请创建或检查目录/账号".to_string()))?;
         let header: RemoteLibrary = serde_json::from_slice(&header_bytes)
             .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
         if header.protocol > SYNC_PROTOCOL_LATEST {

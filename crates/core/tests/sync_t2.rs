@@ -230,6 +230,7 @@ fn article_payload(markdown: &str, image_seed: u8, title: &str) -> CapturePayloa
             reading_min: 1,
             template: None,
             chat: None,
+            ..Default::default()
         }),
         tags: vec!["article-tag".to_string()],
         note: "文章备注".to_string(),

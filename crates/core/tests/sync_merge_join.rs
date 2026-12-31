@@ -128,16 +128,6 @@ fn article_text(lib: &Fullfold, id: &str) -> String {
     fs::read_to_string(doc.markdown_path).unwrap()
 }
 
-fn reopen_and_write_body_at(lib_root: &Path, id: &str, title: &str, body: &str) {
-    let lib = Fullfold::open(lib_root).unwrap();
-    let dir = item_dir(&lib, id);
-    let mut value: serde_json::Value =
-        serde_json::from_slice(&fs::read(dir.join("item.json")).unwrap()).unwrap();
-    value["title"] = serde_json::Value::String(title.to_string());
-    fs::write(dir.join("item.json"), serde_json::to_vec_pretty(&value).unwrap()).unwrap();
-    fs::write(dir.join("files/content.md"), body.as_bytes()).unwrap();
-}
-
 #[test]
 fn merge_preview_apply_and_upload_preserves_both_sides_and_pairs_content() {
     let root = tempfile::tempdir().unwrap();

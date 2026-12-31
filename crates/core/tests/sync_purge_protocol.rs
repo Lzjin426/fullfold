@@ -91,6 +91,7 @@ fn article_payload(markdown: &str, seed: u8, title: &str) -> CapturePayload {
             reading_min: 1,
             template: None,
             chat: None,
+            ..Default::default()
         }),
         tags: vec!["purge-test".to_string()],
         note: "purge".to_string(),

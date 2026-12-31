@@ -25,6 +25,7 @@ fn article_payload(markdown: &str, title: &str) -> CapturePayload {
             reading_min: 1,
             template: None,
             chat: None,
+            ..Default::default()
         }),
         tags: vec!["first-join".to_string()],
         note: "join".to_string(),

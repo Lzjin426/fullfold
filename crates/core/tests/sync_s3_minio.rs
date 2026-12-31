@@ -491,6 +491,7 @@ fn minio_roundtrip_conditional_recovery_and_catalog_readonly() {
             reading_min: 1,
             template: None,
             chat: None,
+            ..Default::default()
         }),
         tags: vec!["minio-e2e".to_string()],
         note: "minio note".to_string(),
