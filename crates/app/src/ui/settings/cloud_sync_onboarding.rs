@@ -25,6 +25,8 @@ const S3_PRESETS: [(&str, &str, &str); 2] = [
     ("MinIO", "https://storage.example.com:9000", "us-east-1"),
 ];
 
+const CLOUD_FORM_VIEWPORT_H: f32 = 460.0;
+
 impl AppView {
     fn cloud_service_card(
         &mut self,
@@ -554,17 +556,11 @@ impl AppView {
                     ct("对象前缀 · Prefix"),
                     cloud_input_element(s, &inputs.prefix, busy),
                 );
-                let token = self.cloud_form_field(
-                    s,
-                    ct("会话令牌（可选）"),
-                    cloud_input_element(s, &inputs.session_token, busy),
-                );
                 fields = fields
                     .child(endpoint)
                     .child(h_flex().w_full().items_start().gap(px(12.)).child(bucket).child(region))
                     .child(h_flex().w_full().items_start().gap(px(12.)).child(key).child(secret))
-                    .child(prefix)
-                    .child(token);
+                    .child(prefix);
             }
         }
 
@@ -690,7 +686,9 @@ impl AppView {
         let back_id = "set:conn:cloud:form-back";
         let primary_id = "set:conn:cloud:form-primary";
         let footer = v_flex()
+            .id("set:conn:cloud:form-footer")
             .w_full()
+            .flex_shrink_0()
             .gap(px(8.))
             .child(cloud_divider(s))
             .child(
@@ -728,17 +726,23 @@ impl AppView {
                     ),
             );
 
-        cloud_page_stack()
+        let scroll_body = v_flex()
+            .id("set:conn:cloud:form-scroll")
+            .w_full()
+            .min_w(px(0.))
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scrollbar()
+            .pr(px(4.))
+            .child(content);
+        v_flex()
+            .w_full()
+            .min_w(px(0.))
+            .h(px(CLOUD_FORM_VIEWPORT_H))
+            .gap(px(10.))
+            .pt(px(2.))
             .child(cloud_stepper(&p, s, 2))
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w(px(0.))
-                    .min_h(px(400.))
-                    .justify_between()
-                    .gap(px(14.))
-                    .child(content)
-                    .child(footer),
-            )
+            .child(scroll_body)
+            .child(footer)
     }
 }

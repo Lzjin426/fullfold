@@ -96,11 +96,53 @@ fn restart_needs_creds_status(
     }
 }
 
+fn needs_auth_status(profile: &CloudSyncPrefs, credential_notice: Option<String>) -> CloudStatusView {
+    let desc = credential_notice.unwrap_or_else(|| {
+        if profile.auto_sync {
+            ct("自动同步已暂停，请重新填写凭据；连接成功后会恢复自动同步并触发一次同步。")
+        } else {
+            ct("请重新填写凭据后再同步。")
+        }
+    });
+    CloudStatusView {
+        tone: CloudStatusTone::Warn,
+        title: ct("授权已失效"),
+        desc,
+        button: Some(CloudStatusButton {
+            label: ct("重新填写凭据"),
+            kind: SettingsButtonKind::Primary,
+            enabled: true,
+            action: Some(CloudStatusAction::Reconnect),
+        }),
+    }
+}
+
+fn blocked_status(blocked: usize, busy: bool) -> CloudStatusView {
+    let desc = if blocked > 0 {
+        ctf(
+            "有 {} 条超过服务限制，原件已保留。请检查待上传清单后重试失败项。",
+            &[("0", format!("{blocked}"))],
+        )
+    } else {
+        ct("文件超过服务限制，原件已保留。请检查待上传清单。")
+    };
+    CloudStatusView {
+        tone: CloudStatusTone::Warn,
+        title: ct("条目超限"),
+        desc,
+        button: Some(CloudStatusButton {
+            label: ct("重试失败项"),
+            kind: SettingsButtonKind::Primary,
+            enabled: !busy,
+            action: Some(CloudStatusAction::RetryBlocked),
+        }),
+    }
+}
+
 impl AppView {
     pub(super) fn cloud_dashboard_status(&self, profile: &CloudSyncPrefs, now_ms: i64) -> CloudStatusView {
         let active = self.cloud_sync.active_target.is_some();
         let restoring = self.cloud_sync.credential_restoring && !active;
-        let needs_auth = profile.last_error == Some(CloudSyncErrorCategory::NeedsAuth);
         if restoring {
             return CloudStatusView {
                 tone: CloudStatusTone::Busy,
@@ -109,10 +151,28 @@ impl AppView {
                 button: None,
             };
         }
+        if profile.last_error == Some(CloudSyncErrorCategory::NeedsAuth) {
+            return needs_auth_status(profile, self.cloud_sync.credential_notice.clone());
+        }
         if profile.last_error == Some(CloudSyncErrorCategory::RestartNeedsCreds)
             || (!active && profile.last_error.is_none())
+            || (!active && profile.last_error == Some(CloudSyncErrorCategory::SecureStoreFailed))
         {
-            return restart_needs_creds_status(profile, None);
+            let detail = if !active
+                && profile.last_error == Some(CloudSyncErrorCategory::SecureStoreFailed)
+            {
+                self.cloud_sync
+                    .credential_notice
+                    .clone()
+                    .or_else(|| profile.last_error_message.clone())
+            } else {
+                None
+            };
+            return restart_needs_creds_status(profile, detail);
+        }
+        let blocked_changes = self.cloud_sync.status.blocked_changes;
+        if blocked_changes > 0 || profile.last_error == Some(CloudSyncErrorCategory::Blocked) {
+            return blocked_status(blocked_changes, self.cloud_sync.run.pending);
         }
         if self.cloud_sync.run.pending {
             let desc = self
@@ -132,39 +192,9 @@ impl AppView {
         if let Some(category) = profile.last_error {
             match category {
                 CloudSyncErrorCategory::NeedsAuth => {
-                    let desc = self
-                        .cloud_sync
-                        .credential_notice
-                        .clone()
-                        .unwrap_or_else(|| {
-                            if profile.auto_sync {
-                                ct("自动同步已暂停，请重新填写凭据；连接成功后会恢复自动同步并触发一次同步。")
-                            } else {
-                                ct("请重新填写凭据后再同步。")
-                            }
-                        });
-                    return CloudStatusView {
-                        tone: CloudStatusTone::Warn,
-                        title: ct("授权已失效"),
-                        desc,
-                        button: Some(CloudStatusButton {
-                            label: ct("重新填写凭据"),
-                            kind: SettingsButtonKind::Primary,
-                            enabled: true,
-                            action: Some(CloudStatusAction::Reconnect),
-                        }),
-                    };
+                    return needs_auth_status(profile, self.cloud_sync.credential_notice.clone());
                 }
                 CloudSyncErrorCategory::SecureStoreFailed => {
-                    if !active {
-                        return restart_needs_creds_status(
-                            profile,
-                            self.cloud_sync
-                                .credential_notice
-                                .clone()
-                                .or_else(|| profile.last_error_message.clone()),
-                        );
-                    }
                     let saving = self.cloud_sync.credential_saving;
                     return CloudStatusView {
                         tone: CloudStatusTone::Warn,
@@ -260,26 +290,10 @@ impl AppView {
                     };
                 }
                 CloudSyncErrorCategory::Blocked => {
-                    let blocked = self.cloud_sync.status.blocked_changes;
-                    let desc = if blocked > 0 {
-                        ctf(
-                            "有 {} 条超过服务限制，原件已保留。请检查待上传清单后重试失败项。",
-                            &[("0", format!("{blocked}"))],
-                        )
-                    } else {
-                        ct("文件超过服务限制，原件已保留。请检查待上传清单。")
-                    };
-                    return CloudStatusView {
-                        tone: CloudStatusTone::Warn,
-                        title: ct("条目超限"),
-                        desc,
-                        button: Some(CloudStatusButton {
-                            label: ct("重试失败项"),
-                            kind: SettingsButtonKind::Primary,
-                            enabled: true,
-                            action: Some(CloudStatusAction::RetryBlocked),
-                        }),
-                    };
+                    return blocked_status(
+                        self.cloud_sync.status.blocked_changes,
+                        self.cloud_sync.run.pending,
+                    );
                 }
                 CloudSyncErrorCategory::CreateInterrupted => {
                     return CloudStatusView {
@@ -405,8 +419,8 @@ impl AppView {
             .rounded(px(crate::palette::RADIUS_CARD))
             .bg(s.control_bg)
             .px(px(12.))
-            .py(px(8.))
-            .gap(px(4.))
+            .py(px(6.))
+            .gap(px(2.))
             .child(header);
         if pending_flag && entries.is_empty() {
             body = body.child(cloud_note(s, ct("正在读取待上传清单…")));
@@ -430,9 +444,15 @@ impl AppView {
             return body;
         }
         let shown = entries.len().min(5);
+        let mut list = v_flex()
+            .id("set:conn:cloud:pending-scroll")
+            .w_full()
+            .min_w(px(0.))
+            .max_h(px(200.))
+            .overflow_y_scrollbar();
         for (index, item) in entries.iter().take(shown).enumerate() {
             if index > 0 {
-                body = body.child(cloud_divider(s));
+                list = list.child(cloud_divider(s));
             }
             let blocked = item.state == CloudSyncPendingState::Blocked;
             let reason = if blocked {
@@ -442,26 +462,26 @@ impl AppView {
             } else {
                 pending_wait_reason(profile, active)
             };
-            body = body.child(
+            list = list.child(
                 h_flex()
                     .w_full()
                     .items_center()
-                    .gap(px(8.))
-                    .py(px(5.))
+                    .gap(px(6.))
+                    .py(px(3.))
                     .child(icon_el(
                         if blocked {
                             IconName::TriangleAlert
                         } else {
                             IconName::Folder
                         },
-                        14.,
+                        13.,
                         if blocked { s.warn_text } else { s.text2 },
                     ))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w(px(0.))
-                            .gap(px(1.))
+                            .gap(px(0.))
                             .child(
                                 div()
                                     .w_full()
@@ -469,13 +489,18 @@ impl AppView {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
-                                    .text_size(px(12.))
+                                    .line_height(relative(1.3))
+                                    .text_size(px(11.5))
                                     .text_color(s.text_strong)
                                     .child(item.title.clone()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .w_full()
+                                    .min_w(px(0.))
+                                    .whitespace_normal()
+                                    .line_height(relative(1.3))
+                                    .text_size(px(11.))
                                     .text_color(if blocked { s.warn_text } else { s.text2 })
                                     .child(format!(
                                         "{} · {}",
@@ -486,6 +511,7 @@ impl AppView {
                     ),
             );
         }
+        body = body.child(list);
         if total > shown {
             body = body
                 .child(cloud_divider(s))
