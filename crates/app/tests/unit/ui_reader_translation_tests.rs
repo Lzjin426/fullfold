@@ -1789,3 +1789,680 @@ fn loaded_cache_rows_validate_source_hash_and_schema_version() {
     assert_eq!(accepted.get(TITLE_BLOCK_ID).map(String::as_str), Some("文章标题"));
     assert!(!accepted.contains_key(&blocks[1].units[0].id), "source_hash 失配必须拒绝");
 }
+
+// ---------- 事项 298 返修：真实目标译文、表格全覆盖、行内原子与公式排版 ----------
+
+fn rework_dictionary() -> Vec<(&'static str, &'static str)> {
+    let mut dict: Vec<(&str, &str)> = vec![
+        ("intro paragraph with", "介绍段落包含"),
+        ("inline image paragraph with", "行内图片段落包含"),
+        ("nested bullet under ordered", "有序下的嵌套项目"),
+        ("nested bullet item", "嵌套项目项"),
+        ("ordered one with", "有序一含"),
+        ("ordered two with", "有序二含"),
+        ("ordered three with", "有序三含"),
+        ("ordered link", "有序链接"),
+        ("bullet one with", "项目一含"),
+        ("bullet two with", "项目二含"),
+        ("done task item", "已完成任务项"),
+        ("open task item", "未完成任务项"),
+        ("quoted paragraph with", "引用段落含"),
+        ("quoted list item", "引用列表项"),
+        ("target cell for retry", "待重试目标单元格"),
+        ("third link", "第三条链接"),
+        ("fourth link", "第四条链接"),
+        ("fifth link", "第五条链接"),
+        ("cell link", "单元格链接"),
+        ("bold cell", "加粗单元格"),
+        ("example link", "示例链接"),
+        ("bold and", "加粗和"),
+        ("escaped a", "转义甲"),
+        ("format value", "格式数值"),
+        ("format links", "格式链接"),
+        ("notes detail", "注记细节"),
+        ("rework agents", "返修代理"),
+        ("after text", "文本之后"),
+        ("bold text", "加粗文本"),
+        ("italic text", "斜体文本"),
+        ("struck text", "删除线文本"),
+        ("math paragraph", "公式段落"),
+        ("keeps formula", "保留公式"),
+        ("in code", "代码内"),
+        ("keep", "保留"),
+        ("note", "注记"),
+        ("row", "行"),
+        ("agent", "代理"),
+        ("name", "名称"),
+        ("value", "数值"),
+        ("link", "链接"),
+        ("result", "结果"),
+        ("cell", "单元格"),
+        ("bold", "加粗"),
+        ("italic", "斜体"),
+        ("struck", "删除线"),
+        ("pipe", "竖线"),
+        ("code", "代码"),
+        ("ordered", "有序"),
+        ("bullet", "项目"),
+        ("one", "一"),
+        ("two", "二"),
+        ("three", "三"),
+        ("fourth", "第四"),
+        ("fifth", "第五"),
+        ("third", "第三"),
+        ("nested", "嵌套"),
+        ("with", "带有"),
+        ("an", "一段"),
+        ("and", "和"),
+        ("the", "该"),
+        ("after", "之后"),
+        ("below", "下方"),
+        ("inline", "行内"),
+        ("image", "图片"),
+        ("paragraph", "段落"),
+        ("a", "甲"),
+        ("b", "乙"),
+    ];
+    dict.sort_by_key(|(src, _)| std::cmp::Reverse(src.chars().count()));
+    dict
+}
+
+fn pseudo_chinese_word(word: &str) -> String {
+    let mut hash: u32 = 2166136261;
+    for byte in word.bytes() {
+        hash ^= byte as u32;
+        hash = hash.wrapping_mul(16777619);
+    }
+    let table: Vec<char> = "译文词句段落内容结构样式信息".chars().collect();
+    let mut out = String::from("译");
+    out.push(table[(hash as usize) % table.len()]);
+    out.push(table[((hash / 7) as usize + 3) % table.len()]);
+    out
+}
+
+fn translate_plain_prose(protected: &str, dict: &[(&str, &str)]) -> String {
+    let chars: Vec<char> = protected.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\u{E000}' {
+            while i < chars.len() {
+                out.push(chars[i]);
+                if chars[i] == '\u{E001}' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch.is_ascii_alphabetic() {
+            let prev_ok = i == 0
+                || !(chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_');
+            if prev_ok {
+                let mut matched = None;
+                for (src, dst) in dict {
+                    let key_chars: Vec<char> = src.chars().collect();
+                    if i + key_chars.len() <= chars.len() {
+                        let slice: String = chars[i..i + key_chars.len()].iter().collect();
+                        if slice.to_ascii_lowercase() == *src {
+                            let end = i + key_chars.len();
+                            let next_ok = end >= chars.len()
+                                || !(chars[end].is_ascii_alphanumeric() || chars[end] == '_');
+                            if next_ok {
+                                matched = Some((*dst, end));
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some((dst, end)) = matched {
+                    out.push_str(dst);
+                    i = end;
+                    continue;
+                }
+            }
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            out.push_str(&pseudo_chinese_word(&word));
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+/// 与真机 Mock 等价的合成目标译文映射：用占位保护行内结构，再改写词语。
+fn has_ascii_letters_outside_placeholders(text: &str) -> bool {
+    let mut in_token = false;
+    for ch in text.chars() {
+        if ch as u32 == 0xE000 {
+            in_token = true;
+        } else if ch as u32 == 0xE001 {
+            in_token = false;
+        } else if !in_token && ch.is_ascii_alphabetic() {
+            return true;
+        }
+    }
+    false
+}
+
+fn mock_translate_source(source: &str) -> String {
+    let (protected, saved) = fullfold_core::translate::protect_inline_markdown(source);
+    let translated = translate_plain_prose(&protected, &rework_dictionary());
+    assert!(
+        !has_ascii_letters_outside_placeholders(&translated),
+        "合成译文映射必须改写全部英文词，不留源文碎片：{source} => {translated}"
+    );
+    fullfold_core::translate::restore_inline_markdown_checked(source, &translated, &saved)
+}
+
+fn rework_fixture_298() -> String {
+    let mut md = String::new();
+    md.push_str(
+        r#"# Rework Agents
+
+## Format Links
+
+### Notes Detail
+
+Intro paragraph with **bold text**, *italic text*, ~~struck text~~, `inline code`, $E=mc^2$, [Example link](https://example.com/link) and an inline image below.
+
+Inline image paragraph with ![Small inline image](files/inline.png) after text.
+
+| Name | Value | Link | Note |
+| --- | --- | --- | --- |
+| Row 1 agent | **Bold cell** | [Cell link](https://example.com/cell) | Keep-1 note |
+| Row 2 agent | `x\|y` in code | Escaped a \| b pipe | Result $a^2 + b^2 = c^2$ |
+| Row 3 agent | Target cell for retry | [Third link](https://example.com/third) | **Bold and *italic* cell** |
+| Row 4 agent | `plain_code_4` inside | [Fourth link](https://example.com/fourth) |  |
+| Row 5 agent | **Bold** words and ~~struck~~ | [Fifth link](https://example.com/fifth) | Keep-5 note |
+"#,
+    );
+    for row in 6..=13 {
+        md.push_str(&format!(
+            "| Row {row} agent | Format value {row} | [Link {row}](https://example.com/{row}) | **Bold note {row}** |\n"
+        ));
+    }
+    md.push_str(
+        r#"
+1. Ordered one with **bold**
+2. Ordered two with [ordered link](https://example.com/ordered)
+   - Nested bullet under ordered
+3. Ordered three with `code()`
+
+- Bullet one with *italic*
+- Bullet two with ~~struck~~
+  - Nested bullet item
+- [x] Done task item
+- [ ] Open task item
+
+> Quoted paragraph with *emphasis*.
+> - Quoted list item
+> ```rust
+> let quoted_code = 1;
+> ```
+
+    indented_code_not_translated();
+
+[ref]: https://example.com/ref "Ref Title"
+
+Math paragraph $a^2 + b^2 = c^2$ keeps formula.
+
+```rust
+fn main() { let untouched_code = 1; }
+```
+
+<table><tr><td>HTML table cell</td></tr></table>
+"#,
+    );
+    md
+}
+
+fn cell_slot_is_empty(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
+#[::core::prelude::v1::test]
+fn rework_mock_translation_changes_every_prose_unit_and_covers_all_table_cells() {
+    use fullfold_core::translate::{extract_blocks, BlockKind};
+    let md = rework_fixture_298();
+    let blocks = extract_blocks(&md);
+    let units: Vec<_> = blocks
+        .iter()
+        .flat_map(|b| b.units.iter())
+        .filter(|u| u.translatable)
+        .collect();
+    assert!(units.len() >= 60, "夹具应覆盖大量独立单元，实际 {}", units.len());
+    let table = blocks.iter().find(|b| b.kind == BlockKind::Table).expect("table");
+    let meta = table.table.as_ref().expect("table meta");
+    let non_empty_slots = meta
+        .rows
+        .iter()
+        .flatten()
+        .filter(|slot| !cell_slot_is_empty(&slot.text))
+        .count();
+    assert_eq!(table.units.len(), non_empty_slots, "每个非空单元格必须成为翻译单元");
+    assert!(meta
+        .rows
+        .iter()
+        .flatten()
+        .any(|slot| cell_slot_is_empty(&slot.text) && slot.unit_id.is_none()));
+    assert!(table.units.iter().any(|u| u.source.contains("[Cell link]")));
+    assert!(table.units.iter().any(|u| u.source.contains("[Third link]")));
+    assert!(table.units.iter().any(|u| u.source.contains(r"`x\|y`")));
+    assert!(table.units.iter().any(|u| u.source.contains("$a^2 + b^2 = c^2$")));
+    assert!(table.units.iter().any(|u| u.source.contains(r"\|")));
+
+    let mut source_to_target: std::collections::HashMap<&str, String> =
+        std::collections::HashMap::new();
+    let mut untranslated_units = 0usize;
+    let mut table_cells_translated = 0usize;
+    let table_unit_ids: std::collections::HashSet<&str> =
+        table.units.iter().map(|u| u.id.as_str()).collect();
+    for u in &units {
+        let target = mock_translate_source(&u.source);
+        if target == u.source {
+            untranslated_units += 1;
+        }
+        if table_unit_ids.contains(u.id.as_str()) && target != u.source {
+            table_cells_translated += 1;
+        }
+        assert_ne!(target, u.source, "单元不得原样回显：{}", u.source);
+        assert!(
+            target.chars().any(|c| (0x4e00..=0x9fff).contains(&(c as u32))),
+            "目标译文必须包含中文改写：{} => {}",
+            u.source,
+            target
+        );
+        if u.source.contains("[Cell link]") {
+            assert!(target.contains("[单元格链接](https://example.com/cell)"), "{target}");
+            assert!(!target.contains("Cell link"));
+        }
+        if u.source.contains("[Third link]") {
+            assert!(target.contains("[第三条链接](https://example.com/third)"), "{target}");
+            assert!(!target.contains("Third link"));
+        }
+        if u.source.contains(r"`x\|y`") {
+            assert!(target.contains(r"`x\|y`"), "行内代码必须完整保留：{target}");
+        }
+        if u.source.contains("$a^2 + b^2 = c^2$") {
+            assert!(target.contains("$a^2 + b^2 = c^2$"), "公式必须完整保留：{target}");
+        }
+        if u.source.contains(r"\|") {
+            assert!(target.contains(r"\|"), "转义竖线保留：{target}");
+        }
+        let prev = source_to_target.insert(u.source.as_str(), target.clone());
+        assert!(
+            prev.as_deref() != Some(target.as_str()),
+            "重复源文单元目标需一致；不同源文目标应可区分：{}",
+            u.source
+        );
+    }
+    assert_eq!(untranslated_units, 0, "未翻译/漏译单元数必须为 0");
+    assert_eq!(
+        table_cells_translated, non_empty_slots,
+        "每个非空表格单元格都必须有不同于原文的目标译文"
+    );
+    // 独立可辨：表格 13 行 agent/row 单元各有不同目标译文。
+    for row in 1..=5 {
+        let source = match row {
+            1 => "Row 1 agent",
+            2 => "Row 2 agent",
+            3 => "Row 3 agent",
+            4 => "Row 4 agent",
+            5 => "Row 5 agent",
+            _ => continue,
+        };
+        let target = source_to_target.get(source).expect("row agent target");
+        assert!(target.contains("行") && target.contains("代理"), "{source} => {target}");
+        assert_ne!(target, source);
+    }
+    // 代码块、缩进代码、引用内代码、引用式链接定义不进入翻译。
+    assert!(!units.iter().any(|u| u.source.contains("untouched_code")));
+    assert!(!units.iter().any(|u| u.source.contains("indented_code")));
+    assert!(!units.iter().any(|u| u.source.contains("quoted_code")));
+    assert!(!units.iter().any(|u| u.source.contains("[ref]:")));
+    assert!(blocks.iter().any(|b| b.kind == BlockKind::Html && !b.translatable));
+}
+
+#[::core::prelude::v1::test]
+fn rework_three_modes_translate_cells_preserve_format_and_inline_atoms() {
+    use fullfold_core::translate::{extract_blocks, BlockKind, TranslationMode};
+    use std::collections::HashMap;
+    let md = rework_fixture_298();
+    let blocks = extract_blocks(&md);
+    let translations: HashMap<String, String> = blocks
+        .iter()
+        .flat_map(|b| b.units.iter())
+        .filter(|u| u.translatable)
+        .map(|u| (u.id.clone(), mock_translate_source(&u.source)))
+        .collect();
+    let failed: HashMap<String, String> = HashMap::new();
+
+    let (orig_display, _, orig_toc) = crate::AppView::build_reader_display(None, &md, false);
+    let orig_cells = table_cells_298(&orig_display);
+    let orig_digest = parse_translation_display_ast(&orig_display);
+    assert_eq!(orig_cells.len(), 1);
+    assert_eq!(orig_cells[0].len(), 14);
+    assert!(orig_cells[0].iter().all(|r| r.len() == 4));
+
+    let make = |mode| {
+        let input = super::translation_blocks::TranslationDisplayInput {
+            blocks: &blocks,
+            translations: &translations,
+            failed: &failed,
+            mode,
+        };
+        crate::AppView::build_reader_display_translated(None, &md, false, &input)
+    };
+
+    // 原文模式不出现译文/标记。
+    let (display, _, toc) = make(TranslationMode::Original);
+    assert_eq!(display, orig_display);
+    assert_eq!(toc, orig_toc);
+    assert!(!display.contains("单元格链接"));
+
+    // 双语：原表 + 译文表，每个非空单元格都换成真实中文目标。
+    let (bi_display, _, bi_toc) = make(TranslationMode::Bilingual);
+    let bi_cells = table_cells_298(&bi_display);
+    assert_eq!(bi_cells.len(), 2, "双语应含原文表与译文表");
+    assert_eq!(bi_cells[0], orig_cells[0], "双语原文表保持原样");
+    assert_eq!(bi_cells[1].len(), 14);
+    let bi_translated = &bi_cells[1];
+    assert!(bi_translated[0][0].contains("名称"));
+    assert!(bi_translated[1][2].contains("单元格链接"), "{:?}", bi_translated[1]);
+    assert!(bi_translated[3][2].contains("第三条链接"), "{:?}", bi_translated[3]);
+    assert!(bi_translated[4][3].is_empty(), "空单元格译文表仍为空");
+    assert_eq!(
+        bi_toc.iter().map(|e| (e.level, e.title.clone())).collect::<Vec<_>>(),
+        orig_toc.iter().map(|e| (e.level, e.title.clone())).collect::<Vec<_>>(),
+        "双语目录保持原文"
+    );
+    assert!(bi_display.contains("<!--ff-tr:"));
+
+    // 仅译文：一个表格，行列一致，所有非空单元格都被改写且保留格式结构。
+    let (only_display, _, only_toc) = make(TranslationMode::TranslationOnly);
+    let only_cells = table_cells_298(&only_display);
+    assert_eq!(only_cells.len(), 1);
+    let cells = &only_cells[0];
+    assert_eq!(cells.len(), 14);
+    assert!(cells.iter().all(|r| r.len() == 4));
+    let meta = blocks
+        .iter()
+        .find(|b| b.kind == BlockKind::Table)
+        .and_then(|b| b.table.as_ref())
+        .expect("table meta");
+    for rix in 0..14 {
+        for cix in 0..4 {
+            let source_empty = cell_slot_is_empty(&meta.rows[rix][cix].text);
+            if source_empty {
+                assert!(cells[rix][cix].is_empty(), "空单元保持空：r{rix}c{cix}");
+                continue;
+            }
+            assert!(!cells[rix][cix].is_empty(), "非空单元必须有译文：r{rix}c{cix}");
+            assert_ne!(
+                cells[rix][cix], orig_cells[0][rix][cix],
+                "单元格译文不得等于原文：r{rix}c{cix} => {}",
+                cells[rix][cix]
+            );
+            assert!(
+                cells[rix][cix]
+                    .chars()
+                    .any(|c| (0x4e00..=0x9fff).contains(&(c as u32))),
+                "单元格译文应为中文：r{rix}c{cix} => {}",
+                cells[rix][cix]
+            );
+        }
+    }
+    assert!(cells[1][1].contains("加粗单元格"), "{:?}", cells[1]);
+    assert!(!cells[1][2].contains("Cell link"));
+    assert!(cells[1][2].contains("单元格链接"));
+    assert!(only_display.contains("https://example.com/cell"));
+    assert!(!cells[3][2].contains("Third link"));
+    assert!(cells[3][2].contains("第三条链接"));
+    assert!(
+        cells[2][1].contains("x|y") || cells[2][1].contains(r"x\|y"),
+        "代码内竖线完整：{:?}",
+        cells[2]
+    );
+    assert!(
+        cells[2][2].contains("竖线") || cells[2][2].contains("转义"),
+        "转义竖线单元格已翻：{:?}",
+        cells[2]
+    );
+    assert!(cells[2][3].contains("a^2 + b^2 = c^2"), "公式保留：{:?}", cells[2]);
+    assert!(
+        cells[5][3].contains("加粗") || cells[5][3].contains("注记"),
+        "表格内粗体/删除线：{:?}",
+        cells[5]
+    );
+
+    // 行内结构：段落译文 marker 解析成 AST，代码/公式为原子，粗斜体/删除线/链接/图片全保留。
+    let intro_block = blocks
+        .iter()
+        .find(|b| b.units.iter().any(|u| u.source.starts_with("Intro paragraph")))
+        .expect("intro block");
+    let intro_id = intro_block.units[0].id.clone();
+    let prefix = format!("<!--ff-tr:{intro_id}:");
+    let marker = only_display
+        .split(&prefix)
+        .nth(1)
+        .and_then(|rest| rest.split("-->").next())
+        .map(|hex| format!("<!--ff-tr:{intro_id}:{hex}-->"))
+        .expect("intro translation marker");
+    let data = super::translation_blocks::parse_translation_comment(&marker).expect("marker");
+    assert_ne!(data.text, intro_block.units[0].source);
+    let inline = super::translation_blocks::with_cached_inline(data.clone()).inline;
+    assert!(inline
+        .iter()
+        .any(|i| matches!(i, super::translation_blocks::TranslationInline::Strong(_))));
+    assert!(inline
+        .iter()
+        .any(|i| matches!(i, super::translation_blocks::TranslationInline::Emphasis(_))));
+    assert!(inline
+        .iter()
+        .any(|i| matches!(i, super::translation_blocks::TranslationInline::Strikethrough(_))));
+    assert!(inline
+        .iter()
+        .any(|i| matches!(i, super::translation_blocks::TranslationInline::Code(c) if c == "inline code")));
+    assert!(inline
+        .iter()
+        .any(|i| matches!(i, super::translation_blocks::TranslationInline::Math(m) if m == "E=mc^2")));
+    assert!(inline.iter().any(|i| matches!(
+        i,
+        super::translation_blocks::TranslationInline::Link { url, .. }
+            if url == "https://example.com/link"
+    )));
+    assert!(!data.text.contains("struck text"));
+
+    let pieces = super::translation_render::flatten_translation_pieces(&inline);
+    let code_pieces: Vec<_> = pieces
+        .iter()
+        .filter_map(|p| match p {
+            super::translation_render::TranslationRenderPiece::Code(s) => Some(s.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(code_pieces, vec!["inline code"], "行内代码必须是单个原子 Code 节点");
+    let math_pieces: Vec<_> = pieces
+        .iter()
+        .filter_map(|p| match p {
+            super::translation_render::TranslationRenderPiece::Math(s) => Some(s.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(math_pieces, vec!["E=mc^2"], "公式必须是单个原子 Math 节点");
+    assert!(!pieces.iter().any(|p| matches!(
+        p,
+        super::translation_render::TranslationRenderPiece::Text(s)
+            if s.text.contains("inline") || s.text.contains("E=mc")
+    )));
+    let strike_text: String = pieces
+        .iter()
+        .filter_map(|p| match p {
+            super::translation_render::TranslationRenderPiece::Text(s)
+                if s.strikethrough =>
+            {
+                Some(s.text.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(strike_text.contains("删除线"), "删除线样式保留：{strike_text}");
+    let image_block = blocks
+        .iter()
+        .find(|b| b.units.iter().any(|u| u.source.starts_with("Inline image paragraph")))
+        .expect("image paragraph block");
+    let image_target = translations
+        .get(&image_block.units[0].id)
+        .expect("image paragraph translation");
+    assert_ne!(image_target.as_str(), image_block.units[0].source);
+    assert!(image_target.contains("![Small inline image](files/inline.png)"), "{image_target}");
+    assert!(
+        only_display.contains(image_target.as_str()),
+        "仅译文含图段落直接渲染 Markdown 保留图片：
+{only_display}"
+    );
+    let image_inline = super::translation_blocks::parse_translation_inline(image_target);
+    let image_pieces = super::translation_render::flatten_translation_pieces(&image_inline);
+    assert!(image_pieces.iter().any(|p| matches!(
+        p,
+        super::translation_render::TranslationRenderPiece::Image { src, .. }
+            if src == "files/inline.png"
+    )), "仅译文行内图片保留");
+
+    // 列表/引用/标题/代码/图片/HTML 降级在仅译文下结构保持。
+    let digest = parse_translation_display_ast(&only_display);
+    assert_eq!(digest.heading_levels, vec![1, 2, 3]);
+    assert!(only_toc.iter().map(|e| e.level).collect::<Vec<_>>() == vec![1, 2, 3]);
+    assert!(only_toc
+        .iter()
+        .all(|e| e.title.chars().any(|c| (0x4e00..=0x9fff).contains(&(c as u32)))));
+    assert_eq!(
+        digest.list_items, orig_digest.list_items,
+        "仅译文列表项数保持：\n{only_display}"
+    );
+    assert_eq!(digest.lists, orig_digest.lists, "仅译文列表容器数保持：\n{only_display}");
+    assert!(only_display.contains("1. 有序一含") || only_display.contains("1. 有序一"), "有序列表编号：\n{only_display}");
+    assert!(
+        only_display.contains("[x] 已完成任务项") || only_display.contains("- [x] 已完成任务项"),
+        "任务列表标记：\n{only_display}"
+    );
+    assert!(only_display.contains("let quoted_code = 1;"), "引用内代码保留：\n{only_display}");
+    assert!(only_display.contains("indented_code_not_translated();"), "缩进代码保留：\n{only_display}");
+    assert!(only_display.contains("untouched_code = 1;"), "围栏代码保留：\n{only_display}");
+    assert!(only_display.contains("files/inline.png"), "仅译文图片源保留：\n{only_display}");
+    assert!(only_display.contains("[ref]: https://example.com/ref \"Ref Title\""));
+    assert!(only_display.contains("HTML table cell"), "HTML 表格降级保留原文：\n{only_display}");
+    let quote_count = markdown::to_mdast(&only_display, &markdown::ParseOptions::gfm())
+        .map(|md| format!("{md:?}").matches("Blockquote").count())
+        .unwrap_or(0);
+    assert!(quote_count >= 1, "仅译文引用仍为引用块：\n{only_display}");
+}
+
+#[::core::prelude::v1::test]
+fn translation_render_keeps_code_atom_and_math_atom_not_text_or_code_style() {
+    use super::translation_blocks::{parse_translation_inline, TranslationInline};
+    use super::translation_render::{flatten_translation_pieces, TranslationRenderPiece};
+    let source = "中文 `alpha beta` 与 $a^2+b^2$ 以及 ~~旧词~~、**粗体**、[链接](https://example.com)。";
+    let parsed = parse_translation_inline(source);
+    assert!(parsed.iter().any(|i| matches!(i, TranslationInline::Code(c) if c == "alpha beta")));
+    assert!(parsed.iter().any(|i| matches!(i, TranslationInline::Math(m) if m == "a^2+b^2")));
+    assert!(parsed.iter().any(|i| matches!(i, TranslationInline::Strikethrough(_))));
+    let pieces = flatten_translation_pieces(&parsed);
+    let code: Vec<_> = pieces
+        .iter()
+        .filter_map(|p| match p {
+            TranslationRenderPiece::Code(s) => Some(s.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(code, vec!["alpha beta"], "含空格的整段行内代码必须是单一 Code 原子，不得拆词");
+    let math: Vec<_> = pieces
+        .iter()
+        .filter_map(|p| match p {
+            TranslationRenderPiece::Math(s) => Some(s.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(math, vec!["a^2+b^2"], "公式必须是 Math 原子，不能落入 Text/Code");
+    assert!(
+        !pieces.iter().any(|p| matches!(
+            p,
+            TranslationRenderPiece::Text(s)
+                if s.text.contains("alpha") || s.text.contains("beta") || s.text.contains("a^2")
+        )),
+        "代码/公式不得被扁平化为普通 Text 片段：{pieces:?}"
+    );
+    assert!(pieces.iter().any(|p| matches!(
+        p,
+        TranslationRenderPiece::Text(s) if s.strikethrough && s.text.contains("旧词")
+    )));
+    assert!(pieces.iter().any(|p| matches!(
+        p,
+        TranslationRenderPiece::Text(s) if s.strong && s.text.contains("粗体")
+    )));
+    assert!(pieces.iter().any(|p| matches!(
+        p,
+        TranslationRenderPiece::Text(s)
+            if s.link_url.as_deref() == Some("https://example.com") && s.text.contains("链接")
+    )));
+    let rendered = super::translation_blocks::sanitized_translation_markdown(source);
+    assert!(rendered.contains("~~旧词~~"));
+    assert_eq!(parse_translation_inline(&rendered), parsed);
+    let src = include_str!("../../src/ui/reader/translation_blocks.rs");
+    assert!(src.contains("TranslationRenderPiece::Math"), "renderer 必须单独处理 Math 片段");
+    assert!(src.contains("crate::math::layout"), "公式必须走 KaTeX 排版而不是文本/code 样式");
+    assert!(!src.contains("TranslationRenderPiece::Span"));
+}
+
+
+#[::core::prelude::v1::test]
+fn rework_bilingual_list_markers_with_colon_unit_ids_render_translated_text() {
+    use fullfold_core::translate::{extract_blocks, TranslationMode};
+    use std::collections::HashMap;
+    let md = rework_fixture_298();
+    let blocks = extract_blocks(&md);
+    let translations: HashMap<String, String> = blocks
+        .iter()
+        .flat_map(|b| b.units.iter())
+        .filter(|u| u.translatable)
+        .map(|u| (u.id.clone(), mock_translate_source(&u.source)))
+        .collect();
+    let failed: HashMap<String, String> = HashMap::new();
+    let input = super::translation_blocks::TranslationDisplayInput {
+        blocks: &blocks,
+        translations: &translations,
+        failed: &failed,
+        mode: TranslationMode::Bilingual,
+    };
+    let (display, _, _) = crate::AppView::build_reader_display_translated(None, &md, false, &input);
+    let mut parsed_markers = Vec::new();
+    for part in display.split("<!--ff-tr:").skip(1) {
+        let Some((body, _)) = part.split_once("-->") else { continue };
+        let marker = format!("<!--ff-tr:{body}-->");
+        if let Some(data) = super::translation_blocks::parse_translation_comment(&marker) {
+            if !data.failed && data.block_id.contains(":i") {
+                parsed_markers.push(data);
+            }
+        }
+    }
+    assert!(
+        parsed_markers.iter().any(|d| d.text.contains("有序一含")),
+        "列表项译文标记必须能解析含冒号的单元 ID：{parsed_markers:?}"
+    );
+    assert!(
+        parsed_markers.iter().any(|d| d.block_id.starts_with("b6:i") || d.block_id.contains(":i0")),
+        "应保留完整列表单元 ID：{parsed_markers:?}"
+    );
+    // 失败单元格/列表项的错误标记同样保留冒号 ID，UI 才能渲染可点击重试。
+    let err = super::translation_blocks::translation_error_marker("b1:r3:c2");
+    let parsed_err = super::translation_blocks::parse_translation_comment(&err).expect("error marker with colon id");
+    assert!(parsed_err.failed && parsed_err.block_id == "b1:r3:c2");
+}

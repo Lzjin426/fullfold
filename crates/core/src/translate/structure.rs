@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use super::text_hash;
 
 /// 缓存切块/提示词/schema 版本：变更切块或行内保护规则时递增。
-pub const TRANSLATION_SCHEMA_VERSION: &str = "v2-structure";
+pub const TRANSLATION_SCHEMA_VERSION: &str = "v3-structure";
 /// AI 提示词版本（与 schema 一同纳入缓存源哈希）。
-pub const TRANSLATION_PROMPT_VERSION: &str = "preserve-md-v2";
+pub const TRANSLATION_PROMPT_VERSION: &str = "preserve-md-v3";
 /// 单次请求单元的最大字符数（超出按句子/空白分片，避免免费 Google GET URL 过长与 AI 截断）。
 pub const MAX_UNIT_CHARS: usize = 900;
 
@@ -175,7 +175,8 @@ pub struct QuoteMeta {
     pub lines: Vec<QuoteLineMeta>,
 }
 
-/// 判断源文本是否纯链接/纯公式/纯行内代码/纯图片/无文字（跳过翻译）。
+/// 判断块级/列表/引用文本是否应跳过翻译（纯 URL、纯公式、纯行内代码、纯图片等）。
+/// 表格单元与列表/标题/引用的非空项由调用方显式送入翻译；只有空单元跳过。
 pub fn should_skip_unit_text(raw: &str) -> bool {
     let t = raw.trim();
     if t.is_empty() {
@@ -665,7 +666,7 @@ fn make_close_token(kind: char, idx: usize) -> String {
     format!("{TOK_OPEN}/{kind}{idx}{TOK_CLOSE}")
 }
 
-/// 保护行内结构（粗体/斜体/链接/行内代码/行内公式/图片）为私用占位符。
+/// 保护行内结构（粗体/斜体/删除线/链接/行内代码/行内公式/图片）为私用占位符。
 ///
 /// 返回 `(保护后的文本, 还原表)`；还原表为不透明字符串，交给 [`restore_inline_markdown`]。
 pub fn protect_inline_markdown(text: &str) -> (String, Vec<String>) {
@@ -781,6 +782,27 @@ fn scan_inline(text: &str, out: &mut String, saved: &mut Vec<String>, next_idx: 
                         i = end;
                         continue;
                     }
+                }
+            }
+        }
+        // strikethrough ~~...~~
+        if text[i..].starts_with("~~") {
+            let after = &text[i + 2..];
+            if let Some(rel) = after.find("~~") {
+                if rel > 0 && !after[..rel].contains('\n') {
+                    let inner_end = i + 2 + rel;
+                    let idx = *next_idx;
+                    *next_idx += 1;
+                    let open = make_token('k', idx);
+                    let close = make_close_token('k', idx);
+                    let mut inner = String::new();
+                    scan_inline(&text[i + 2..inner_end], &mut inner, saved, next_idx);
+                    saved.push(format!("W\u{1}{open}\u{2}{close}\u{3}~~\u{2}~~"));
+                    out.push_str(&open);
+                    out.push_str(&inner);
+                    out.push_str(&close);
+                    i = inner_end + 2;
+                    continue;
                 }
             }
         }
@@ -982,9 +1004,15 @@ pub fn restore_inline_markdown_checked(
     }
 }
 
-/// 提取行内结构签名（代码/公式/图片/链接 URL 与数量），用于校验还原是否破坏结构。
+/// 提取行内结构签名（代码/公式/图片/链接 URL/粗体/斜体/删除线及嵌套顺序），
+/// 用于校验还原是否破坏原文结构；保护失败时回退原文而不是输出损坏结构。
 pub fn inline_structure_signature(text: &str) -> Vec<String> {
     let mut sig = Vec::new();
+    scan_inline_signature(text, &mut sig);
+    sig
+}
+
+fn scan_inline_signature(text: &str, sig: &mut Vec<String>) {
     let mut i = 0usize;
     while i < text.len() {
         let ch = text[i..].chars().next().unwrap();
@@ -1012,6 +1040,14 @@ pub fn inline_structure_signature(text: &str) -> Vec<String> {
                 }
             }
         }
+        if text[i..].starts_with("\\(") {
+            if let Some(rel) = text[i + 2..].find("\\)") {
+                let end = i + 2 + rel + 2;
+                sig.push(format!("math:{}", &text[i + 2..i + 2 + rel]));
+                i = end;
+                continue;
+            }
+        }
         if text[i..].starts_with("![") {
             if let Some((end, close)) = parse_bracket_destination(text, i + 1) {
                 sig.push(format!("image:{}", &text[close + 1..end]));
@@ -1021,14 +1057,78 @@ pub fn inline_structure_signature(text: &str) -> Vec<String> {
         }
         if ch == '[' {
             if let Some((end, close)) = parse_bracket_destination(text, i) {
-                sig.push(format!("link:{}", &text[close + 1..end]));
+                let label = &text[i + 1..close];
+                let mut inner = Vec::new();
+                scan_inline_signature(label, &mut inner);
+                sig.push(format!("link:{}:{inner:?}", &text[close + 1..end]));
                 i = end;
                 continue;
             }
         }
+        if text[i..].starts_with("~~") {
+            let after = &text[i + 2..];
+            if let Some(rel) = after.find("~~") {
+                if rel > 0 && !after[..rel].contains('\n') {
+                    let inner_end = i + 2 + rel;
+                    let mut inner = Vec::new();
+                    scan_inline_signature(&text[i + 2..inner_end], &mut inner);
+                    sig.push(format!("strike:{inner:?}"));
+                    i = inner_end + 2;
+                    continue;
+                }
+            }
+        }
+        let mut consumed = false;
+        for delim in ["**", "__"] {
+            if text[i..].starts_with(delim) {
+                if let Some(rel) = text[i + 2..].find(delim) {
+                    let inner_end = i + 2 + rel;
+                    if inner_end > i + 2 {
+                        let mut inner = Vec::new();
+                        scan_inline_signature(&text[i + 2..inner_end], &mut inner);
+                        sig.push(format!("strong:{inner:?}"));
+                        i = inner_end + 2;
+                        consumed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if consumed {
+            continue;
+        }
+        for delim in ["*", "_"] {
+            if text[i..].starts_with(delim) && !text[i..].starts_with("**") {
+                let prev = text[..i].chars().next_back();
+                let after = &text[i + 1..];
+                let next_ch = after.chars().next();
+                if delim == "_"
+                    && (prev.is_some_and(|c| c.is_alphanumeric())
+                        || next_ch.is_some_and(|c| c.is_alphanumeric()))
+                {
+                    continue;
+                }
+                if next_ch.is_some_and(|c| c.is_whitespace() || c == delim.chars().next().unwrap_or('*')) {
+                    continue;
+                }
+                if let Some(rel) = after.find(delim) {
+                    let inner_end = i + 1 + rel;
+                    if inner_end > i + 1 {
+                        let mut inner = Vec::new();
+                        scan_inline_signature(&text[i + 1..inner_end], &mut inner);
+                        sig.push(format!("emphasis:{inner:?}"));
+                        i = inner_end + 1;
+                        consumed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if consumed {
+            continue;
+        }
         i += ch.len_utf8();
     }
-    sig
 }
 
 /// 把超长文本按段落/句子/空白分片到 `max_chars` 内（保留原顺序）。

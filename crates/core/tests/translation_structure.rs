@@ -15,6 +15,107 @@ use fullfold_core::translate::{
     TranslationKey, TranslationMode, TranslationRecord, UnitKind,
 };
 
+/// 合成夹具的目标译文映射：真实改写英文词语（不是原样加前缀），保留 Markdown 标记。
+fn fake_translate(text: &str) -> String {
+    const DICT: &[(&str, &str)] = &[
+        ("This is a long paragraph sentence that needs splitting across multiple requests.", "这是一个需要分成多次请求发送的长段落句子。"),
+        ("Ordered one with", "有序一含"),
+        ("Ordered one", "有序一"),
+        ("Ordered two with", "有序二含"),
+        ("Ordered three", "有序三"),
+        ("Quoted list item", "引用列表项"),
+        ("Quoted paragraph with", "引用段落含"),
+        ("First item", "第一项"),
+        ("Second item", "第二项"),
+        ("First paragraph", "第一段"),
+        ("Second paragraph", "第二段"),
+        ("Quote one.", "引用一。"),
+        ("Quote here.", "这里引用。"),
+        ("Name", "名称"),
+        ("Value", "数值"),
+        ("Link", "链接"),
+        ("Alpha", "甲"),
+        ("Beta", "乙"),
+        ("site", "站点"),
+        ("row", "行"),
+        ("Title", "标题"),
+        ("Section", "小节"),
+        ("Detail", "详情"),
+        ("inline", "行内"),
+        ("code", "代码"),
+        ("Bold", "粗体"),
+        ("bold", "粗体"),
+        ("item one", "项目一"),
+        ("item two", "项目二"),
+        ("First", "第一"),
+        ("Second", "第二"),
+        ("Third", "第三"),
+        ("Fourth", "第四"),
+        ("Fifth", "第五"),
+        ("docs", "文档"),
+        ("pic", "图片"),
+        ("Math", "公式"),
+        ("math", "公式"),
+        ("keep", "保留"),
+        ("keeps", "保留"),
+        ("formula", "公式"),
+        ("list", "列表"),
+        ("item", "项目"),
+        ("with", "带有"),
+        ("and", "和"),
+        ("the", "该"),
+        ("at", "在"),
+        ("see", "查看"),
+        ("Use", "使用"),
+        ("This", "这个"),
+        ("is", "是"),
+        ("long", "长"),
+        ("paragraph", "段落"),
+        ("sentence", "句子"),
+        ("that", "需要"),
+        ("needs", "需要"),
+        ("splitting", "拆分"),
+        ("across", "跨"),
+        ("multiple", "多个"),
+        ("requests", "请求"),
+    ];
+    let mut out = text.to_string();
+    for (src, dst) in DICT {
+        out = out.replace(src, dst);
+    }
+    // 未列出的英文词也改写成可辨中文标记，避免测试把原文回显伪装成译文。
+    let mut result = String::with_capacity(out.len());
+    let mut chars = out.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{E000}' {
+            result.push(ch);
+            for tok in chars.by_ref() {
+                result.push(tok);
+                if tok == '\u{E001}' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch.is_ascii_alphabetic() {
+            let mut word = String::from(ch);
+            while let Some(&next) = chars.peek() {
+                if next.is_ascii_alphanumeric() || next == '_' {
+                    word.push(next);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            result.push('译');
+            result.push_str(&word);
+        } else {
+            result.push(ch);
+        }
+    }
+    result
+}
+
 fn fixture() -> String {
     let mut md = String::new();
     md.push_str("# H1 Title\n\n## H2 Section\n\n### H3 Detail\n\n");
@@ -73,12 +174,14 @@ fn structure_parser_preserves_tables_lists_headings_quotes_code_and_html_degrada
     assert_eq!(meta.rows[1][1].text, "`code_1`");
     assert!(meta.rows[3][3].text.contains("a \\| b"), "escaped pipe stays in one cell: {:?}", meta.rows[3][3].text);
     assert!(meta.rows[4][3].unit_id.is_none(), "empty cell has no translation unit");
-    assert_eq!(table.units.len(), 28, "header 4 + col1 13 + col4 11 (empty rows skipped; pure-link/pure-code columns skipped)");
+    assert_eq!(table.units.len(), 54, "所有非空表格单元都进入翻译单元（14*4 - 2 个空单元）");
     let cell_ids: Vec<&str> = table.units.iter().map(|u| u.id.as_str()).collect();
     assert!(cell_ids.iter().any(|id| id.ends_with(":r0:c0")));
     assert!(table.units.iter().all(|u| u.kind == UnitKind::TableCell));
-    // Pure-link cell stays original (not a translatable unit), while mixed cells are units.
-    assert!(meta.rows[1][2].unit_id.is_none());
+    // 纯链接/纯行内代码/公式单元格也进入翻译（由行内保护保留结构），空单元不伪造译文。
+    assert!(meta.rows[1][2].unit_id.is_some(), "pure link cell must be translatable");
+    assert!(meta.rows[1][1].unit_id.is_some(), "pure inline-code cell must be sent with placeholders");
+    assert!(meta.rows.iter().flatten().all(|slot| slot.text.is_empty() == slot.unit_id.is_none()));
 
     // Lists: ordered / unordered / task / nested.
     let lists: Vec<_> = blocks.iter().filter(|b| b.kind == BlockKind::List).collect();
@@ -165,7 +268,7 @@ struct RecordingProvider {
 impl TranslationProvider for RecordingProvider {
     fn translate_batch(&self, texts: &[String]) -> Result<Vec<String>, TranslateError> {
         self.calls.lock().unwrap().push(texts.to_vec());
-        Ok(texts.iter().map(|t| format!("译:{t}")).collect())
+        Ok(texts.iter().map(|t| fake_translate(t)).collect())
     }
 }
 
@@ -237,7 +340,7 @@ fn pipeline_translates_table_cells_and_list_items_with_versioned_source_hash() {
     assert!(outcome.failed_block_ids.is_empty());
     let table = blocks.iter().find(|b| b.kind == BlockKind::Table).unwrap();
     let expected_units = table.units.len();
-    assert_eq!(expected_units, 4, "Name/Link/Alpha/Beta cells are separate units");
+    assert_eq!(expected_units, 5, "Name/Link/Alpha/site/Beta cells are separate units");
     for unit in &table.units {
         assert!(outcome.translations.contains_key(&unit.id), "missing cell {}", unit.id);
     }
@@ -265,7 +368,7 @@ fn pipeline_translates_table_cells_and_list_items_with_versioned_source_hash() {
     // Cache rows carry schema/version + source hash.
     let rows = cache.rows.lock().unwrap().clone();
     assert!(!rows.is_empty());
-    assert!(rows.iter().all(|r| r.source_hash.starts_with("v2-structure:preserve-md-v2:")));
+    assert!(rows.iter().all(|r| r.source_hash.starts_with("v3-structure:preserve-md-v3:")));
     let alpha = table.units.iter().find(|u| u.source == "Alpha").unwrap();
     let row = rows.iter().find(|r| r.item_id == alpha.id).unwrap();
     assert!(record_matches_source(&row.source_hash, "Alpha"));
@@ -294,7 +397,20 @@ fn pipeline_translates_table_cells_and_list_items_with_versioned_source_hash() {
     };
     let outcome3 = run_pipeline(&req, &provider3, &cache, &|_| {}).unwrap();
     assert!(!provider3.calls.lock().unwrap().is_empty(), "stale cache must be re-translated");
-    assert!(outcome3.translations.values().all(|v| v.starts_with("译:")));
+    let table_link = table
+        .units
+        .iter()
+        .find(|u| u.source.contains("[site]"))
+        .expect("link cell unit");
+    let translated_link = outcome
+        .translations
+        .get(&table_link.id)
+        .expect("link cell translation");
+    assert!(translated_link.contains("[站点](https://example.com)"), "link label translated, URL intact: {translated_link}");
+    assert!(outcome3
+        .translations
+        .values()
+        .all(|v| v.chars().any(|c| (0x4e00..=0x9fff).contains(&(c as u32)))));
 }
 
 #[test]
@@ -322,7 +438,8 @@ fn long_paragraph_is_chunked_for_requests_and_joined_back() {
     let outcome = run_pipeline(&req, &provider, &cache, &|_| {}).unwrap();
     assert!(outcome.failed_block_ids.is_empty());
     assert_eq!(outcome.translations.len(), 1);
-    assert!(outcome.translations.get("b0").unwrap().contains("译:"));
+    assert!(outcome.translations.get("b0").unwrap().contains("这是"));
+    assert!(!outcome.translations.get("b0").unwrap().contains("long paragraph"));
     let calls = provider.calls.lock().unwrap();
     let all_texts: Vec<&String> = calls.iter().flatten().collect();
     assert!(all_texts.len() > 1, "long paragraph must be split into multiple chunks");
@@ -382,4 +499,73 @@ fn paragraph_with_text_before_inline_image_is_translated_and_keeps_image() {
     let only_image = &blocks[1];
     assert!(!only_image.translatable, "standalone image block stays skipped");
     assert!(only_image.units.iter().all(|u| !u.translatable));
+}
+
+#[test]
+fn inline_protection_handles_strikethrough_and_rejects_dropped_format_markers() {
+    let source = "Keep **bold** and ~~old~~ with `code`.";
+    let (protected, saved) = protect_inline_markdown(source);
+    assert!(!protected.contains("~~"));
+    assert!(!protected.contains("**"));
+    assert!(!protected.contains("`code`"));
+    let translated = protected
+        .replace("Keep", "保留")
+        .replace("bold", "粗体")
+        .replace("old", "旧词")
+        .replace("with", "带");
+    let restored = restore_inline_markdown_checked(source, &translated, &saved);
+    assert!(restored.contains("**粗体**"), "{restored}");
+    assert!(restored.contains("~~旧词~~"), "{restored}");
+    assert!(restored.contains("`code`"), "{restored}");
+    assert!(!restored.contains("old"));
+    // 译文漏掉结构标记/占位符时必须回退原文，不能输出损坏结构。
+    assert_eq!(
+        restore_inline_markdown_checked("**bold** text", "粗体 text", &[]),
+        "**bold** text"
+    );
+    assert_eq!(
+        restore_inline_markdown_checked("~~old~~ text", "旧词 text", &[]),
+        "~~old~~ text"
+    );
+}
+
+#[test]
+fn every_nonempty_table_cell_is_a_unit_and_format_only_cells_survive_roundtrip() {
+    let md = "| Name | Code | Link | Formula |\n| --- | --- | --- | --- |\n| Alpha | `a\\|b` | [Cell link](https://example.com/c) | $x^2$ |\n| Beta | prose | [Third link](https://example.com/t) |  |\n";
+    let blocks = extract_blocks(md);
+    let table = blocks.iter().find(|b| b.kind == BlockKind::Table).unwrap();
+    let meta = table.table.as_ref().unwrap();
+    assert_eq!(table.units.len(), 11, "header 4 + row1 4 + row2 3 (empty formula skipped)");
+    for slot in meta.rows.iter().flatten() {
+        assert_eq!(slot.text.is_empty(), slot.unit_id.is_none());
+    }
+    let provider = RecordingProvider { calls: Mutex::new(Vec::new()) };
+    let req = PipelineRequest {
+        key: key(md),
+        blocks: blocks.clone(),
+        title: None,
+        visible_block_ids: vec!["b0".into()],
+        batch_size: 5,
+        concurrency: 2,
+        force_refresh: false,
+    };
+    let cache = MapCache::default();
+    let outcome = run_pipeline(&req, &provider, &cache, &|_| {}).unwrap();
+    assert!(outcome.failed_block_ids.is_empty());
+    let find = |needle: &str| {
+        let unit = table.units.iter().find(|u| u.source.contains(needle)).expect(needle);
+        outcome.translations.get(&unit.id).cloned().unwrap_or_default()
+    };
+    let cell_link = find("[Cell link]");
+    assert_ne!(cell_link, "[Cell link](https://example.com/c)");
+    assert!(cell_link.contains("https://example.com/c"), "{cell_link}");
+    assert!(!cell_link.contains("Cell link"), "link label must be translated: {cell_link}");
+    let code_cell = find(r"`a\|b`");
+    assert_eq!(code_cell.matches('`').count(), 2, "inline code stays one span: {code_cell}");
+    assert!(code_cell.contains(r"a\|b"), "code content preserved: {code_cell}");
+    assert!(find("$x^2$").contains("$x^2$"));
+    assert!(find("Alpha").contains('甲'));
+    let third = find("[Third link]");
+    assert!(third.contains("https://example.com/t"), "{third}");
+    assert!(!third.contains("Third link"), "third link label must be translated: {third}");
 }

@@ -1112,7 +1112,7 @@ fn is_pure_link_or_formula(text: &str) -> bool {
         if rest.is_empty() {
             break;
         }
-        if rest.starts_with("![") || rest.starts_with('[') {
+        if rest.starts_with("![") {
             let bracket_close = rest.find(']');
             let Some(bc) = bracket_close else { return false };
             let after = &rest[bc + 1..];
@@ -1128,6 +1128,11 @@ fn is_pure_link_or_formula(text: &str) -> bool {
                 rest = &after[pc + 1..];
                 continue;
             }
+            return false;
+        }
+        // Markdown links with editable label text are prose, not opaque URL-only tokens.
+        // Protect/restore handles `[label](dest)` so the label is translated while dest stays intact.
+        if rest.starts_with('[') {
             return false;
         }
         if rest.starts_with('<') {
@@ -1579,7 +1584,7 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
         match kind {
             BlockKind::Heading => {
                 let source = heading_source_text(raw);
-                let ok = !source.is_empty() && !structure::should_skip_unit_text(&source);
+                let ok = !source.is_empty();
                 units.push(TranslationUnit {
                     id: block_id.clone(),
                     block_id: block_id.clone(),
@@ -1611,7 +1616,9 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
                                 });
                                 continue;
                             }
-                            let ok = !structure::should_skip_unit_text(&cell);
+                            // 非空单元格全部进入翻译单元（链接/行内代码/公式由占位符保护并还原）；
+                            // 空单元格保持空槽，不伪造译文。
+                            let ok = !cell.trim().is_empty();
                             let unit_id = if ok {
                                 let id = format!("{block_id}:r{rix}:c{cix}");
                                 let context = meta
@@ -1652,7 +1659,7 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
                 let mut meta = ListMeta { items: Vec::new() };
                 for (iix, item) in list_items.into_iter().enumerate() {
                     let trimmed = item.text.trim().to_string();
-                    let ok = !trimmed.is_empty() && !structure::should_skip_unit_text(&trimmed);
+                    let ok = !trimmed.is_empty();
                     let unit_id = if ok {
                         let id = format!("{block_id}:i{iix}");
                         units.push(TranslationUnit {
@@ -1740,7 +1747,6 @@ pub fn extract_blocks(markdown: &str) -> Vec<ArticleBlock> {
                     let (full_prefix, body_text) =
                         quote_line_prefix_and_body_for_extract(prefix, body);
                     let ok = !body_text.is_empty()
-                        && !structure::should_skip_unit_text(&body_text)
                         && !structure::is_link_definition_line(&body_text);
                     let unit_id = if ok {
                         let id = format!("{block_id}:q{line_no}");

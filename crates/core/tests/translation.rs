@@ -24,6 +24,67 @@ use fullfold_core::translate::{
 };
 use fullfold_core::Fullfold;
 
+/// 真实目标译文映射（改写词语并保留 Markdown/占位符，不是原文加前缀）。
+fn mock_translate(text: &str) -> String {
+    const PHRASES: &[(&str, &str)] = &[
+        (
+            "A Practical Guide to Local-First Reading",
+            "本地优先阅读实用指南",
+        ),
+        (
+            "Paragraph number",
+            "段落编号",
+        ),
+        (
+            "explains how local-first reading keeps highlights anchored to the original text.",
+            "说明本地优先阅读如何把高亮锚定在原文上。",
+        ),
+        (
+            "Quoted sentence that should also be translated in place.",
+            "引用句子也应就地翻译。",
+        ),
+        (
+            "Retry Article",
+            "重试文章",
+        ),
+    ];
+    let mut out = text.to_string();
+    for (src, dst) in PHRASES {
+        out = out.replace(src, dst);
+    }
+    // 若夹具后续新增英文词，逐词改写为可辨中文，绝不原样回显。
+    let mut result = String::with_capacity(out.len());
+    let mut chars = out.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch as u32 == 0xE000 {
+            result.push(ch);
+            for tok in chars.by_ref() {
+                result.push(tok);
+                if tok as u32 == 0xE001 {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch.is_ascii_alphabetic() {
+            let mut word = String::from(ch);
+            while let Some(&next) = chars.peek() {
+                if next.is_ascii_alphanumeric() || next == '_' {
+                    word.push(next);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            result.push_str("译文");
+            result.push_str(&word);
+        } else {
+            result.push(ch);
+        }
+    }
+    result
+}
+
 fn article_markdown() -> String {
     let mut md = String::new();
     md.push_str("# A Practical Guide to Local-First Reading\n\n");
@@ -109,7 +170,7 @@ impl TranslationProvider for RecordingProvider {
         {
             return Err(TranslateError::Network("request timeout".into()));
         }
-        Ok(texts.iter().map(|t| format!("【译】{t}")).collect())
+        Ok(texts.iter().map(|t| mock_translate(t)).collect())
     }
 }
 
@@ -174,7 +235,8 @@ fn exam1_viewport_first_batches_and_code_blocks_skipped() {
     let out = append_bilingual_markdown(&md, &blocks, &outcome.translations, TranslationMode::Bilingual);
     assert!(out.contains("```rust\nfn code_block_3() -> bool { true }\n```"));
     assert!(out.contains("```rust\nfn code_block_9() -> bool { true }\n```"));
-    assert!(out.contains("【译】Paragraph number 5"));
+    assert!(out.contains("段落编号 5"));
+    assert!(!out.contains("【译】"));
 }
 
 #[derive(Default)]
@@ -251,11 +313,11 @@ fn exam2_cache_hit_and_source_never_mutated() {
     let outcome2 = run_pipeline(&req, &provider2, &lib, &|_| {}).unwrap();
     assert_eq!(provider2.call_count(), 0, "second open must be 100% cache hit");
     assert!(outcome2.translations.len() >= 14);
-    assert!(outcome2.title_translation.as_deref().unwrap().contains("【译】"));
+    assert_eq!(outcome2.title_translation.as_deref(), Some("本地优先阅读实用指南"));
 
     // 译题持久化：剪藏列表可读取。
     let titles = lib.translation_titles("zh-CN", "free").unwrap();
-    assert!(titles.get(&id).unwrap().contains("【译】"));
+    assert!(titles.get(&id).unwrap().contains("本地优先阅读实用指南"));
 
     // 仅「重新翻译」再次请求并刷新缓存。
     let mut refresh = req.clone();
@@ -274,10 +336,11 @@ fn exam2_cache_hit_and_source_never_mutated() {
     let bilingual = lib
         .export_quiet_markdown_bilingual(&id, false, "zh-CN")
         .unwrap();
-    assert!(bilingual.markdown.contains("【译】Paragraph number 1"));
+    assert!(bilingual.markdown.contains("段落编号 1"));
     assert!(bilingual.markdown.contains("Paragraph number 1"));
+    assert!(!bilingual.markdown.contains("【译】"));
     let quiet_xml = lib.export_quiet_bilingual(&id, "zh-CN").unwrap();
-    assert!(quiet_xml.xml.contains("【译】"));
+    assert!(quiet_xml.xml.contains("段落编号"));
 
     // 缓存占用与清理只清译文表，不动条目与原文。
     let usage = lib.translation_cache_usage().unwrap();
