@@ -1,9 +1,8 @@
-//! 阅读器原位视频右键 / `···` 菜单：内容模型、自适应宽度与原生 WebView 避让几何。
+//! 阅读器原位视频右键 / `···` 菜单：内容模型、自适应宽度与统一定位计划。
 //!
-//! 菜单渲染、遮挡矩阵豁免与 `clip_rects` 避让全部从这里取同一份计划：
-//! - `context_menu_occludes_webview`：播放中的 InlineVideo 菜单不触发停播退回封面；
+//! 菜单渲染在 GPUI overlay 表面覆盖原生层，不再为 WebView 生成裁剪/挖洞矩形：
 //! - `build_inline_video_menu_plan`：按真实标签与图标/字节副文案计算宽度与高度；
-//! - `place_inline_video_menu`：统一夹紧定位，渲染与排除矩形同源。
+//! - `place_inline_video_menu`：统一夹紧定位，渲染与测宽同源。
 
 use std::path::PathBuf;
 
@@ -226,103 +225,7 @@ pub(crate) fn place_inline_video_menu(
     }
 }
 
-/// 原生 WebView 遮挡矩阵的 `context_menu` 位：播放中的 InlineVideo 菜单自身豁免，
-/// 其它菜单仍按原逻辑整层隐藏。非播放态打开该菜单也不豁免，避免下载完成自动开播穿透。
-pub(crate) fn context_menu_occludes_webview(
-    menu: Option<&ContextMenu>,
-    active_video: Option<&VideoKey>,
-    mode_video: bool,
-) -> bool {
-    let Some(menu) = menu else {
-        return false;
-    };
-    match &menu.kind {
-        ContextMenuKind::InlineVideo {
-            item_id, video_id, ..
-        } if mode_video && video_matches(active_video, item_id, video_id) => false,
-        _ => true,
-    }
-}
-
-/// 原生 WebView 排除矩形：实测 bounds 优先（需有效且与视口有正面积交集），
-/// 否则回退计划落位矩形；结果始终夹紧在视口内，越界/零尺寸不生成畸形洞。
-pub(crate) fn inline_video_menu_exclude_rect(
-    measured: Option<LogicalRect>,
-    plan_placed: LogicalRect,
-    viewport_w: f32,
-    viewport_h: f32,
-) -> LogicalRect {
-    let clamp_to_view = |rect: LogicalRect| -> Option<LogicalRect> {
-        if !(rect.x.is_finite()
-            && rect.y.is_finite()
-            && rect.w.is_finite()
-            && rect.h.is_finite()
-            && rect.w > 0.5
-            && rect.h > 0.5
-            && viewport_w.is_finite()
-            && viewport_h.is_finite())
-        {
-            return None;
-        }
-        let left = rect.x.max(0.0);
-        let top = rect.y.max(0.0);
-        let right = (rect.x + rect.w).min(viewport_w);
-        let bottom = (rect.y + rect.h).min(viewport_h);
-        let clamped = LogicalRect::new(left, top, right - left, bottom - top);
-        (clamped.w > 0.5 && clamped.h > 0.5).then_some(clamped)
-    };
-    measured
-        .and_then(clamp_to_view)
-        .or_else(|| clamp_to_view(plan_placed))
-        .unwrap_or(plan_placed)
-}
-
-/// InlineVideo 菜单在原生层上必须裁掉的矩形；关闭 / 非该菜单时返回空（不残留）。
-/// `measured` 为菜单根容器实测 bounds；首帧未就绪时回退到计划落位。
-pub(crate) fn inline_video_menu_exclude_rects(
-    menu: Option<&ContextMenu>,
-    active_video: Option<&VideoKey>,
-    measured: Option<LogicalRect>,
-    viewport_w: f32,
-    viewport_h: f32,
-) -> Vec<LogicalRect> {
-    let Some(menu) = menu else {
-        return Vec::new();
-    };
-    let Some(plan) = inline_video_menu_plan_for(Some(menu), active_video, viewport_w) else {
-        return Vec::new();
-    };
-    let pos = (menu.pos.x.as_f32(), menu.pos.y.as_f32());
-    let placed = place_inline_video_menu(&plan, pos, (viewport_w, viewport_h));
-    let plan_placed = LogicalRect::new(placed.x, placed.y, placed.width, placed.height);
-    vec![inline_video_menu_exclude_rect(
-        measured,
-        plan_placed,
-        viewport_w,
-        viewport_h,
-    )]
-}
-
 impl AppView {
-    /// 原生 WebView 需裁掉的 InlineVideo 菜单真实矩形（关闭后自然为空）。
-    pub(crate) fn inline_video_menu_exclude_rects(&self) -> Vec<LogicalRect> {
-        let measured = self.video.inline_video_menu_bounds.get().map(|r| {
-            LogicalRect::new(r.x, r.y, r.w, r.h)
-        });
-        inline_video_menu_exclude_rects(
-            self.navigation.context_menu.as_ref(),
-            self.video.active_video.as_ref(),
-            measured,
-            self.viewport_w,
-            self.viewport_h,
-        )
-    }
-
-    /// 菜单切换/关闭时清空实测 bounds，避免上一份菜单的旧矩形被下一帧误用。
-    pub(crate) fn clear_inline_video_menu_bounds(&mut self) {
-        self.video.inline_video_menu_bounds.set(None);
-    }
-
     /// 动作语义明确要求停播时，停止当前匹配的原位播放（含灯箱收口）。
     pub(crate) fn stop_inline_video_for_action(
         &mut self,

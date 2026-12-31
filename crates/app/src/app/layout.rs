@@ -247,132 +247,28 @@ impl AppView {
         )
     }
 
-    /// 划词浮层遮挡判定（纯函数）：仅在划词浮层真实可见（`pending_sel.is_some()`）时为 true，
-    /// 绝不把无选区的点击 误判为遮挡而秒杀原位视频。
-    pub(crate) fn selection_popover_occludes(
-        view_mode: ui::reader_pane::ReaderViewMode,
-        has_pending_sel: bool,
-    ) -> bool {
-        view_mode == ui::reader_pane::ReaderViewMode::Clean && has_pending_sel
-    }
-
-    /// 原位视频是否必须卸载：切条目 / 原生不支持 / 被遮挡；播放态 InlineVideo 菜单已由
-    /// 遮挡矩阵豁免，不会被这里判为 occluded。
+    /// 原位视频是否必须卸载：切条目 / 原生不支持。浮层/菜单/弹窗由 overlay 层
+    /// 覆盖原生表面，不再通过销毁播放器来避让。
     pub(crate) fn inline_video_should_teardown(
         still_same_item: bool,
         webview_supported: bool,
-        occluded: bool,
     ) -> bool {
-        !still_same_item || occluded || !webview_supported
+        !still_same_item || !webview_supported
     }
 
-    /// 构造 WebView 统一遮挡矩阵输入（复用于每帧 `should_show_webview` 与下载完成 `auto_play` 前守卫）。
-    pub(crate) fn webview_occlusion_input(
-        &self,
-        mode_snapshot: bool,
-        mode_video: bool,
-    ) -> crate::snapshot_webview::OcclusionInput {
-        let clip = self.clip_reader.as_ref();
-        let item = clip.and_then(|c| c.item.as_ref());
-        // 切条目期间会保留上一篇的展示：只要还有可展示内容，就不能因为 loading
-        // 把内嵌快照藏掉，否则旧快照会闪一帧空白。
-        let loading = clip
-            .map(|c| c.loading && c.item.is_none())
-            .unwrap_or(true);
-        let has_error = clip.map(|c| c.error.is_some()).unwrap_or(false);
-        let has_snapshot = clip.map(|c| c.snapshot.is_some()).unwrap_or(false);
-        let is_article = item
-            .map(|i| i.kind == ItemKind::Article)
-            .unwrap_or(false);
-        let typography = clip.map(|c| c.typography_open).unwrap_or(false);
-        // 阅读器顶栏悬停气泡在视频模式下收在 52px 顶栏内，不遮挡下方正文视频，
-        // 悬停顶栏按钮不再切断正在播放的原位视频。
-        let hover_tip = if mode_video && !mode_snapshot {
-            false
-        } else {
-            crate::snapshot_webview::should_render_reader_hover_tip(
-                mode_snapshot,
-                typography,
-                self.navigation.popup.is_some(),
-            ) && self
-                .hover_intent
-                .active_id()
-                .is_some_and(ui::reader_pane::is_reader_top_tip_key)
-        };
-        crate::snapshot_webview::OcclusionInput {
-            space_clips: self.space == AppSpace::Clips,
-            mode_snapshot,
-            mode_video,
-            loading,
-            has_error,
-            has_snapshot,
-            is_article,
-            is_video: mode_video,
-            welcome: self.welcome.is_some(),
-            settings: self.window_controls.settings_tab.is_some(),
-            migration_dialog: self.migration.open,
-            quiet_dialog: self.quiet_integration.quiet_dialog.is_some(),
-            dialog: self.modal.dialog.is_some() || self.video.close_guard_open,
-            overlay: self.modal.overlay.is_some(),
-            reader: self.reader.is_some(),
-            drag: self.interaction.drag_count > 0,
-            context_menu: crate::ui::overlay::inline_video_menu::context_menu_occludes_webview(
-                self.navigation.context_menu.as_ref(),
-                self.video.active_video.as_ref(),
-                mode_video,
-            ),
-            popup: self.navigation.popup.is_some(),
-            typography,
-            bottom_folder: clip.map(|c| c.bottom_folder_open || c.bottom_tags_expanded).unwrap_or(false),
-            notices: !self.notices.cards.is_empty(),
-            clipboard_prompt: self.clipboard_prompt.prompt.is_some(),
-            pair_prompt: self.pair_prompt.is_some(),
-            inspector_popover: self.navigation.inspector_popover.is_some(),
-            image_pick: self.clip_images.pick.is_some(),
-            recapture_dialog: !self.modal.recapture_queue.is_empty(),
-            quiet_repo_picker: self.quiet.repo_picker.is_some(),
-            obsidian_picker: self.quiet.obsidian_picker.is_some(),
-            hover_tip,
-            selection_popover: self.translation.sel.open || self.translation.reader.menu_open
-                || clip.is_some_and(|c| {
-                Self::selection_popover_occludes(c.view_mode, c.pending_sel.is_some())
-                    || (c.view_mode == ui::reader_pane::ReaderViewMode::Clean
-                        && (c.active_hl_pill_open || c.editing_hl.is_some() || c.peek_hl_id.is_some()))
-            }),
-            image_preview: self.modal.image_preview.is_some(),
-            search_panel: self.navigation.search_panel.is_some(),
-            archive_confirm: clip.map(|c| c.archive_confirm_open).unwrap_or(false),
-            quiet_versions: self.quiet_integration.quiet_versions.is_some(),
-            find_bar: clip.is_some_and(|c| c.find.open && c.view_mode == ui::reader_pane::ReaderViewMode::Clean),
-            toc_open: clip.is_some_and(|c| c.toc_open()),
-            // 原位视频播放中打开标注面板不得拆掉播放器：视频单例继续存活，
-            // 仅非视频/快照场景把批注抽屉当作整层遮挡处理。
-            anno_overlay: self.annotation_drawer_visible() && !mode_video,
-        }
-    }
-
-    /// 统一遮挡判定：任何浮层/弹窗/提示出现时都必须立刻隐藏内嵌快照，
-    /// 关闭后自动恢复，避免 WebView 原生子窗口穿透到弹窗之上。
-    pub(crate) fn should_show_webview(&self) -> bool {
-        let clip = self.clip_reader.as_ref();
-        let mode_snapshot = clip
-            .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
-            .unwrap_or(false);
-        let item = clip.and_then(|c| c.item.as_ref());
-        let mode_video = !mode_snapshot
-            && self
-                .video
-                .active_video
-                .as_ref()
-                .is_some_and(|(aid, _)| item.is_some_and(|i| i.id == *aid));
-        let input = self.webview_occlusion_input(mode_snapshot, mode_video);
-        crate::snapshot_webview::should_show_webview(&input)
-    }
-
-    /// 当前纯净阅读区是否允许立刻自动开播原位视频（无浮层/弹窗/菜单/目录/查找条等遮挡）。
+    /// 当前纯净阅读区是否允许立刻自动开播原位视频：只被真正的全窗模态挡住，
+    /// 普通浮层/菜单/toast 都在 overlay 表面之上，不阻断自动播放。
     pub(crate) fn can_auto_play_inline_video(&self) -> bool {
-        let input = self.webview_occlusion_input(false, true);
-        crate::snapshot_webview::should_show_webview(&input)
+        self.space == AppSpace::Clips
+            && self.welcome.is_none()
+            && self.window_controls.settings_tab.is_none()
+            && !self.migration.open
+            && self.quiet_integration.quiet_dialog.is_none()
+            && self.modal.dialog.is_none()
+            && !self.video.close_guard_open
+            && self.modal.overlay.is_none()
+            && self.reader.is_none()
+            && self.interaction.drag_count == 0
     }
 
     /// 通知阅读器 `TextViewState` 立即重绘（确保原位视频块在 `gpui-fast` 保留子树下立刻刷新）。
@@ -388,16 +284,35 @@ impl AppView {
         cx.notify();
     }
 
-    /// 把阅读区当前状态推给内嵌快照/原位视频宿主：懒创建、跟随 bounds、视口越界卸载、遮挡隐藏与销毁。
-    /// 返回是否需要紧接着请求下一帧动画（用于「先画 1 帧冻结图，再隐藏 WebView」的无缝切换）。
+    /// 把阅读区当前状态推给内嵌快照/原位视频宿主：懒创建、跟随 native surface bounds、
+    /// 可见交集裁剪与滚动页面几何下发。所有 GPUI 前景由 overlay 表面绘制，不再
+    /// 通过隐藏原生层/矩形挖洞避让浮层。
     pub(crate) fn sync_snapshot_webview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // 网页演示/Linux 没有内嵌 WebView：不尝试挂载原生子窗口，阅读器改用
+        // 网页演示/Linux 没有内嵌 WebView：不尝试挂载原生表面，阅读器改用
         // 「在浏览器打开离线快照」的温和降级（快照文件仍然被消费，不是死文件）。
         if !crate::snapshot_webview::supported() {
             self.snapshot_webview.destroy();
             return false;
         }
         if self.video.standalone.is_some() {
+            let (find_open, find_query) = self
+                .clip_reader
+                .as_ref()
+                .map(|c| (c.find.open, c.find.run.query.clone()))
+                .unwrap_or((false, String::new()));
+            self.snapshot_webview.sync_find(find_open, &find_query);
+            if let Some(clip) = self.clip_reader.as_ref() {
+                if let Some(item) = clip.item.as_ref().filter(|item| item.kind == ItemKind::Article) {
+                    let is_dark = self.palette.is_dark;
+                    let adopt_payload = crate::snapshot_webview::adopt_sync_payload(
+                        &item.id,
+                        &clip.image_adopt.dests,
+                        &clip.image_adopt.statuses,
+                        is_dark,
+                    );
+                    self.snapshot_webview.sync_adopt(&adopt_payload);
+                }
+            }
             if self.current_preview_video_key().as_deref()
                 == self.video.standalone.as_ref().map(|video| video.key.as_str())
                 && crate::snapshot_webview::video_webview_supported()
@@ -424,17 +339,15 @@ impl AppView {
             .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
             .unwrap_or(false);
         let has_snapshot = clip.map(|c| c.snapshot.is_some()).unwrap_or(false);
-        let occluded = !self.should_show_webview();
 
-        // 单例原位视频裁决：切文章 / 切空间 / 切快照 / 触发遮挡才卸载；
-        // 正文滚动只裁剪 / 隐藏原生层，不暂停、不重置、不重载播放器。
+        // 单例原位视频裁决：切文章 / 切空间 / 切快照 / 平台不支持才卸载；
+        // 正文滚动只收敛 native bounds / 隐藏表面，不暂停、不重置、不重载播放器。
         let mut video_page = None;
-        let mut active_bounds: Option<(f32, f32, f32, f32, f32)> = None;
-        let mut active_clip: Option<Vec<(f64, f64, f64, f64)>> = None;
+        let mut bounds: Option<(f32, f32, f32, f32, f32)> = None;
+        let mut page_geometry: Option<crate::snapshot_webview::PageGeometry> = None;
+        let mut frame_visible = true;
         let mut video_waiting_paint = false;
         let in_lightbox = self.video.lightbox.is_some();
-        // 媒体标注面板 / 编辑浮卡（GPUI 顶层）出现时从原生层裁剪中扣除，避免被 WebView 盖住。
-        let overlay_excludes = self.media_notes_overlay_exclude_rects();
         if let Some((active_item_id, active_vid)) = self.video.active_video.clone() {
             let still_same_item = self.space == AppSpace::Clips
                 && !mode_snapshot
@@ -442,7 +355,6 @@ impl AppView {
             if Self::inline_video_should_teardown(
                 still_same_item,
                 crate::snapshot_webview::video_webview_supported(),
-                occluded,
             ) {
                 self.teardown_current_video_lightbox();
                 self.video.deactivate_video();
@@ -484,13 +396,13 @@ impl AppView {
                         v_probe.size.0,
                         v_probe.size.1,
                     );
-                    let visible_keep = match guard {
+                    let visible_rect = match guard {
                         crate::snapshot_webview::InlineVideoGuard::Visible => {
                             self.video.active_video_offscreen = false;
                             if in_lightbox {
                                 Some(video_rect)
                             } else {
-                                crate::snapshot_webview::inline_video_clip_rect(v_probe, s_probe)
+                                crate::snapshot_webview::inline_video_visible_rect(v_probe, s_probe)
                             }
                         }
                         _ => {
@@ -533,23 +445,46 @@ impl AppView {
                             video.is_gif,
                         );
                         if video_page.is_some() {
-                            active_bounds = Some((
-                                v_probe.origin.0,
-                                v_probe.origin.1,
-                                v_probe.size.0,
-                                v_probe.size.1,
-                                v_probe.scale,
-                            ));
-                            active_clip = Some(match visible_keep {
-                                Some(keep) => crate::snapshot_webview::subtract_logical_rects(
-                                    keep,
-                                    &overlay_excludes,
-                                )
-                                .into_iter()
-                                .map(|r| (r.x as f64, r.y as f64, r.w as f64, r.h as f64))
-                                .collect(),
-                                None => Vec::new(),
-                            });
+                            match visible_rect {
+                                Some(vis) => {
+                                    bounds = Some((
+                                        vis.x,
+                                        vis.y,
+                                        vis.w,
+                                        vis.h,
+                                        v_probe.scale,
+                                    ));
+                                    let hidden_top = if in_lightbox {
+                                        0.0
+                                    } else {
+                                        (vis.y - video_rect.y).max(0.0) as f64
+                                    };
+                                    page_geometry = Some(crate::snapshot_webview::PageGeometry {
+                                        full_w: v_probe.size.0 as f64,
+                                        full_h: v_probe.size.1 as f64,
+                                        hidden_top,
+                                        scale: v_probe.scale,
+                                    });
+                                    frame_visible = true;
+                                }
+                                None => {
+                                    // 滚出视口：保留播放器与进度，只隐藏 native surface。
+                                    bounds = Some((
+                                        video_rect.x,
+                                        video_rect.y,
+                                        video_rect.w,
+                                        video_rect.h,
+                                        v_probe.scale,
+                                    ));
+                                    page_geometry = Some(crate::snapshot_webview::PageGeometry {
+                                        full_w: v_probe.size.0 as f64,
+                                        full_h: v_probe.size.1 as f64,
+                                        hidden_top: 0.0,
+                                        scale: v_probe.scale,
+                                    });
+                                    frame_visible = false;
+                                }
+                            }
                         } else {
                             self.video.set_inline_play_error(
                                 active_item_id,
@@ -572,21 +507,16 @@ impl AppView {
             }
         }
 
-        let (x, y, w, h, scale) = active_bounds
-            .unwrap_or_else(|| self.snapshot_webview.viewport_sink().get());
-        // 快照查找条浮在内容区右上角：打开时从原生 WebView 裁剪区挖洞，避免被盖住。
-        if active_clip.is_none() && mode_snapshot {
-            active_clip = self.snapshot_find_clip_rects((x, y, w, h));
-        }
+        let (x, y, w, h, scale) = bounds.unwrap_or_else(|| self.snapshot_webview.viewport_sink().get());
 
-        // 没有快照且无活跃原位视频 / 未打开阅读器 / 离开剪藏空间：立即销毁子进程。
+        // 没有快照且无活跃原位视频 / 未打开阅读器 / 离开剪藏空间：立即销毁原生层。
         let destroy = !(self.space == AppSpace::Clips
             && self.clip_reader.is_some()
             && ((item_article && has_snapshot) || video_page.is_some()));
         let frame = crate::snapshot_webview::SnapshotFrame {
             mode_snapshot,
             video: video_page,
-            occluded,
+            visible: frame_visible,
             destroy: destroy || background.as_os_str().is_empty(),
             // 与 files_root 同源：都以正在展示的条目为准，切条目过渡期不会拿
             // 新 item_id 配旧 files_root。
@@ -597,7 +527,7 @@ impl AppView {
             origin: (x as f64, y as f64),
             size: (w as f64, h as f64),
             scale: if scale > 0.0 { scale } else { 1.0 },
-            clip_rects: active_clip,
+            page: page_geometry,
         };
         // 视频页用恒定暗色舞台底防白块；其余页面跟随应用画布，暗色主题空文档不闪白。
         self.snapshot_webview
@@ -610,13 +540,11 @@ impl AppView {
         let actions = self.snapshot_webview.sync(&frame);
         if let Some(job) = actions.create {
             let generation = job.generation;
-            // 关键：`build_as_child` 必须在 update 之外执行（Windows 会泵送消息）。
-            // `spawn_in` 拿到的窗口上下文可以在创建前再次确认窗口仍然存活。
+            // 关键：WebView2 创建会泵送消息，必须在 update 之外执行。
             cx.spawn_in(
                 window,
                 async move |this: gpui_kit::WeakEntity<AppView>,
                             cx: &mut gpui_kit::AsyncWindowContext| {
-                    // 1) 创建前最后确认：宿主仍要这次创建，且窗口还在（句柄现取，避免悬垂）。
                     let prepared = this.update_in(cx, |this, window, cx| {
                         if !this.snapshot_webview.create_is_current(generation, &job.item_id) {
                             return None;
@@ -635,9 +563,7 @@ impl AppView {
                     let Ok(Some(raw)) = prepared else {
                         return;
                     };
-                    // 2) 原生创建在 update 之外进行。
                     let built = crate::snapshot_webview::create(raw, &job);
-                    // 3) 代际不一致的晚到结果会被宿主安全丢弃。
                     let _ = this.update(cx, |this, cx| {
                         match built {
                             Ok(live) => this
@@ -652,41 +578,8 @@ impl AppView {
             )
             .detach();
         }
-        if let Some(freeze_job) = actions.freeze {
-            let generation = freeze_job.generation;
-            let item_id = freeze_job.item_id;
-            let timeout_tx = freeze_job.timeout_tx;
-            let rx = freeze_job.rx;
-            // 超时兜底：哪怕 WKWebView 回调异常延迟，120ms 内也必定隐藏 WebView 让出前台给弹窗。
-            cx.spawn(async move |_this, cx: &mut gpui_kit::AsyncApp| {
-                cx.background_executor()
-                    .timer(crate::snapshot_webview::FREEZE_CAPTURE_TIMEOUT)
-                    .await;
-                let _ = timeout_tx.try_send(crate::snapshot_webview::FreezeOutcome::TimedOut);
-            })
-            .detach();
-            // 注意：绝不能在异步回调中调用 `window.request_animation_frame()`（`rendered_entity_stack` 为空会 panic）；
-            // 只需 `cx.notify()` 唤醒下一次 `AppView::render -> tick_animations -> sync_snapshot_webview`。
-            cx.spawn(
-                async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
-                    let outcome = rx
-                        .recv()
-                        .await
-                        .unwrap_or(crate::snapshot_webview::FreezeOutcome::TimedOut);
-                    let _ = this.update(cx, |this, cx| {
-                        if this
-                            .snapshot_webview
-                            .finish_freeze(generation, &item_id, outcome)
-                        {
-                            cx.notify();
-                        }
-                    });
-                },
-            )
-            .detach();
-        }
         // 切回「纯净阅读」后界面静止就不再出帧，这里补一次 30 秒后的回收唤醒，
-        // 保证隐藏的空闲 WebView 一定会被子进程回收，而不是等下一次交互。
+        // 保证隐藏的空闲 WebView 一定会被释放，而不是等下一次交互。
         if self.snapshot_webview.take_reap_wakeup() {
             cx.spawn(async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
                 let wait = crate::snapshot_webview::IDLE_REAP_AFTER + Duration::from_millis(500);
@@ -735,10 +628,8 @@ impl AppView {
                 }
             }
         }
-        actions.request_next_frame || video_waiting_paint
+        video_waiting_paint
     }
-
-
 }
 
 #[cfg(test)]

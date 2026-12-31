@@ -1,25 +1,30 @@
-//! 阅读区「网页快照」与本地视频播放的原生内嵌 WebView 宿主（Windows WebView2 / macOS WKWebView / Linux 空桩）。
+//! 阅读区「网页快照」与本地视频播放的原生内嵌 WebView 宿主
+//! （Windows WebView2 CompositionController / macOS WKWebView / Linux 空桩）。
 //!
-//! 分层结构：
-//! - `protocol.rs`：自定义协议 `fullfold://localhost/<id>/<rel>`、路径穿越防护、MIME、Range、播放页与 wry 应答；
-//! - `freeze.rs`：遮挡矩阵、冻结帧状态机、代际裁决与原生属性差分计划；
-//! - `macos.rs` / `windows.rs` / `stub.rs`：统一实现 `NativeWebView` 契约的三端后端；
-//!   `stub.rs` 在测试模式下强制参与编译并由单测覆盖，杜绝 Linux/Wasm 契约漂移断编。
+//! 分层结构（见 `platform::composition`）：
+//! - `protocol.rs`：自定义协议 `fullfold://localhost/<id>/<rel>`、路径穿越防护、MIME、Range；
+//! - `state.rs`：滚动可见区 / 探针裁决 / 代际与空闲回收等纯逻辑；
+//! - `apply_state.rs`：native surface bounds / 页面几何 / 可见性差分下发；
+//! - `windows.rs` / `macos.rs` / `stub.rs`：统一实现 `NativeWebView` 契约的三端后端；
+//!   Windows 走 WebView2 CompositionController 挂到 gpui-fast 的 DirectComposition
+//!   native surface；macOS 用 wry `build_as_child` 把 WKWebView 挂进 gpui-fast 的
+//!   NSView native surface。所有前景 UI 由 GPUI overlay 表面绘制，不再使用
+//!   `SetWindowRgn` / CALayer mask 矩形挖洞。
 
 pub(crate) mod annotations_js;
 mod annotations_js_script;
 mod annotations_margin_js;
 pub(crate) mod adopt_js;
-mod clip;
 mod adopt_js_script;
 pub(crate) mod find_js;
 mod find_js_script;
 mod host_sync;
 mod apply_state;
-pub(crate) mod freeze;
+mod webview_applied;
 mod links;
 pub(crate) mod js_escape;
 pub(crate) mod protocol;
+pub(crate) mod state;
 pub(crate) mod video_player;
 mod video_control;
 mod video_overlay_page;
@@ -28,6 +33,10 @@ mod video_overlay_page;
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(target_os = "windows")]
+mod windows_input;
+#[cfg(target_os = "windows")]
+mod windows_support;
 // 关键防断编铁律：`stub` 在 macOS/Windows 跑 `cargo test` 时同样强制参与编译与单测。
 #[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
 mod stub;
@@ -39,6 +48,8 @@ use windows as active;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use stub as active;
 
+pub use webview_applied::AppliedState;
+
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -46,21 +57,15 @@ use std::sync::{Arc, RwLock};
 use web_time::Instant;
 
 #[allow(unused_imports)]
-pub use clip::{
-    hit_region_contains, layer_mask_piece_frame, local_hit_rects, merge_clip_rects,
-    parent_frame_origin_y,
-};
-pub use freeze::{
-    evaluate_inline_video_guard, idle_expired, inline_video_clip_rect,
-    inline_video_needs_followup_frame, install_verdict, intersect_logical_rects,
-    local_clip_rects, physical_rect, should_render_reader_hover_tip, should_show_webview,
-    subtract_logical_rects, video_load_gate, video_mount_changed, AppliedState, FreezeController,
-    FreezeJob, FreezeOutcome, FreezeStep, FrozenBackdrop, InlineVideoGuard, InstallVerdict,
-    LogicalRect, OcclusionInput, ScrollViewportProbe, SyncActions, VideoLoadGate,
+pub use state::{
+    evaluate_inline_video_guard, idle_expired, inline_video_needs_followup_frame,
+    inline_video_visible_rect, install_verdict, intersect_logical_rects, native_pointer_decision,
+    physical_rect, should_render_reader_hover_tip, video_mount_changed, InlineVideoGuard,
+    InstallVerdict, LogicalRect, PointerDecision, PointerKind, ScrollViewportProbe, SyncActions,
     VideoViewportProbe,
 };
 #[allow(unused_imports)]
-pub(crate) use freeze::{FREEZE_CAPTURE_TIMEOUT, IDLE_REAP_AFTER};
+pub(crate) use state::IDLE_REAP_AFTER;
 #[allow(unused_imports)]
 pub use annotations_js::{
     annotations_js, annotations_sync_payload, annotations_sync_payload_for_item,
@@ -101,29 +106,36 @@ mod snapshot_temp;
 #[allow(unused_imports)]
 pub(crate) use snapshot_temp::sanitized_snapshot_open_path;
 
+/// 视频页在滚动裁剪下的页面几何：native surface bounds 只覆盖可见矩形，
+/// 播放页按完整视频块大小排布并上移 `hidden_top`（逻辑像素），由合成器裁剪。
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[doc(hidden)]
+pub struct PageGeometry {
+    pub full_w: f64,
+    pub full_h: f64,
+    pub hidden_top: f64,
+    pub scale: f32,
+}
 
 /// 跨端原生 WebView 后端统一契约（macOS / Windows / stub 全部实现）。
 pub(crate) trait NativeWebView {
+    /// 设置可见 native surface bounds（逻辑像素 origin/size 与缩放因子）。
     fn set_rect(
         &self,
         origin: (f64, f64),
         size: (f64, f64),
         scale: f32,
     ) -> Result<(), String>;
-    /// 原生裁剪区域（物理像素，相对 WebView 左上角）；`None`=清除，`Some(&[])`=隐藏。
-    fn set_clip_rects(&self, rects: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String>;
+    /// 下发播放页滚动几何（逻辑像素）；`None` 表示快照页（页面自滚动，无需变换）。
+    fn set_page_geometry(&self, geometry: Option<PageGeometry>) -> Result<(), String>;
     fn set_visible(&self, visible: bool) -> Result<(), String>;
     fn focus_parent(&self) -> Result<(), String>;
     fn focus_webview(&self) -> Result<(), String>;
     fn load(&self, url: &str) -> Result<(), String>;
-    /// 在页面里执行一段脚本（只用于滚动接力等无害操作）。
+    /// 在页面里执行一段脚本（只用于滚动接力、几何与无害控制命令）。
     fn eval(&self, js: &str) -> Result<(), String>;
-    fn capture_snapshot(
-        &self,
-    ) -> Option<(
-        async_channel::Sender<FreezeOutcome>,
-        async_channel::Receiver<FreezeOutcome>,
-    )>;
+    /// 平台合成器显式提交（Windows DirectComposition）；其它平台 no-op。
+    fn commit(&self) {}
 }
 
 /// 是否支持原生内嵌快照（Linux/Wasm 为 false，阅读区显示兜底入口）。
@@ -143,11 +155,11 @@ pub(crate) fn video_webview_supported() -> bool {
 pub enum SnapshotState {
     /// 还没有实例（未创建或已释放）。
     Idle,
-    /// 正在后台创建（Windows 上 `build_as_child` 可能耗时数十毫秒）。
+    /// 正在后台创建。
     Creating,
     /// 就绪。
     Ready,
-    /// 创建失败（多为缺少 WebView2 Runtime），阅读区展示温和降级提示。
+    /// 创建失败（多为缺少 WebView2 Runtime / 合成层不可用），阅读区展示温和降级提示。
     Failed(String),
 }
 
@@ -157,18 +169,20 @@ pub enum SnapshotState {
 pub struct SnapshotFrame {
     pub mode_snapshot: bool,
     pub video: Option<VideoPage>,
-    pub occluded: bool,
+    /// 原生层是否可见（滚动离屏为 false；保留播放器实例与进度）。
+    pub visible: bool,
     pub destroy: bool,
     pub item_id: String,
     pub files_root: PathBuf,
     pub source_url: Option<String>,
     /// 独立/外部视频单文件白名单：只允许协议读取该精确文件。
     pub allowed_file: Option<PathBuf>,
+    /// 可见 native surface bounds（窗口绝对逻辑坐标）。
     pub origin: (f64, f64),
     pub size: (f64, f64),
     pub scale: f32,
-    /// `None` = 原生完整显示；`Some(rects)` = 仅保留这些绝对逻辑矩形（空 = 隐藏）。
-    pub clip_rects: Option<Vec<(f64, f64, f64, f64)>>,
+    /// 播放页完整块几何（`None` 表示快照页）。
+    pub page: Option<PageGeometry>,
 }
 
 impl Default for SnapshotFrame {
@@ -176,7 +190,7 @@ impl Default for SnapshotFrame {
         Self {
             mode_snapshot: false,
             video: None,
-            occluded: false,
+            visible: true,
             destroy: true,
             item_id: String::new(),
             files_root: PathBuf::new(),
@@ -185,7 +199,7 @@ impl Default for SnapshotFrame {
             origin: (0.0, 0.0),
             size: (0.0, 0.0),
             scale: 1.0,
-            clip_rects: None,
+            page: None,
         }
     }
 }
@@ -205,9 +219,14 @@ pub struct CreateJob {
     pub bg: (u8, u8, u8),
     pub links: async_channel::Sender<String>,
     pub ipc: async_channel::Sender<String>,
+    /// 窗口的 native composition surface（gpui-fast）；由 `AppView` 在窗口初始化时注入。
+    #[cfg(not(target_family = "wasm"))]
+    pub native_surface: Option<gpui_kit::WindowCompositionSurface>,
+    #[cfg(not(target_family = "wasm"))]
+    pub native_input: Option<crate::platform::composition::NativeInputRouter>,
 }
 
-/// 阅读区快照宿主：管挂载点、可见性、位置、冻结帧与空闲回收。
+/// 阅读区快照宿主：管挂载点、可见性、位置与空闲回收。
 #[doc(hidden)]
 pub struct SnapshotHost {
     mount: SnapshotMount,
@@ -223,7 +242,6 @@ pub struct SnapshotHost {
     mounted_source_url: Option<String>,
     mounted_video: Option<VideoPage>,
     applied: AppliedState,
-    freeze: FreezeController,
     create_gen: u64,
     video_generation: u64,
     /// 已收到当前代次 `video-ready` 的页面代次；换页/重载/挂起立即失效。
@@ -239,6 +257,10 @@ pub struct SnapshotHost {
     annotation_sig: Option<String>,
     adopt_sig: Option<String>,
     find_sig: Option<String>,
+    #[cfg(not(target_family = "wasm"))]
+    native_surface: Option<gpui_kit::WindowCompositionSurface>,
+    #[cfg(not(target_family = "wasm"))]
+    native_input: Option<crate::platform::composition::NativeInputRouter>,
 }
 
 impl Default for SnapshotHost {
@@ -268,7 +290,6 @@ impl SnapshotHost {
             mounted_source_url: None,
             mounted_video: None,
             applied: AppliedState::default(),
-            freeze: FreezeController::default(),
             create_gen: 0,
             video_generation: 0,
             video_script_ready_generation: None,
@@ -281,7 +302,22 @@ impl SnapshotHost {
             annotation_sig: None,
             adopt_sig: None,
             find_sig: None,
+            #[cfg(not(target_family = "wasm"))]
+            native_surface: None,
+            #[cfg(not(target_family = "wasm"))]
+            native_input: None,
         }
+    }
+
+    /// 绑定窗口的 native composition surface（由 `AppView` 在窗口创建时注入）。
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn set_composition(
+        &mut self,
+        surface: gpui_kit::WindowCompositionSurface,
+        native_input: crate::platform::composition::NativeInputRouter,
+    ) {
+        self.native_surface = Some(surface);
+        self.native_input = Some(native_input);
     }
 
     pub(crate) fn viewport_sink(&self) -> Rc<Cell<(f32, f32, f32, f32, f32)>> {
@@ -291,29 +327,6 @@ impl SnapshotHost {
     #[doc(hidden)]
     pub fn state(&self) -> SnapshotState {
         self.state.clone()
-    }
-
-    pub(crate) fn frozen_backdrop(&self) -> FrozenBackdrop {
-        self.freeze.backdrop()
-    }
-
-    pub(crate) fn finish_freeze(
-        &mut self,
-        generation: u64,
-        item_id: &str,
-        outcome: FreezeOutcome,
-    ) -> bool {
-        self.freeze.finish(generation, item_id, outcome)
-    }
-
-    pub(crate) fn flush_retired_images(
-        &mut self,
-        window: &mut gpui_kit::Window,
-        cx: &mut gpui_kit::App,
-    ) {
-        for image in self.freeze.drain_retired() {
-            cx.drop_image(image, Some(window));
-        }
     }
 
     pub(crate) fn external_links(&self) -> async_channel::Receiver<String> {
@@ -335,7 +348,6 @@ impl SnapshotHost {
 
         let video_mode = frame.video.is_some();
         if !frame.mode_snapshot && !video_mode {
-            self.freeze.clear();
             if !self.sheltered {
                 trace("suspend (mode=clean)");
                 if let Some(live) = &self.live {
@@ -371,39 +383,13 @@ impl SnapshotHost {
             frame.source_url.as_deref(),
         );
         let reload_needed = item_changed || self.sheltered;
-        match video_load_gate(
-            frame.video.is_some(),
-            frame.occluded,
-            self.live.is_some(),
-            reload_needed,
-        ) {
-            VideoLoadGate::DeferCreate => {
-                // 遮挡态下首次挂载或创建在飞：跳过创建/加载并作废在飞任务，
-                // 等解除遮挡的那一帧再创建，避免 autoplay 新页抢跑出声。
-                self.freeze.clear();
-                if matches!(self.state, SnapshotState::Creating) {
-                    self.create_gen += 1;
-                    self.state = SnapshotState::Idle;
-                    self.sheltered = true;
-                }
-                return actions;
-            }
-            VideoLoadGate::DeferReload => {
-                // 遮挡态下切换视频/从挂起恢复：先暂停销毁旧 live，不加载 autoplay 新页，
-                // 等解除遮挡后按最新 VideoPage 重建。
-                self.destroy();
-                return actions;
-            }
-            VideoLoadGate::Allow => {}
-        }
         if item_changed {
-            self.freeze.clear();
             self.adopt_sig = None;
             self.find_sig = None;
             self.video_script_ready_generation = None;
             self.reset_video_overlay_state();
             self.create_gen += 1;
-            if matches!(self.state, SnapshotState::Creating) {
+            if matches!(self.state, SnapshotState::Creating | SnapshotState::Failed(_)) {
                 self.state = SnapshotState::Idle;
             }
         }
@@ -425,9 +411,8 @@ impl SnapshotHost {
             None => load_url(&frame.item_id),
         };
         if let Ok(mut guard) = self.mount.write() {
-            let needs_write = guard.as_ref() != Some(&mount);
-            if needs_write {
-                *guard = Some(mount.clone());
+            if guard.as_ref() != Some(&mount) {
+                *guard = Some(mount);
             }
         }
         self.mounted_item = Some(frame.item_id.clone());
@@ -443,7 +428,6 @@ impl SnapshotHost {
         let scale = frame.scale;
 
         if self.live.is_none() {
-            self.freeze.clear();
             if matches!(self.state, SnapshotState::Creating | SnapshotState::Failed(_)) {
                 return actions;
             }
@@ -467,13 +451,16 @@ impl SnapshotHost {
                 bg: self.backdrop,
                 links: self.links_tx.clone(),
                 ipc: self.ipc_tx.clone(),
+                #[cfg(not(target_family = "wasm"))]
+                native_surface: self.native_surface.clone(),
+                #[cfg(not(target_family = "wasm"))]
+                native_input: self.native_input.clone(),
             });
             return actions;
         }
 
         if let Some(live) = &self.live {
-            let reload = reload_needed;
-            if reload {
+            if reload_needed {
                 trace(format!(
                     "load {url} item_changed={item_changed} sheltered={}",
                     self.sheltered
@@ -483,40 +470,9 @@ impl SnapshotHost {
                     let _ = live.eval(pause_video_js());
                 }
                 let _ = live.load(&url);
-                self.freeze.clear();
+                self.applied.reset();
             }
             self.sheltered = false;
-
-            let can_capture_live = !reload
-                && self.applied.visible() == Some(true)
-                && active::capture_freeze_supported();
-            let step = self.freeze.step(
-                frame.occluded,
-                can_capture_live,
-                &frame.item_id,
-                (rect.2 as f32, rect.3 as f32),
-            );
-            let mut effective_visible = step.effective_visible;
-            actions.request_next_frame = step.request_next_frame;
-            if step.pause_video && frame.video.is_some() {
-                // 遮挡浮层出现的首帧立刻暂停视频，隐藏原生窗口后绝不允许声音继续泄漏。
-                let _ = live.eval(pause_video_js());
-            }
-
-            if let Some(generation) = step.start_capture {
-                if let Some((timeout_tx, rx)) = live.capture_snapshot() {
-                    trace(format!("freeze capture start gen={generation}"));
-                    actions.freeze = Some(FreezeJob {
-                        generation,
-                        item_id: frame.item_id.clone(),
-                        timeout_tx,
-                        rx,
-                    });
-                } else {
-                    self.freeze.abort_capture_to_fallback(generation);
-                    effective_visible = false;
-                }
-            }
 
             let physical = physical_rect(rect, scale);
             let safe_scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
@@ -526,10 +482,16 @@ impl SnapshotHost {
                 frame,
                 physical,
                 safe_scale,
-                effective_visible,
             );
         }
         actions
+    }
+
+    /// 把系统键盘焦点归还主窗口（GPUI 查找条/弹层接管输入前调用）。
+    pub(crate) fn focus_parent(&self) {
+        if let Some(live) = &self.live {
+            let _ = live.focus_parent();
+        }
     }
 
     #[doc(hidden)]
@@ -572,12 +534,13 @@ impl SnapshotHost {
             }
             self.video_script_ready_generation = Some(self.video_generation);
             self.reset_video_overlay_state();
+            // 页面就绪后重新下发几何/可见性，确保滚动裁剪后的页面几何已生效。
+            self.applied.reset();
         }
         Some(event)
     }
 
-    /// 设置加载期主题底色（应用画布色）：只影响空文档期的原生/页面底色，
-    /// 存档页内容渲染后即还原页面自身配色，不改变快照保真度。
+    /// 设置加载期主题底色（应用画布色）。
     pub fn set_backdrop_color(&mut self, bg: (u8, u8, u8)) {
         self.backdrop = bg;
     }
@@ -664,7 +627,6 @@ impl SnapshotHost {
         self.mounted_source_url = None;
         self.mounted_video = None;
         self.applied.reset();
-        self.freeze.clear();
         self.viewport.set((0.0, 0.0, 0.0, 0.0, 0.0));
         self.idle_since = None;
         self.sheltered = false;
@@ -708,13 +670,14 @@ pub(crate) fn create(
 ) -> Result<active::Live, String> {
     active::create(
         raw,
+        job.native_surface.clone(),
+        job.native_input.clone(),
         job.mount.clone(),
         job.video_options.clone(),
         &job.url,
         job.origin,
         job.size,
         job.scale,
-        false,
         job.bg,
         job.links.clone(),
         job.ipc.clone(),
@@ -732,12 +695,6 @@ pub(crate) fn current_raw(
         .map(|handle| handle.as_raw())
 }
 
-/// 不支持内嵌快照的平台：没有原生句柄，创建必然走降级。
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-pub(crate) fn current_raw(_window: &gpui_kit::Window) -> Option<()> {
-    Some(())
-}
-
 /// Linux / Wasm 等平台：没有可用的原生 WebView，直接给出可读的降级原因。
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(crate) fn create(_raw: (), job: &CreateJob) -> Result<active::Live, String> {
@@ -745,40 +702,4 @@ pub(crate) fn create(_raw: (), job: &CreateJob) -> Result<active::Live, String> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{stub, CreateJob, NativeWebView};
-    use std::sync::{Arc, RwLock};
-
-    #[test]
-    fn stub_backend_satisfies_native_webview_contract() {
-        let live: &dyn NativeWebView = &stub::Live;
-        assert!(live.set_rect((0.0, 0.0), (800.0, 600.0), 2.0).is_ok());
-        assert!(live.set_clip_rects(None).is_ok());
-        assert!(live.set_clip_rects(Some(&[(0, 0, 10, 10)])).is_ok());
-        assert!(live.set_visible(true).is_ok());
-        assert!(live.set_visible(false).is_ok());
-        assert!(live.focus_parent().is_ok());
-        assert!(live.focus_webview().is_ok());
-        assert!(live.load("about:blank").is_ok());
-        assert!(live.capture_snapshot().is_none());
-        assert!(!stub::capture_freeze_supported());
-
-        let (links, _) = async_channel::unbounded();
-        let (ipc, _) = async_channel::unbounded();
-        let job = CreateJob {
-            generation: 1,
-            item_id: "item-1".to_string(),
-            mount: Arc::new(RwLock::new(None)),
-            video_options: Arc::new(RwLock::new(super::VideoPlayerOptions::default())),
-            url: "fullfold://localhost/item-1/snapshot.html".to_string(),
-            origin: (0.0, 0.0),
-            size: (640.0, 480.0),
-            scale: 1.0,
-            bg: (255, 255, 255),
-            links,
-            ipc,
-        };
-        assert!(stub::create_stub(&job).is_err());
-    }
-
-}
+mod tests;

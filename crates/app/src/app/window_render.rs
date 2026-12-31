@@ -251,7 +251,7 @@ impl Render for AppView {
         };
         let ctx_menu = self.render_context_menu(window, cx);
         let icon_picker = self.render_icon_picker(window, cx);
-        let overlay = self.render_overlay(window, cx);
+        let (overlay_base, overlay) = self.render_overlay(window, cx);
         let snapshot_image = self.render_image_preview(window, cx);
         let reader = self.render_reader(window, cx);
         let settings_dlg = self.render_settings_modal(window, cx);
@@ -265,7 +265,7 @@ impl Render for AppView {
         let dialog = self.render_dialog(window, cx);
         let recapture_dialog = self.render_recapture_dialog(window, cx);
         let update_dialog = self.render_update_dialog(window, cx);
-        let video_lightbox = self.render_video_lightbox(window, cx);
+        let (video_lightbox_base, video_lightbox) = self.render_video_lightbox_layers(window, cx);
         let media_notes_panel = self.render_media_notes_panel(cx);
         let media_notes_editor = self.render_media_notes_editor(cx);
         let video_close_guard = self.render_video_close_guard(cx);
@@ -500,46 +500,56 @@ impl Render for AppView {
             .relative()
             .child(compare_drag_watcher);
         let outer = crate::app::root_keys::bind_root_keys(outer, &focus, cx);
+        let video_orb: Vec<AnyElement> = video_orb
+            .into_iter()
+            .map(|e| self.compose_overlay(e))
+            .collect();
+        let notice_layers: Vec<AnyElement> = notice_layers
+            .into_iter()
+            .map(|e| self.compose_overlay(e))
+            .collect();
         let outer = outer
             .child(root)
-            .children(annotation_margin)
-            .children(annotation_peek)
-            .children(annotation_hand)
-            .children(sel_popover)
-            .children(translate_bubble)
-            .children(root_popup)
-            .children(inspector_popover)
-            .children(drag)
-            .children(image_pick)
-            .children(dialog)
-            .children(overlay)
-            .children(snapshot_image)
-            .children(ctx_menu)
-            .children(icon_picker)
-            .children(reader)
-            .children(settings_dlg)
-            .children(quiet_dlg)
-            .children(migration_dlg)
-            .children(quiet_versions_dlg)
-            .children(quiet_repo_picker)
-            .children(obsidian_picker)
-            .children(external_mount)
-            .children(welcome)
-            .children(search_panel)
-            .children(quick_jump)
-            .children(export_over_search_layer)
+            .children(overlay_base)
+            .children(video_lightbox_base)
+            .children(self.compose_overlay_opt(annotation_margin))
+            .children(self.compose_overlay_opt(annotation_peek))
+            .children(self.compose_overlay_opt(annotation_hand))
+            .children(self.compose_overlay_opt(sel_popover))
+            .children(self.compose_overlay_opt(translate_bubble))
+            .children(self.compose_overlay_opt(root_popup))
+            .children(self.compose_overlay_opt(inspector_popover))
+            .children(self.compose_overlay_opt(drag))
+            .children(self.compose_overlay_opt(image_pick))
+            .children(self.compose_overlay_opt(dialog))
+            .children(self.compose_overlay_opt(overlay))
+            .children(self.compose_overlay_opt(snapshot_image))
+            .children(self.compose_overlay_opt(ctx_menu))
+            .children(self.compose_overlay_opt(icon_picker))
+            .children(self.compose_overlay_opt(reader))
+            .children(self.compose_overlay_opt(settings_dlg))
+            .children(self.compose_overlay_opt(quiet_dlg))
+            .children(self.compose_overlay_opt(migration_dlg))
+            .children(self.compose_overlay_opt(quiet_versions_dlg))
+            .children(self.compose_overlay_opt(quiet_repo_picker))
+            .children(self.compose_overlay_opt(obsidian_picker))
+            .children(self.compose_overlay_opt(external_mount))
+            .children(self.compose_overlay_opt(welcome))
+            .children(self.compose_overlay_opt(search_panel))
+            .children(self.compose_overlay_opt(quick_jump))
+            .children(self.compose_overlay_opt(export_over_search_layer))
             .children(notice_layers)
             .children(video_orb)
-            .children(video_lightbox)
-            .children(media_notes_panel)
-            .children(media_notes_editor)
-            .children(recapture_dialog)
-            .children(video_close_guard)
-            .children(video_release_confirm)
-            .children(exit_draft_guard)
-            .children(update_dialog)
-            .children(window_controls)
-            .children(compare_drag_hint);
+            .children(self.compose_overlay_opt(video_lightbox))
+            .children(self.compose_overlay_opt(media_notes_panel))
+            .children(self.compose_overlay_opt(media_notes_editor))
+            .children(self.compose_overlay_opt(recapture_dialog))
+            .children(self.compose_overlay_opt(video_close_guard))
+            .children(self.compose_overlay_opt(video_release_confirm))
+            .children(self.compose_overlay_opt(exit_draft_guard))
+            .children(self.compose_overlay_opt(update_dialog))
+            .children(self.compose_overlay_opt(window_controls))
+            .children(self.compose_overlay_opt(compare_drag_hint));
         outer.into_any_element()
     }
 }

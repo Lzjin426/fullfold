@@ -192,6 +192,9 @@ pub(crate) struct AppView {
     pub rating_flow: crate::app::rating::RatingFlowState,
     /// 图库侧栏「剪藏配图」派生目录、批量采纳与出处缓存。
     pub clip_images: state::clip_images::ClipImagesState,
+    /// 窗口 GPUI 真分层合成句柄（base → native WebView → overlay）；不可用时为 None 并安全降级。
+    #[cfg(not(target_family = "wasm"))]
+    pub composition: Option<crate::platform::composition::WindowCompositionHost>,
     /// 阅读区「网页快照」的原生内嵌 WebView 宿主（懒创建，空闲 30s 释放）。
     pub snapshot_webview: snapshot_webview::SnapshotHost,
     /// Quiet 导出和同步状态。

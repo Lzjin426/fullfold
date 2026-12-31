@@ -404,7 +404,7 @@ v.addEventListener('dblclick',function(){{clearTimeout(clickTimer);}});"#
 <style>
 *{{box-sizing:border-box;margin:0;padding:0}}
 html,body{{width:100%;height:100%;background:transparent;overflow:hidden}}
-#wrap{{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:transparent}}
+#wrap{{position:fixed;left:0;top:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:transparent}}
 video{{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;object-position:center;background:transparent;outline:none;display:block}}
 #err{{position:fixed;left:0;right:0;bottom:18px;z-index:9;text-align:center;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;color:#9b9b9f;display:none}}
 {overlay_css}
@@ -449,6 +449,22 @@ function syncFit(){{
   v.style.objectFit=close?'fill':'contain';
 }}
 window.addEventListener('resize',syncFit);
+// 宿主按滚动可见交集收敛 native surface bounds 后，把完整视频块尺寸与上移量下发到页面；
+// 原生 surface 自身负责裁剪，页面内固定浮层不受影响。
+window.__ffSetGeometry=function(fw,fh,hiddenTop,scale){{
+  if(!isFinite(fw)||!isFinite(fh)||fw<=0||fh<=0){{
+    wrap.style.left='0px';wrap.style.top='0px';wrap.style.width='100%';wrap.style.height='100%';
+    syncFit();
+    return;
+  }}
+  var hidden=isFinite(hiddenTop)?Math.max(0,hiddenTop):0;
+  wrap.style.left='0px';
+  wrap.style.top=(-hidden)+'px';
+  // CSS 像素按逻辑尺寸书写；WebView2 的 rasterization scale 已把逻辑像素换算为物理像素。
+  wrap.style.width=fw+'px';
+  wrap.style.height=fh+'px';
+  syncFit();
+}};
 // 原生 WebView 盖在 GPUI 正文之上时，指针停在视频区域的滚轮/触控板滚动改为回传宿主，
 // 由宿主驱动正文滚动；视频页自身不滚动、不暂停、不重载。
 // 浮层内的列表/长文本使用原生滚动，不参与宿主滚轮接力。

@@ -5,25 +5,40 @@ use super::*;
 impl AppView {
     // ---------- 高清空格大图预览 ----------
 
-    pub fn render_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+    /// 返回 `(base 部分, overlay 部分)`：快看视频打开且启用真分层时，遮罩/卡片底/
+    /// 舞台与封面留在 base（原生视频表面下方），顶部/底部/翻页控件放 overlay（原生表面上方）；
+    /// 其它情况整层作为 overlay 返回。
+    pub(crate) fn render_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<AnyElement>, Option<AnyElement>) {
         if self.apple_display_unverified() {
-            return None;
+            return (None, None);
         }
-        let mode = self.modal.overlay.as_ref()?.mode;
+        let Some(mode) = self.modal.overlay.as_ref().map(|ov| ov.mode) else {
+            return (None, None);
+        };
         if mode == crate::PreviewMode::Detail {
             // 详情是内嵌工作区，由 content.rs 渲染，不是全窗浮层。
-            return None;
+            return (None, None);
         }
         let now = Instant::now();
         let rm = (cx.reduce_motion() || !crate::motion::ui_motion_enabled());
-        let fx = self.preview_image_fx(false, rm, now)?;
+        let Some(fx) = self.preview_image_fx(false, rm, now) else {
+            return (None, None);
+        };
         let total = self.preview_len();
         if total == 0 {
-            return None;
+            return (None, None);
         }
         let index = fx.index.min(total - 1);
         if mode == crate::PreviewMode::QuickLook && !self.preview_media_is_video(index) {
-            return self.render_image_quicklook_overlay(index, total, &fx, window, cx);
+            return (
+                None,
+                self.render_image_quicklook_overlay(index, total, &fx, window, cx)
+                    .map(|d| d.into_any_element()),
+            );
         }
         let prog = fx.progress;
         let p = self.palette;
@@ -35,6 +50,7 @@ impl AppView {
         // 卡片始终固定在最终位置：动画只作用于图片层，控件/胶囊不缩放不位移。
         let (dst_x, dst_y, card_w, card_h) = quicklook_card_rect(self.viewport_w, self.viewport_h);
         let is_video = self.preview_media_is_video(index);
+        let split = is_video && self.composition_enabled();
         let asset = if is_video {
             crate::PreviewAssetState::Placeholder
         } else {
@@ -198,41 +214,38 @@ impl AppView {
             }
             stage
         };
-        if total > 1 {
-            body = body
+        let nav_prev = (total > 1).then(|| {
+            div()
+                .absolute()
+                .left(px(14.))
+                .top(px(0.))
+                .bottom(px(0.))
+                .flex()
+                .items_center()
                 .child(
-                    div()
-                        .absolute()
-                        .left(px(14.))
-                        .top(px(0.))
-                        .bottom(px(0.))
-                        .flex()
-                        .items_center()
-                        .child(
-                            self.quicklook_nav_button(prev_key, IconName::ChevronLeft, prev_hover, cx)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.preview_step(-1, cx);
-                                })),
-                        ),
+                    self.quicklook_nav_button(prev_key, IconName::ChevronLeft, prev_hover, cx)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.preview_step(-1, cx);
+                        })),
                 )
+        });
+        let nav_next = (total > 1).then(|| {
+            div()
+                .absolute()
+                .right(px(14.))
+                .top(px(0.))
+                .bottom(px(0.))
+                .flex()
+                .items_center()
                 .child(
-                    div()
-                        .absolute()
-                        .right(px(14.))
-                        .top(px(0.))
-                        .bottom(px(0.))
-                        .flex()
-                        .items_center()
-                        .child(
-                            self.quicklook_nav_button(next_key, IconName::ChevronRight, next_hover, cx)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.preview_step(1, cx);
-                                })),
-                        ),
-                );
-        }
+                    self.quicklook_nav_button(next_key, IconName::ChevronRight, next_hover, cx)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.preview_step(1, cx);
+                        })),
+                )
+        });
         // 顶部浮层：左上柔和标题胶囊 + 右上展开详情 / 关闭圆形按钮
         let controls_pad = crate::ui::overlay::window_controls_overlap_pad(
             self.viewport_w,
@@ -312,10 +325,10 @@ impl AppView {
                             })),
                     ),
             );
-        body = body.child(top_overlay);
+        let top_overlay = Some(top_overlay);
 
         // 底部居中悬浮控制胶囊（计数 | 缩小 / 比例 / 放大 | 适应 / 1:1）
-        if !is_video || total > 1 {
+        let bottom_layer = if !is_video || total > 1 {
             let mut ctrl = h_flex()
                 .id("ql:ctrl")
                 .h(px(36.))
@@ -454,7 +467,7 @@ impl AppView {
                             })),
                     );
             }
-            body = body.child(
+            Some(
                 h_flex()
                     .absolute()
                     .bottom(px(16.))
@@ -462,8 +475,46 @@ impl AppView {
                     .right_0()
                     .justify_center()
                     .child(ctrl),
-            );
-        }
+            )
+        } else {
+            None
+        };
+        let mut chrome = if split {
+            let mut chrome = div()
+                .id("ql:chrome")
+                .absolute()
+                .left(px(dst_x + 1.0))
+                .top(px(dst_y + 1.0))
+                .w(px(card_w - 2.0))
+                .h(px(card_h - 2.0));
+            if let Some(top) = top_overlay {
+                chrome = chrome.child(top);
+            }
+            if let Some(nav) = nav_prev {
+                chrome = chrome.child(nav);
+            }
+            if let Some(nav) = nav_next {
+                chrome = chrome.child(nav);
+            }
+            if let Some(bottom) = bottom_layer {
+                chrome = chrome.child(bottom);
+            }
+            Some(chrome)
+        } else {
+            if let Some(top) = top_overlay {
+                body = body.child(top);
+            }
+            if let Some(nav) = nav_prev {
+                body = body.child(nav);
+            }
+            if let Some(nav) = nav_next {
+                body = body.child(nav);
+            }
+            if let Some(bottom) = bottom_layer {
+                body = body.child(bottom);
+            }
+            None
+        };
 
         let card = v_flex()
             .id("ql:card")
@@ -541,19 +592,26 @@ impl AppView {
             );
         }
         scrim = scrim.child(crate::ui::shared::modal_shell::backdrop(tint)).child(card);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if let Some(ov) = &mut this.modal.overlay {
-                        ov.viewer.drag = None;
-                    }
-                    cx.notify();
-                }))
-                .child(scrim),
-        )
+        let base = div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                if let Some(ov) = &mut this.modal.overlay {
+                    ov.viewer.drag = None;
+                    ov.viewer.dragged = false;
+                }
+                cx.notify();
+            }))
+            .child(scrim);
+        if split {
+            (
+                Some(base.into_any_element()),
+                chrome.map(|c| c.into_any_element()),
+            )
+        } else {
+            (None, Some(base.into_any_element()))
+        }
     }
 
     pub(super) fn quicklook_icon_button(

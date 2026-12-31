@@ -548,6 +548,20 @@ pub(crate) fn command_matches_with(
     effective_chord_on(spec, overrides, mac).is_some_and(|chord| chord.matches(key, mods, mac))
 }
 
+/// 判断按键是否命中任一当前生效的全局命令（供嵌入 WebView 保留全局快捷键）。
+pub(crate) fn global_command_matches(
+    key: &str,
+    mods: KeyMods,
+    overrides: &BTreeMap<String, String>,
+) -> bool {
+    let caps = caps();
+    COMMANDS.iter().any(|spec| {
+        spec.scope == ShortcutScope::Global
+            && command_supported_on(spec, caps)
+            && command_matches_with(spec.id, key, mods, caps.is_macos, overrides)
+    })
+}
+
 /// 真实分发层唯一的“按键 → 命令”匹配入口。
 pub(crate) fn matched_command(
     key: &str,

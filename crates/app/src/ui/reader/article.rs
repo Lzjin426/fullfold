@@ -457,7 +457,7 @@ impl AppView {
         }
 
         if let Some(toc) = self.render_toc(compact, cx) {
-            body = body.child(toc);
+            body = body.child(self.compose_overlay(toc));
         }
         col = col.child(body);
 

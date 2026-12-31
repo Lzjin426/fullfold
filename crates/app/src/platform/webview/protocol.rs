@@ -102,7 +102,7 @@ pub fn image_preview_js() -> String {
 /// 加载期主题底色脚本：空文档期把页面根背景设成应用画布色，内容就绪
 /// （DOMContentLoaded / load）后立即移除，还原存档页自身配色。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn theme_backdrop_js(bg: (u8, u8, u8)) -> String {
+pub(super) fn theme_backdrop_js(bg: (u8, u8, u8)) -> String {
     format!(
         r#"(() => {{
   const root = document.documentElement;
@@ -651,7 +651,7 @@ pub(super) fn verify_writable_dir(dir: PathBuf) -> Option<PathBuf> {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn respond(
+pub(super) fn respond(
     mount: &SnapshotMount,
     video_options: &Arc<RwLock<super::video_player::VideoPlayerOptions>>,
     request: wry::http::Request<Vec<u8>>,

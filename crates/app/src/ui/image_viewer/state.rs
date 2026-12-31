@@ -630,6 +630,23 @@ impl ImageViewerState {
                     )
                 }
             }
+            ScrollDelta::Pages(pages) => {
+                let dy = pages.y * 600.0;
+                if dy.abs() < 0.001 {
+                    return ScrollOutcome::Handled;
+                }
+                let rate = if env.is_wasm {
+                    WEB_CTRL_ZOOM_RATE
+                } else {
+                    WHEEL_RATE
+                };
+                if zoom_modifier {
+                    self.zoom_wheel_px(vp, dy, pointer, rate);
+                    ScrollOutcome::Handled
+                } else {
+                    self.handle_desktop_pixels(vp, 0.0, dy, ev.touch_phase, pointer, allow_swipe_nav)
+                }
+            }
         }
     }
 

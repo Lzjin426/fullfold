@@ -129,7 +129,6 @@ impl AppView {
     pub(crate) fn dismiss_transient_overlays(&mut self) {
         self.hover_intent.reset();
         self.navigation.clear_transients();
-        self.clear_inline_video_menu_bounds();
         self.close_popup();
         self.navigation.popup = None;
     }

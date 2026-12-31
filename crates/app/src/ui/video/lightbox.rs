@@ -70,13 +70,17 @@ impl AppView {
         cx.notify();
     }
 
-    /// 渲染放大播放灯箱（未开启时返回 `None`）。
-    pub fn render_video_lightbox(
+    /// 渲染放大播放灯箱：返回 `(base 底层, overlay 前景)`。
+    /// 启用真分层时 base 画遮罩/面板底/舞台封面，overlay 画控制条与关闭键；
+    /// 未启用时整层作为 overlay 返回（安全降级）。
+    pub(crate) fn render_video_lightbox_layers(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let (item_id, video_id) = self.video.lightbox.clone()?;
+    ) -> (Option<AnyElement>, Option<AnyElement>) {
+        let Some((item_id, video_id)) = self.video.lightbox.clone() else {
+            return (None, None);
+        };
         let p = self.palette;
         let (vid_w, vid_h, poster_path, _title) =
             self.resolve_video_visual_meta(&item_id, &video_id);
@@ -274,7 +278,9 @@ impl AppView {
         );
 
         // 视频承载面统一方角：面板、舞台与原生 WebView 同策略，不出现圆角/直角错配黑角。
-        let panel = v_flex()
+        let split = self.composition_enabled();
+        let mut controls = Some(controls);
+        let mut panel = v_flex()
             .id("vlb:panel")
             .w(px(box_w))
             .overflow_hidden()
@@ -282,8 +288,12 @@ impl AppView {
             .shadow(crate::ui::widgets::popup_shadow(p.is_dark))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(stage)
-            .child(controls);
+            .child(stage);
+        if split {
+            panel = panel.child(div().w_full().h(px(38.)));
+        } else if let Some(controls) = controls.take() {
+            panel = panel.child(controls);
+        }
 
         // 右上 34×34 玻璃圆形 X：窗口控制按钮在右侧时左移避让，且永远位于面板上方安全区。
         let close_right = if crate::platform::caps().window_controls_on_right {
@@ -314,7 +324,8 @@ impl AppView {
             .child(icon_el(IconName::X, 16., white()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.close_video_lightbox(Some(current_sec), cx);
+                let close_sec = current_sec;
+                this.close_video_lightbox(Some(close_sec), cx);
             }));
 
         let backdrop_color = if p.is_dark {
@@ -328,27 +339,45 @@ impl AppView {
             // 用户此前已在 GPUI 兜底编辑：页面就绪后直接接续进入页内编辑器。
             self.snapshot_webview.eval_video_cmd("overlay:add");
         }
-        Some(
-            modal_shell::frame()
-                .id("vlb:backdrop")
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.close_video_lightbox(Some(current_sec), cx);
-                    }),
-                )
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .child(modal_shell::backdrop(backdrop_color))
+        let close_sec = current_sec;
+        let backdrop = modal_shell::frame()
+            .id("vlb:backdrop")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.close_video_lightbox(Some(close_sec), cx);
+                }),
+            )
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(modal_shell::backdrop(backdrop_color))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(panel_x))
+                    .top(px(panel_y))
+                    .child(panel),
+            );
+        if split {
+            let chrome = div()
+                .id("vlb:chrome")
+                .absolute()
+                .inset_0()
                 .child(
                     div()
                         .absolute()
                         .left(px(panel_x))
-                        .top(px(panel_y))
-                        .child(panel),
+                        .top(px(panel_y + box_h))
+                        .children(controls.take()),
                 )
-                .child(close_btn),
-        )
+                .child(close_btn);
+            (Some(backdrop.into_any_element()), Some(chrome.into_any_element()))
+        } else {
+            (
+                None,
+                Some(backdrop.child(close_btn).into_any_element()),
+            )
+        }
     }
 
     /// 读取指定 `(item_id, video_id)` 的真实尺寸（优先元数据 + 动态探测缓存 + 封面文件头）、封面路径与标题。

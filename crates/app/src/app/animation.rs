@@ -510,7 +510,6 @@ impl AppView {
         active |= self.sync_snapshot_webview(window, cx);
         active |= self.sync_apple_live_view(window, cx);
         self.snapshot_webview.maybe_reap_idle(now);
-        self.snapshot_webview.flush_retired_images(window, cx);
 
         if active {
             window.request_animation_frame();

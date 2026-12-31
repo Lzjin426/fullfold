@@ -113,44 +113,6 @@ impl AppView {
         avail_w.min(max_w)
     }
 
-    /// 原生 WebView 必须裁掉的 GPUI 顶层标注浮层矩形（绝对逻辑坐标）。
-    /// 放大灯箱内标注改为页内 `#ffnote` 毛玻璃浮层，不再裁剪视频原生层。
-    pub(crate) fn media_notes_overlay_exclude_rects(
-        &self,
-    ) -> Vec<crate::platform::webview::LogicalRect> {
-        use crate::platform::webview::LogicalRect;
-        let mut out = Vec::new();
-        out.extend(self.notice_stack_rect());
-        out.extend(self.clipboard_prompt_exclude_rect());
-        // InlineVideo 菜单播放态豁免整层隐藏，改为裁掉菜单真实矩形让视频继续可见。
-        out.extend(self.inline_video_menu_exclude_rects());
-        if self.video_overlay_usable() {
-            return out;
-        }
-        let Some(target) = self.media_notes_current_target() else {
-            return out;
-        };
-        if self.media_notes.panel_open_for(&target)
-            && let Some(rect) = self.media_notes.panel_bounds.get()
-            && rect.w > 0.5
-            && rect.h > 0.5
-        {
-            out.push(LogicalRect::new(rect.x, rect.y, rect.w, rect.h));
-        }
-        if self
-            .media_notes
-            .editor
-            .as_ref()
-            .is_some_and(|editor| editor.target == target)
-            && let Some(rect) = self.media_notes.editor_bounds.get()
-            && rect.w > 0.5
-            && rect.h > 0.5
-        {
-            out.push(LogicalRect::new(rect.x, rect.y, rect.w, rect.h));
-        }
-        out
-    }
-
     /// 视频编辑浮卡的允许放置区域：始终落在控制条下方，并在标注面板打开时避开右栏。
     pub(crate) fn media_notes_editor_view(&self, bar: ViewerRect) -> ViewerRect {
         let left = 10.0;

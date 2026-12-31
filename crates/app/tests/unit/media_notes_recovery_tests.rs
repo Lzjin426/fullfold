@@ -1431,7 +1431,10 @@ impl crate::snapshot_webview::NativeWebView for FakeVideoLive {
     fn set_rect(&self, _origin: (f64, f64), _size: (f64, f64), _scale: f32) -> Result<(), String> {
         Ok(())
     }
-    fn set_clip_rects(&self, _rects: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String> {
+    fn set_page_geometry(
+        &self,
+        _geometry: Option<crate::snapshot_webview::PageGeometry>,
+    ) -> Result<(), String> {
         Ok(())
     }
     fn set_visible(&self, _visible: bool) -> Result<(), String> {
@@ -1451,14 +1454,7 @@ impl crate::snapshot_webview::NativeWebView for FakeVideoLive {
         self.evals.borrow_mut().push(js.to_string());
         Ok(())
     }
-    fn capture_snapshot(
-        &self,
-    ) -> Option<(
-        async_channel::Sender<crate::snapshot_webview::FreezeOutcome>,
-        async_channel::Receiver<crate::snapshot_webview::FreezeOutcome>,
-    )> {
-        None
-    }
+    fn commit(&self) {}
 }
 
 fn seed_three_notes(backend: &Fullfold, id: &ItemId) {
@@ -3322,7 +3318,7 @@ fn video_ready_signal_required_for_controls_and_invalidated_on_page_change() {
                 is_gif: false,
                 native_controls: true,
             }),
-            occluded: false,
+            visible: true,
             destroy: false,
             item_id: item_id.into(),
             files_root: PathBuf::from("tmp/files"),
@@ -3331,7 +3327,7 @@ fn video_ready_signal_required_for_controls_and_invalidated_on_page_change() {
             origin: (0.0, 0.0),
             size: (640.0, 360.0),
             scale: 1.0,
-            clip_rects: None,
+            page: None,
         }
     }
     let ready_msg = |generation: u64| {

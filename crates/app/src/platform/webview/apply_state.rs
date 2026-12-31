@@ -1,221 +1,219 @@
-//! 原生 WebView 尺寸 / 裁剪 / 可见性下发：仅成功调用才提交 applied 状态。
+//! 将 `SnapshotFrame` 差量下发给当前原生 WebView。
+//!
+//! 几何全部落在 native surface bounds 上（由合成器裁剪到可见交集），播放页只额外
+//! 下发页面内偏移（滚动裁剪）与缩放，不再维护「多个裁剪矩形组成的洞」。
 
-use super::freeze::{AppliedState, local_clip_rects};
-use super::protocol::trace;
+use super::state::note_apply_failure;
+use super::webview_applied::AppliedState;
 use super::{NativeWebView, SnapshotFrame};
 
-pub(super) fn apply_layer_state(
+/// 按差量下发 bounds / 缩放 / 可见性 / 页面几何；只在原生调用成功后推进已应用状态。
+pub(crate) fn apply_layer_state(
     live: &dyn NativeWebView,
     applied: &mut AppliedState,
     frame: &SnapshotFrame,
     physical: (i32, i32, u32, u32),
-    safe_scale: f32,
-    effective_visible: bool,
+    scale: f32,
 ) {
-    let (set_rect, _) = applied.plan(physical, effective_visible);
-    let mut native_apply_failed = false;
-    if set_rect {
-        let s = safe_scale as f64;
-        let rect = (
-            physical.0 as f64 / s,
-            physical.1 as f64 / s,
-            physical.2 as f64 / s,
-            physical.3 as f64 / s,
-        );
-        match live.set_rect((rect.0, rect.1), (rect.2, rect.3), safe_scale) {
-            Ok(()) => applied.commit_rect(physical),
-            Err(error) => {
-                trace(format!("set_rect failed: {error}"));
-                native_apply_failed = true;
+    let size_ok = physical.2 >= 2 && physical.3 >= 2;
+    let desired_visible = frame.visible && size_ok;
+    let (set_rect, set_visible) = applied.plan(physical, desired_visible);
+    let set_scale = applied.plan_scale(scale);
+    let mut mutated = false;
+    let mut rect_ok = true;
+
+    if set_rect || set_scale {
+        match live.set_rect(frame.origin, frame.size, scale) {
+            Ok(()) => {
+                applied.commit_rect(physical);
+                applied.commit_scale(scale);
+                mutated = true;
+            }
+            Err(err) => {
+                rect_ok = false;
+                note_apply_failure(format!("set_rect failed: {err}"));
             }
         }
     }
-    let target_clip = frame
-        .clip_rects
-        .as_deref()
-        .and_then(|rects| local_clip_rects(physical, rects, safe_scale));
-    if applied.plan_clip(target_clip.clone()) {
-        match live.set_clip_rects(target_clip.as_deref()) {
-            Ok(()) => applied.commit_clip(target_clip.clone()),
-            Err(error) => {
-                trace(format!("set_clip_rects failed: {error}"));
-                native_apply_failed = true;
-            }
-        }
-    }
-    // 位置/裁剪下发失败时本帧先安全隐藏；未提交的状态让下一帧自动重试。
-    let desired_visible = effective_visible && !native_apply_failed;
-    let (_, set_visible) = applied.plan(physical, desired_visible);
+
     if set_visible {
-        trace(format!(
-            "set_visible({desired_visible}) occluded={} native_failed={native_apply_failed}",
-            frame.occluded
-        ));
         match live.set_visible(desired_visible) {
             Ok(()) => {
                 applied.commit_visible(desired_visible);
-                if !desired_visible {
-                    // 隐藏（遮挡/弹窗/裁剪）后绝不让键盘焦点留在不可见 WebView；
-                    // 重显时不自动抢回焦点，用户点击页面内部自然获焦。
-                    let _ = live.focus_parent();
-                }
+                mutated = true;
             }
-            Err(error) => {
-                trace(format!("set_visible({desired_visible}) failed: {error}"));
-                if desired_visible {
-                    // 显示失败时尝试显式隐藏，随后清空记录保证下一帧全量重试。
-                    let _ = live.set_visible(false);
-                }
-                applied.reset();
-            }
+            Err(err) => note_apply_failure(format!("set_visible failed: {err}")),
         }
+    }
+
+    if applied.plan_page(frame.page) {
+        match live.set_page_geometry(frame.page) {
+            Ok(()) => {
+                applied.commit_page(frame.page);
+                mutated = true;
+            }
+            Err(err) => note_apply_failure(format!("set_page_geometry failed: {err}")),
+        }
+    }
+
+    // 几何/可见性失败时仍允许提交旧画面，避免像素停在未提交状态。
+    if mutated || !rect_ok || set_visible || set_scale {
+        live.commit();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
+    use super::*;
+    use crate::platform::webview::{PageGeometry, SnapshotState};
+    use std::cell::RefCell;
 
-    use super::apply_layer_state;
-    use crate::platform::webview::{
-        AppliedState, FreezeOutcome, NativeWebView, SnapshotFrame, SnapshotHost, SnapshotState,
-    };
-
-    #[derive(Clone, Default)]
-    struct Log {
-        visible: Rc<Cell<Option<bool>>>,
-        focus_parent: Rc<Cell<u32>>,
-        focus_webview: Rc<Cell<u32>>,
-        loads: Rc<RefCell<Vec<String>>>,
-        dropped: Rc<Cell<u32>>,
+    #[derive(Default)]
+    struct FakeLog {
+        rects: Vec<((f64, f64), (f64, f64), f32)>,
+        visible: Vec<bool>,
+        pages: Vec<Option<PageGeometry>>,
+        commits: usize,
+        fail_rect: bool,
     }
 
-    struct MockLive {
-        log: Log,
+    struct FakeWebView {
+        log: RefCell<FakeLog>,
     }
 
-    impl Drop for MockLive {
-        fn drop(&mut self) {
-            self.log.dropped.set(self.log.dropped.get() + 1);
-        }
-    }
-
-    impl NativeWebView for MockLive {
-        fn set_rect(&self, _: (f64, f64), _: (f64, f64), _: f32) -> Result<(), String> {
-            Ok(())
-        }
-        fn set_clip_rects(&self, _: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String> {
-            Ok(())
-        }
-        fn set_visible(&self, visible: bool) -> Result<(), String> {
-            self.log.visible.set(Some(visible));
-            Ok(())
-        }
-        fn focus_parent(&self) -> Result<(), String> {
-            self.log.focus_parent.set(self.log.focus_parent.get() + 1);
-            Ok(())
-        }
-        fn focus_webview(&self) -> Result<(), String> {
-            self.log.focus_webview.set(self.log.focus_webview.get() + 1);
-            Ok(())
-        }
-        fn load(&self, url: &str) -> Result<(), String> {
-            self.log.loads.borrow_mut().push(url.to_string());
-            Ok(())
-        }
-        fn eval(&self, _: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn capture_snapshot(
+    impl NativeWebView for FakeWebView {
+        fn set_rect(
             &self,
-        ) -> Option<(
-            async_channel::Sender<FreezeOutcome>,
-            async_channel::Receiver<FreezeOutcome>,
-        )> {
-            None
+            origin: (f64, f64),
+            size: (f64, f64),
+            scale: f32,
+        ) -> Result<(), String> {
+            if self.log.borrow().fail_rect {
+                return Err("boom".into());
+            }
+            self.log.borrow_mut().rects.push((origin, size, scale));
+            Ok(())
+        }
+
+        fn set_page_geometry(&self, geometry: Option<PageGeometry>) -> Result<(), String> {
+            self.log.borrow_mut().pages.push(geometry);
+            Ok(())
+        }
+
+        fn set_visible(&self, visible: bool) -> Result<(), String> {
+            self.log.borrow_mut().visible.push(visible);
+            Ok(())
+        }
+
+        fn focus_parent(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn focus_webview(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn load(&self, _url: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn eval(&self, _js: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn commit(&self) {
+            self.log.borrow_mut().commits += 1;
         }
     }
 
-    fn host_with_live(log: &Log) -> SnapshotHost {
-        let mut host = SnapshotHost::new();
-        host.state = SnapshotState::Ready;
-        host.mounted_item = Some("item_1".into());
-        host.live = Some(Box::new(MockLive { log: log.clone() }));
-        host
-    }
-
-    #[test]
-    fn hide_returns_focus_and_show_never_steals_it_back() {
-        let log = Log::default();
-        let live = MockLive { log: log.clone() };
-        let mut applied = AppliedState::default();
-        let frame = SnapshotFrame { mode_snapshot: true, destroy: false, ..Default::default() };
-        let physical = (0, 0, 640, 480);
-        apply_layer_state(&live, &mut applied, &frame, physical, 1.0, false);
-        assert_eq!(log.visible.get(), Some(false));
-        assert_eq!(log.focus_parent.get(), 1);
-        apply_layer_state(&live, &mut applied, &frame, physical, 1.0, true);
-        assert_eq!(log.visible.get(), Some(true));
-        assert_eq!(log.focus_parent.get(), 1);
-        assert_eq!(log.focus_webview.get(), 0, "重新显示不得自动抢回焦点");
-        apply_layer_state(&live, &mut applied, &frame, physical, 1.0, false);
-        assert_eq!(log.focus_parent.get(), 2, "再次隐藏继续归还焦点");
-        assert_eq!(log.focus_webview.get(), 0);
-    }
-
-    #[test]
-    fn suspend_returns_focus_once_and_never_focuses_webview() {
-        let log = Log::default();
-        let mut host = host_with_live(&log);
-        let frame = SnapshotFrame { destroy: false, ..Default::default() };
-        host.sync(&frame);
-        assert_eq!(log.visible.get(), Some(false));
-        assert_eq!(log.focus_parent.get(), 1);
-        assert_eq!(log.focus_webview.get(), 0);
-        assert_eq!(log.loads.borrow().as_slice(), ["about:blank"]);
-        assert!(host.sheltered);
-        host.sync(&frame);
-        assert_eq!(log.focus_parent.get(), 1, "重复挂起保持幂等");
-        assert_eq!(log.focus_webview.get(), 0);
-    }
-
-    #[test]
-    fn occluded_hide_returns_focus_and_reveal_does_not_focus_webview() {
-        let log = Log::default();
-        let mut host = host_with_live(&log);
-        let mut frame = SnapshotFrame {
+    fn frame(visible: bool, page: Option<PageGeometry>) -> SnapshotFrame {
+        SnapshotFrame {
             mode_snapshot: true,
+            visible,
             destroy: false,
-            item_id: "item_1".into(),
+            item_id: "item".into(),
+            origin: (10.0, 20.0),
             size: (640.0, 480.0),
             scale: 1.0,
+            page,
             ..Default::default()
-        };
-        host.sync(&frame);
-        assert_eq!(log.visible.get(), Some(true));
-        assert_eq!(log.focus_parent.get(), 0);
-        frame.occluded = true;
-        host.sync(&frame);
-        assert_eq!(log.visible.get(), Some(false));
-        assert_eq!(log.focus_parent.get(), 1, "遮挡隐藏必须归还焦点");
-        frame.occluded = false;
-        host.sync(&frame);
-        assert_eq!(log.visible.get(), Some(true));
-        assert_eq!(log.focus_parent.get(), 1);
-        assert_eq!(log.focus_webview.get(), 0, "解除遮挡重显不得自动抢焦点");
+        }
     }
 
     #[test]
-    fn destroy_returns_focus_before_dropping_live_and_is_idempotent() {
-        let log = Log::default();
-        let mut host = host_with_live(&log);
-        host.sync(&SnapshotFrame { destroy: true, ..Default::default() });
-        assert_eq!(log.focus_parent.get(), 1);
-        assert_eq!(log.dropped.get(), 1);
-        assert_eq!(log.focus_webview.get(), 0);
-        host.destroy();
-        assert_eq!(log.focus_parent.get(), 1, "无 live 销毁不重复操作");
-        assert_eq!(log.dropped.get(), 1);
+    fn applies_each_field_once_and_commits() {
+        let live = FakeWebView {
+            log: RefCell::new(FakeLog::default()),
+        };
+        let mut applied = AppliedState::default();
+        let page = Some(PageGeometry {
+            full_w: 640.0,
+            full_h: 900.0,
+            hidden_top: 100.0,
+            scale: 1.0,
+        });
+        apply_layer_state(&live, &mut applied, &frame(true, page), (10, 20, 640, 480), 1.0);
+        {
+            let log = live.log.borrow();
+            assert_eq!(log.rects.len(), 1);
+            assert_eq!(log.visible, vec![true]);
+            assert_eq!(log.pages, vec![page]);
+            assert_eq!(log.commits, 1);
+        }
+        // 相同状态不重复下发、不重复 commit。
+        apply_layer_state(&live, &mut applied, &frame(true, page), (10, 20, 640, 480), 1.0);
+        let log = live.log.borrow();
+        assert_eq!(log.rects.len(), 1);
+        assert_eq!(log.visible, vec![true]);
+        assert_eq!(log.pages.len(), 1);
+        assert_eq!(log.commits, 1);
+    }
+
+    #[test]
+    fn offscreen_or_tiny_hides_surface() {
+        let live = FakeWebView {
+            log: RefCell::new(FakeLog::default()),
+        };
+        let mut applied = AppliedState::default();
+        apply_layer_state(&live, &mut applied, &frame(false, None), (10, 20, 640, 480), 1.0);
+        assert_eq!(live.log.borrow().visible, vec![false]);
+        let mut applied = AppliedState::default();
+        apply_layer_state(&live, &mut applied, &frame(true, None), (10, 20, 1, 1), 1.0);
+        assert_eq!(live.log.borrow().visible, vec![false, false]);
+    }
+
+    #[test]
+    fn failed_call_is_retried_next_frame_and_state_never_lies() {
+        let live = FakeWebView {
+            log: RefCell::new(FakeLog::default()),
+        };
+        live.log.borrow_mut().fail_rect = true;
+        let mut applied = AppliedState::default();
+        apply_layer_state(&live, &mut applied, &frame(true, None), (10, 20, 640, 480), 1.0);
+        assert_eq!(applied.visible(), Some(true));
+        assert_eq!(live.log.borrow().rects.len(), 0);
+        live.log.borrow_mut().fail_rect = false;
+        apply_layer_state(&live, &mut applied, &frame(true, None), (10, 20, 640, 480), 1.0);
+        assert_eq!(live.log.borrow().rects.len(), 1);
+    }
+
+    #[test]
+    fn dpi_scale_change_resends_bounds() {
+        let live = FakeWebView {
+            log: RefCell::new(FakeLog::default()),
+        };
+        let mut applied = AppliedState::default();
+        apply_layer_state(&live, &mut applied, &frame(true, None), (10, 20, 640, 480), 1.0);
+        apply_layer_state(&live, &mut applied, &frame(true, None), (15, 30, 960, 720), 1.5);
+        let log = live.log.borrow();
+        assert_eq!(log.rects.len(), 2);
+        assert_eq!(log.rects[1].2, 1.5);
+    }
+
+    #[test]
+    fn snapshot_host_create_failure_is_recorded_without_live() {
+        let mut host = super::super::SnapshotHost::new();
+        host.fail(0, "no runtime".into());
+        assert_eq!(host.state(), SnapshotState::Failed("no runtime".into()));
     }
 }

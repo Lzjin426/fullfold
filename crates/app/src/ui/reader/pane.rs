@@ -617,7 +617,7 @@ impl AppView {
             && let Some(item) = item_opt.as_ref()
             && let Some(layer) = self.render_annotation_drawer(item, cx)
         {
-            main_row = main_row.child(layer);
+            main_row = main_row.child(self.compose_overlay(layer));
         }
 
         outer = outer.child(main_row);
@@ -627,12 +627,12 @@ impl AppView {
             && let Some(item) = item_opt.as_ref()
             && let Some(panel) = self.render_annotation_margin_panel(item, &panel_plan, cx)
         {
-            outer = outer.child(panel);
+            outer = outer.child(self.compose_overlay(panel));
         }
 
-        // 页内查找条：悬浮在阅读区右上角，绝对定位不挤动正文版面。
+        // 页内查找条：悬浮在阅读区右上角，画在 overlay 表面盖住原生层。
         if let Some(find_bar) = self.render_reader_find_bar(cx) {
-            outer = outer.child(find_bar);
+            outer = outer.child(self.compose_overlay(find_bar));
         }
 
         // ---------- 底部常驻快捷归类栏（标签 + 文件夹） ----------
@@ -659,14 +659,14 @@ impl AppView {
             };
             let viewport =
                 crate::overlay_pos::Rect::new(0.0, 0.0, pane_w_base.max(1.0), usable_h);
-            outer = outer.child(crate::ui::tooltip::tip_bubble_at(
+            outer = outer.child(self.compose_overlay(crate::ui::tooltip::tip_bubble_at(
                 &p,
                 window,
                 &text,
                 anchor,
                 viewport,
                 crate::overlay_pos::Side::Bottom,
-            ));
+            ).into_any_element()));
         }
 
         // ---------- 归档二次确认气泡（锚定顶栏归档按钮） ----------
@@ -760,14 +760,16 @@ impl AppView {
                                 .child(crate::i18n::t("归档")),
                         ),
                 );
-            outer = outer.child(bubble);
+            outer = outer.child(self.compose_overlay(bubble.into_any_element()));
         }
 
-        // ---------- 排版设置弹层 ----------
+        // ---------- 排版设置弹层（overlay） ----------
         if is_article && typo_open {
-            outer = outer.child(self.render_typography_popover(cx));
+            outer = outer.child(self.compose_overlay(self.render_typography_popover(cx).into_any_element()));
         }
-        if let Some(menu) = self.render_translate_menu(cx) { outer = outer.child(menu); }
+        if let Some(menu) = self.render_translate_menu(cx) {
+            outer = outer.child(self.compose_overlay(menu));
+        }
 
         #[cfg(feature = "devtools")]
         {

@@ -13,7 +13,6 @@ use crate::*;
 /// `native_controls` 仅在主图库视频快看由宿主笔记时间轴接管时为 false，其余入口保持 true。
 pub(crate) fn standalone_video_page(
     standalone: &StandaloneVideo,
-    _occluded: bool,
     probe_ready: bool,
     native_controls: bool,
 ) -> Option<crate::snapshot_webview::VideoPage> {
@@ -35,61 +34,6 @@ pub(crate) fn standalone_video_page(
 }
 
 impl AppView {
-    /// 预览层独立视频的遮挡判定：只有预览本身可见且无弹窗/菜单/搜索/提示遮挡时才显示。
-    pub(crate) fn should_show_standalone_webview(&self) -> bool {
-        if self.apple_display_unverified() {
-            return false;
-        }
-        if !self
-            .modal
-            .overlay
-            .as_ref()
-            .is_some_and(|ov| !ov.closing)
-        {
-            return false;
-        }
-        let input = crate::snapshot_webview::OcclusionInput {
-            space_clips: true,
-            mode_snapshot: false,
-            mode_video: true,
-            loading: false,
-            has_error: false,
-            has_snapshot: false,
-            is_article: false,
-            is_video: true,
-            welcome: self.welcome.is_some(),
-            settings: self.window_controls.settings_tab.is_some(),
-            migration_dialog: self.migration.open,
-            quiet_dialog: self.quiet_integration.quiet_dialog.is_some(),
-            dialog: self.modal.dialog.is_some() || self.video.close_guard_open,
-            overlay: false,
-            reader: self.reader.is_some(),
-            drag: self.interaction.drag_count > 0,
-            context_menu: self.navigation.context_menu.is_some(),
-            popup: self.navigation.popup.is_some(),
-            typography: false,
-            bottom_folder: false,
-            notices: !self.notices.cards.is_empty(),
-            clipboard_prompt: self.clipboard_prompt.prompt.is_some(),
-            pair_prompt: self.pair_prompt.is_some(),
-            inspector_popover: self.navigation.inspector_popover.is_some(),
-            image_pick: self.clip_images.pick.is_some(),
-            recapture_dialog: !self.modal.recapture_queue.is_empty(),
-            quiet_repo_picker: self.quiet.repo_picker.is_some(),
-            obsidian_picker: self.quiet.obsidian_picker.is_some(),
-            hover_tip: false,
-            selection_popover: false,
-            image_preview: self.modal.image_preview.is_some(),
-            search_panel: self.navigation.search_panel.is_some(),
-            archive_confirm: false,
-            quiet_versions: self.quiet_integration.quiet_versions.is_some(),
-            find_bar: false,
-            toc_open: false,
-            anno_overlay: false,
-        };
-        crate::snapshot_webview::should_show_webview(&input)
-    }
-
     /// 当前视频快看是否处于「主图库 · 快看 · 可编辑时间点笔记」分支。
     /// 仅此分支由宿主笔记条承担播放/暂停/seek（走既有入口），网页原生 controls 隐藏。
     pub(crate) fn quicklook_video_uses_host_timeline(&self) -> bool {
@@ -128,11 +72,10 @@ impl AppView {
         }
         let probe = self.video.video_rect_probe.get();
         let probe_ready = probe.size.0 >= 2.0 && probe.size.1 >= 2.0 && probe.paint_gen > 0;
-        let occluded = !self.should_show_standalone_webview();
-        // 遮挡只走宿主暂停脚本，不改 VideoPage；遮挡消失后保持已挂载/当前进度，不整页重载。
+        // 浮层/菜单在 overlay 表面覆盖原生层，不改 VideoPage、不整页重载。
         // 仅主图库视频快看由宿主笔记时间轴接管控制时隐藏网页原生 controls，避免双时间轴。
         let native_controls = !self.quicklook_video_uses_host_timeline();
-        let page = standalone_video_page(&standalone, occluded, probe_ready, native_controls);
+        let page = standalone_video_page(&standalone, probe_ready, native_controls);
         let (x, y, w, h, scale) = if let Some((ox, oy, sw, sh, sc)) = page.as_ref().map(|_| {
             (
                 probe.origin.0,
@@ -146,18 +89,16 @@ impl AppView {
         } else {
             self.snapshot_webview.viewport_sink().get()
         };
-        let overlay_excludes = self.media_notes_overlay_exclude_rects();
-        let clip_rects = page.as_ref().map(|_| {
-            let keep = crate::platform::webview::LogicalRect::new(x, y, w, h);
-            crate::platform::webview::subtract_logical_rects(keep, &overlay_excludes)
-                .into_iter()
-                .map(|r| (r.x as f64, r.y as f64, r.w as f64, r.h as f64))
-                .collect::<Vec<_>>()
+        let page_geometry = page.as_ref().map(|_| crate::snapshot_webview::PageGeometry {
+            full_w: w as f64,
+            full_h: h as f64,
+            hidden_top: 0.0,
+            scale: if scale > 0.0 { scale } else { 1.0 },
         });
         let frame = crate::snapshot_webview::SnapshotFrame {
             mode_snapshot: false,
             video: page,
-            occluded,
+            visible: true,
             destroy: false,
             item_id: standalone.mount_id.clone(),
             files_root: standalone.files_root.clone(),
@@ -166,7 +107,7 @@ impl AppView {
             origin: (x as f64, y as f64),
             size: (w as f64, h as f64),
             scale: if scale > 0.0 { scale } else { 1.0 },
-            clip_rects,
+            page: page_geometry,
         };
         // 预览层独立视频永远走视频页：恒定暗色舞台底防白块，不随主题画布闪白。
         self.snapshot_webview
@@ -216,37 +157,7 @@ impl AppView {
             )
             .detach();
         }
-        if let Some(freeze_job) = actions.freeze {
-            let generation = freeze_job.generation;
-            let item_id = freeze_job.item_id;
-            let timeout_tx = freeze_job.timeout_tx;
-            let rx = freeze_job.rx;
-            cx.spawn(async move |_this, cx: &mut gpui_kit::AsyncApp| {
-                cx.background_executor()
-                    .timer(crate::snapshot_webview::FREEZE_CAPTURE_TIMEOUT)
-                    .await;
-                let _ = timeout_tx.try_send(crate::snapshot_webview::FreezeOutcome::TimedOut);
-            })
-            .detach();
-            cx.spawn(
-                async move |this: gpui_kit::WeakEntity<AppView>, cx: &mut gpui_kit::AsyncApp| {
-                    let outcome = rx
-                        .recv()
-                        .await
-                        .unwrap_or(crate::snapshot_webview::FreezeOutcome::TimedOut);
-                    let _ = this.update(cx, |this, cx| {
-                        if this
-                            .snapshot_webview
-                            .finish_freeze(generation, &item_id, outcome)
-                        {
-                            cx.notify();
-                        }
-                    });
-                },
-            )
-            .detach();
-        }
-        actions.request_next_frame || !probe_ready
+        !probe_ready
     }
 
 }

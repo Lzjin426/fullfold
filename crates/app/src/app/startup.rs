@@ -165,7 +165,16 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
         let initial_pending_crash = crash_report::take_pending();
         #[cfg(target_family = "wasm")]
         let initial_pending_crash = None;
+        #[cfg(not(target_family = "wasm"))]
+        let composition = crate::platform::composition::init_window_composition(window);
+        let mut snapshot_webview = snapshot_webview::SnapshotHost::new();
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(host) = &composition {
+            snapshot_webview.set_composition(host.native.clone(), host.native_input.clone());
+        }
         let mut app = Self {
+            #[cfg(not(target_family = "wasm"))]
+            composition,
             palette,
             theme_pref,
             bg,
@@ -201,7 +210,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
                 search: Some(clip_search.clone()),
                 ..Default::default()
             },
-            snapshot_webview: snapshot_webview::SnapshotHost::new(),
+            snapshot_webview,
             quiet_integration: state::quiet_integration::QuietIntegrationState::new(),
             migration: state::migration::MigrationState::new(),
             navigation: state::nav_filter::NavFilterState {

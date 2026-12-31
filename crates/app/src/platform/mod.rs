@@ -7,6 +7,8 @@ pub(crate) mod app_menu;
 pub(crate) mod caps;
 pub(crate) mod compare_window;
 mod compare_window_motion;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod composition;
 #[cfg(any(test, feature = "gpui-driver"))]
 pub(crate) mod driver_scale;
 pub(crate) mod locale;
@@ -31,3 +33,43 @@ pub(crate) use macos_focus::give_up_focus_from_view;
 pub(crate) mod shortcut_window;
 pub(crate) mod system_info;
 pub(crate) mod window_geometry;
+
+#[cfg(target_family = "wasm")]
+impl crate::AppView {
+    pub(crate) fn composition_overlay_surface(&self) -> Option<gpui_kit::CompositionSurfaceId> {
+        None
+    }
+
+    pub(crate) fn composition_enabled(&self) -> bool {
+        false
+    }
+
+    pub(crate) fn compose_overlay(&self, child: gpui_kit::AnyElement) -> gpui_kit::AnyElement {
+        child
+    }
+
+    pub(crate) fn compose_overlay_opt<T: gpui_kit::IntoElement>(
+        &self,
+        child: Option<T>,
+    ) -> Option<gpui_kit::AnyElement> {
+        child.map(|child| child.into_any_element())
+    }
+
+    pub(crate) fn compose_overlay_children(
+        &self,
+        children: Vec<gpui_kit::AnyElement>,
+    ) -> Option<gpui_kit::AnyElement> {
+        if children.is_empty() {
+            return None;
+        }
+        Some(
+            gpui_kit::div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .children(children)
+                .into_any_element(),
+        )
+    }
+}
