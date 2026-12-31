@@ -94,7 +94,7 @@ impl AppView {
                 .is_some_and(|p| p.secure_store)
     }
 
-    /// 启动或切库后：仅当显式允许安全保存且仍开启自动同步时读取一次，失败不循环重试。
+    /// 启动或切库后：当显式允许安全保存且不在持久暂停态时读取一次；手动仅重连，失败不循环重试。
     pub(crate) fn cloud_sync_begin_restore(&mut self, cx: &mut Context<Self>) {
         if self.cloud_sync.credential_restore_attempted || self.cloud_sync.credential_restoring {
             return;

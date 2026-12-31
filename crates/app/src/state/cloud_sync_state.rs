@@ -219,7 +219,7 @@ impl Default for CloudSyncState {
             provider: CloudSyncProvider::WebDav,
             endpoint: String::new(),
             bucket: String::new(),
-            region: "auto".to_string(),
+            region: String::new(),
             prefix: "Fullfold".to_string(),
             username: String::new(),
             secret: String::new(),
@@ -366,7 +366,7 @@ impl CloudSyncState {
         self.provider = CloudSyncProvider::WebDav;
         self.endpoint.clear();
         self.bucket.clear();
-        self.region = "auto".to_string();
+        self.region.clear();
         self.prefix = "Fullfold".to_string();
         self.username.clear();
         self.secret.clear();
@@ -477,7 +477,6 @@ impl CloudSyncState {
     pub fn mark_connected(&mut self, target: CloudSyncTarget) {
         let mut prefs = self.profile.clone().unwrap_or_default();
         prefs.apply_target_nonsecret(&target);
-        prefs.clear_failure();
         self.provider = prefs.provider;
         self.endpoint = prefs.endpoint.clone();
         self.bucket = prefs.bucket.clone();
@@ -492,6 +491,14 @@ impl CloudSyncState {
         self.reconnect_confirm_secure = false;
         self.awaiting_sync_choice = false;
         self.page = CloudSyncPage::Connected;
+    }
+
+    /// 显式重新填写凭据/重连成功时才清除旧的持久错误，普通同步成功不调用。
+    pub fn mark_connected_after_reauth(&mut self, target: CloudSyncTarget) {
+        if let Some(profile) = self.profile.as_mut() {
+            profile.clear_failure();
+        }
+        self.mark_connected(target);
     }
 
     pub fn clear_connection(&mut self) {

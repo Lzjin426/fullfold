@@ -61,7 +61,7 @@ impl AppView {
         self.cloud_sync.provider = provider;
         self.cloud_sync.endpoint.clear();
         self.cloud_sync.bucket.clear();
-        self.cloud_sync.region = "auto".to_string();
+        self.cloud_sync.region.clear();
         self.cloud_sync.prefix = "Fullfold".to_string();
         self.cloud_sync.username.clear();
         self.cloud_sync.secret.clear();
