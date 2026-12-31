@@ -62,4 +62,27 @@ impl CloudSyncState {
         self.run.retry = None;
         self.page = CloudSyncPage::Connected;
     }
+
+    /// 合并准备/切库失败：清理待定合并态并回到 LocalChoice，返回待丢弃的暂存根目录。
+    /// 不触碰当前原库的 profile / active_target / 会话。
+    pub fn fail_merge_prepare(&mut self, error: Option<String>) -> Vec<std::path::PathBuf> {
+        let mut discard_roots: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(ready) = self.pending_merge_ready.take() {
+            discard_roots.push(ready.dest_root);
+        }
+        if let Some(dest) = self.merge_dest_root.take() {
+            if !discard_roots.contains(&dest) {
+                discard_roots.push(dest);
+            }
+        }
+        self.merge_apply_pending = false;
+        self.merge_preview_pending = false;
+        self.merge_progress = None;
+        self.merge_error = error;
+        self.merge_preview = None;
+        self.merge_dest_name.clear();
+        self.merge_target = None;
+        self.page = CloudSyncPage::LocalChoice;
+        discard_roots
+    }
 }
