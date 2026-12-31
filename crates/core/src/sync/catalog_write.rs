@@ -28,6 +28,13 @@ enum CommitResult {
     Conflict,
 }
 
+struct BatchCatalogSnapshot {
+    library_id: String,
+    changes: BTreeMap<String, (String, bool)>,
+    purged: BTreeSet<String>,
+    built: BTreeMap<String, BuiltEntry>,
+}
+
 /// 会影响目录预览/正文/媒体引用的字段；仅标题/标签/笔记等变更复用既有预览引用。
 const CONTENT_FIELDS: &[&str] = &[
     "inline_images",
@@ -98,12 +105,16 @@ fn refresh_meta_from_entries(slot: &mut PageSlot) {
     };
     slot.meta.count = page.entries.len();
     slot.meta.live_count = page.entries.iter().filter(|entry| !entry.deleted).count();
-    if let Some(first) = page.entries.first() {
-        slot.meta.newest_ms = first.added_at_ms;
-    }
-    if let Some(last) = page.entries.last() {
-        slot.meta.oldest_ms = last.added_at_ms;
-    }
+    slot.meta.newest_ms = page
+        .entries
+        .first()
+        .map(|entry| entry.added_at_ms)
+        .unwrap_or(0);
+    slot.meta.oldest_ms = page
+        .entries
+        .last()
+        .map(|entry| entry.added_at_ms)
+        .unwrap_or(0);
 }
 
 fn load_slot(
@@ -201,6 +212,30 @@ fn locate_existing_entry(
             if let Some(pos) = entries.iter().position(|entry| entry.id == item_id) {
                 return Ok(Some((index, pos, false)));
             }
+        }
+    }
+    Ok(None)
+}
+
+fn locate_entry_for_purge(
+    storage: &dyn SyncStorage,
+    manifest: &CatalogManifest,
+    slots: &mut Vec<PageSlot>,
+    item_id: &str,
+) -> Result<Option<(usize, usize)>> {
+    if let Some(page_id) = find_member_page(storage, manifest, slots, item_id)?
+        && let Some(index) = slots.iter().position(|slot| slot.meta.page_id == page_id)
+    {
+        let entries = page_entries(slots, index, storage, &manifest.library_id)?;
+        if let Some(pos) = entries.iter().position(|entry| entry.id == item_id) {
+            return Ok(Some((index, pos)));
+        }
+    }
+    // 成员指针缺失/过期（旧目录或已清空重试）才回退逐页查找。
+    for index in 0..slots.len() {
+        let entries = page_entries(slots, index, storage, &manifest.library_id)?;
+        if let Some(pos) = entries.iter().position(|entry| entry.id == item_id) {
+            return Ok(Some((index, pos)));
         }
     }
     Ok(None)
@@ -450,6 +485,7 @@ struct CatalogSnapshot {
     cursors: BTreeMap<String, u64>,
     local_known_ids: BTreeSet<String>,
     unsynced: BTreeSet<String>,
+    purged_ids: BTreeSet<String>,
     built: BTreeMap<String, BuiltEntry>,
 }
 
@@ -462,6 +498,7 @@ fn capture_full_snapshot(ff: &crate::backend::Fullfold) -> Result<CatalogSnapsho
     let device_id = store.device_id().to_string();
     let protocol = store.protocol();
     let unsynced = store.unsynced_item_ids()?;
+    let purged_ids = store.locally_purged_ids()?;
     let scanned = crate::index::scan(ff.root());
     if scanned.failed > 0 {
         return Err(CoreError::Corrupt(format!(
@@ -492,6 +529,7 @@ fn capture_full_snapshot(ff: &crate::backend::Fullfold) -> Result<CatalogSnapsho
         cursors: status.cursors,
         local_known_ids,
         unsynced,
+        purged_ids,
         built,
     })
 }
@@ -499,37 +537,43 @@ fn capture_full_snapshot(ff: &crate::backend::Fullfold) -> Result<CatalogSnapsho
 fn capture_batch_snapshot(
     ff: &crate::backend::Fullfold,
     batch: &crate::sync::RemoteBatch,
-) -> Result<(
-    String,
-    BTreeMap<String, (String, bool)>,
-    BTreeMap<String, BuiltEntry>,
-)> {
+) -> Result<BatchCatalogSnapshot> {
     let _guard = ff.write_guard()?;
     let library_id = ff.info().id;
     recover_dirty(ff)?;
     let store = open_existing_store(ff, &library_id)?;
     let unsynced = store.unsynced_item_ids()?;
     let mut changes = BTreeMap::new();
+    let mut purged = BTreeSet::new();
     for change in &batch.changes {
-        if matches!(
-            change.body,
-            ChangeBody::Library { .. } | ChangeBody::Purge { .. }
-        ) {
-            continue;
+        match &change.body {
+            ChangeBody::Library { .. } => continue,
+            ChangeBody::Purge { item_ids, .. } => {
+                // 清空是永久删除：目录需移除对应条目并重算所属页的 live/trashed 计数。
+                // 同批后续若重建同 ID（协议常规不会复用 ID），再按后续条目变更处理。
+                for item_id in item_ids {
+                    validate_item_id(item_id)?;
+                    changes.remove(item_id);
+                    purged.insert(item_id.clone());
+                }
+            }
+            ChangeBody::Create { .. } | ChangeBody::Update { .. } => {
+                validate_item_id(&change.item_id)?;
+                if unsynced.contains(&change.item_id) {
+                    // 本地在该批次之后又编辑出了未提交草稿：目录先保持已提交旧值，绝不上屏新稿。
+                    continue;
+                }
+                purged.remove(&change.item_id);
+                let affects = change_affects_content(change);
+                changes
+                    .entry(change.item_id.clone())
+                    .and_modify(|entry: &mut (String, bool)| {
+                        entry.0 = change.change_id.clone();
+                        entry.1 |= affects;
+                    })
+                    .or_insert((change.change_id.clone(), affects));
+            }
         }
-        validate_item_id(&change.item_id)?;
-        if unsynced.contains(&change.item_id) {
-            // 本地在该批次之后又编辑出了未提交草稿：目录先保持已提交旧值，绝不上屏新稿。
-            continue;
-        }
-        let affects = change_affects_content(change);
-        changes
-            .entry(change.item_id.clone())
-            .and_modify(|entry: &mut (String, bool)| {
-                entry.0 = change.change_id.clone();
-                entry.1 |= affects;
-            })
-            .or_insert((change.change_id.clone(), affects));
     }
     let mut built = BTreeMap::new();
     for (item_id, (version, affects_content)) in &changes {
@@ -552,7 +596,12 @@ fn capture_batch_snapshot(
             Err(error) => return Err(error),
         }
     }
-    Ok((library_id, changes, built))
+    Ok(BatchCatalogSnapshot {
+        library_id,
+        changes,
+        purged,
+        built,
+    })
 }
 
 fn ensure_remote_history_pulled(
@@ -645,6 +694,11 @@ fn prepare_rebuild_from_snapshot(
                         "轻量目录重建发现条目 {id} 与远端已发布内容不一致（本机可能尚未同步完整），已拒绝重建；请先同步完整后再重试"
                     )));
                 }
+                continue;
+            }
+            if snapshot.purged_ids.contains(id) {
+                // 旧版 purge-only 批次未更新目录时，远端页仍残留已清空条目；
+                // 重建时按已拉取的清空历史移除，避免旧墓碑永久阻塞目录修复。
                 continue;
             }
             if snapshot.local_known_ids.contains(id) && snapshot.unsynced.contains(id) {
@@ -766,11 +820,12 @@ pub(crate) fn publish_catalog_after_batch(
     storage: &dyn SyncStorage,
     batch: &crate::sync::RemoteBatch,
 ) -> Result<()> {
-    let (library_id, changes, prepared) = capture_batch_snapshot(ff, batch)?;
-    if changes.is_empty() {
+    let snapshot = capture_batch_snapshot(ff, batch)?;
+    if snapshot.changes.is_empty() && snapshot.purged.is_empty() {
         return Ok(());
     }
-    let versions: BTreeMap<String, String> = changes
+    let versions: BTreeMap<String, String> = snapshot
+        .changes
         .iter()
         .map(|(id, (version, _))| (id.clone(), version.clone()))
         .collect();
@@ -781,14 +836,15 @@ pub(crate) fn publish_catalog_after_batch(
             rebuild_full_catalog(ff, storage, Some(&versions))?;
             return Ok(());
         };
-        let manifest = parse_manifest(&versioned.bytes, &library_id)?;
+        let manifest = parse_manifest(&versioned.bytes, &snapshot.library_id)?;
         match incremental_update(
             ff,
             storage,
             &manifest,
             &versioned.version,
-            &changes,
-            &prepared,
+            &snapshot.changes,
+            &snapshot.purged,
+            &snapshot.built,
         )? {
             CommitResult::Written => return Ok(()),
             CommitResult::Conflict => {
@@ -809,6 +865,7 @@ fn incremental_update(
     manifest: &CatalogManifest,
     expected_version: &str,
     changes: &BTreeMap<String, (String, bool)>,
+    purged: &BTreeSet<String>,
     prepared: &BTreeMap<String, BuiltEntry>,
 ) -> Result<CommitResult> {
     let library_id = manifest.library_id.clone();
@@ -882,19 +939,38 @@ fn incremental_update(
         }
     }
 
+    for item_id in purged {
+        let Some((page_index, entry_index)) =
+            locate_entry_for_purge(storage, manifest, &mut slots, item_id)?
+        else {
+            continue;
+        };
+        let entries = page_entries(&mut slots, page_index, storage, &library_id)?;
+        if entry_index >= entries.len() || entries[entry_index].id != *item_id {
+            continue;
+        }
+        entries.remove(entry_index);
+        slots[page_index].dirty = true;
+        refresh_meta_from_entries(&mut slots[page_index]);
+    }
+
     let mut page_puts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for slot in &mut slots {
         if !slot.dirty && !slot.new_page {
             continue;
         }
-        if slot.page.is_none() {
+        let Some(page) = slot.page.as_ref() else {
+            continue;
+        };
+        if page.entries.is_empty() {
+            // 整页条目已清空：从清单移除，不写入空页对象。
             continue;
         }
-        if let Some(page) = slot.page.as_mut() {
-            sort_entries(&mut page.entries);
-        }
+        let mut page = slot.page.take().expect("checked page");
+        sort_entries(&mut page.entries);
+        let bytes = serialize_page(&page)?;
+        slot.page = Some(page);
         refresh_meta_from_entries(slot);
-        let bytes = serialize_page(slot.page.as_ref().expect("checked page"))?;
         let sha256 = sha256_hex(&bytes);
         let key = format!("{CATALOG_PAGES_PREFIX}{sha256}.json");
         slot.meta.key = key.clone();
@@ -922,7 +998,11 @@ fn incremental_update(
         catalog_version: manifest.catalog_version,
         epoch: manifest.epoch.clone(),
         page_size: manifest.page_size,
-        pages: slots.into_iter().map(|slot| slot.meta).collect(),
+        pages: slots
+            .into_iter()
+            .filter(|slot| !slot.page.as_ref().is_some_and(|page| page.entries.is_empty()))
+            .map(|slot| slot.meta)
+            .collect(),
     };
     let manifest_bytes = serialize_manifest(&next_manifest)?;
     match storage.put_if_version(

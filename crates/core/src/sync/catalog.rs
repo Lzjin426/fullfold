@@ -7,8 +7,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::api::{CoreError, Result};
-use crate::sync::protocol::{validate_item_id, validate_library_id, validate_sha256};
+use crate::sync::protocol::{
+    ChangeBody, DeviceProgress, RemoteBatch, SYNC_PROTOCOL, validate_batch, validate_device_id,
+    validate_device_progress, validate_item_id, validate_library_id, validate_sha256,
+};
 use crate::sync::storage::SyncStorage;
+use std::collections::{BTreeMap, BTreeSet};
 use crate::util::hex_lower;
 
 /// 单个目录页最多容纳的条目数（最近 30 条为一页）。
@@ -329,4 +333,133 @@ pub(crate) fn media_ref(
             sha256: attachment.sha256.clone(),
             bytes: attachment.bytes,
         })
+}
+
+
+const REMOTE_DEVICES_PREFIX: &str = "devices/";
+const REMOTE_PROGRESS_FILE: &str = "progress.json";
+
+fn legacy_manifest_counts(value: &serde_json::Value) -> Option<(usize, usize)> {
+    let pages = value.get("pages")?.as_array()?;
+    let mut live = 0usize;
+    let mut total = 0usize;
+    for page in pages {
+        let count = usize::try_from(page.get("count")?.as_u64()?).ok()?;
+        let live_count = usize::try_from(page.get("live_count")?.as_u64()?).ok()?;
+        if live_count > count {
+            return None;
+        }
+        total = total.saturating_add(count);
+        live = live.saturating_add(live_count);
+    }
+    Some((live, total.saturating_sub(live)))
+}
+
+fn collect_remote_purged_ids(
+    storage: &dyn SyncStorage,
+    expected_library: &str,
+) -> Result<BTreeSet<String>> {
+    let mut purged = BTreeSet::new();
+    for key in storage.list(REMOTE_DEVICES_PREFIX)? {
+        let Some(rest) = key.strip_prefix(REMOTE_DEVICES_PREFIX) else {
+            continue;
+        };
+        let Some((device, file)) = rest.split_once('/') else {
+            return Err(CoreError::Corrupt(format!(
+                "远端设备键结构非法：{key}"
+            )));
+        };
+        if file != REMOTE_PROGRESS_FILE || device.is_empty() || device.contains('/') {
+            return Err(CoreError::Corrupt(format!(
+                "远端设备键结构非法：{key}"
+            )));
+        }
+        validate_device_id(device)?;
+        let bytes = storage.get(&key)?.ok_or_else(|| {
+            CoreError::Corrupt(format!("远端设备进度缺失：{key}"))
+        })?;
+        let progress: DeviceProgress = serde_json::from_slice(&bytes)
+            .map_err(|error| CoreError::Corrupt(format!("设备进度损坏：{error}")))?;
+        validate_device_progress(&progress, device, expected_library, SYNC_PROTOCOL)?;
+        for seq in 1..=progress.latest_seq {
+            let batch_key = format!("batches/{device}/{seq}.json");
+            let bytes = storage.get(&batch_key)?.ok_or_else(|| {
+                CoreError::Corrupt(format!("远端缺失批次：{batch_key}"))
+            })?;
+            let batch: RemoteBatch = serde_json::from_slice(&bytes)
+                .map_err(|error| CoreError::Corrupt(format!("批次解析失败：{error}")))?;
+            validate_batch(&batch, device, seq, expected_library, SYNC_PROTOCOL)?;
+            for change in batch.changes {
+                if let ChangeBody::Purge { item_ids, .. } = change.body {
+                    purged.extend(item_ids);
+                }
+            }
+        }
+    }
+    Ok(purged)
+}
+
+/// 只读统计远端轻量目录的真实 active / trashed 条目数。
+///
+/// 真实完整目录按页内容（而非可能过期的清单计数）统计；旧版 purge-only 批次未更新
+/// 目录时，再用远端已提交批次中的精确 Purge ID 校正残留条目。旧式精简清单（只含
+/// count/live_count 的兼容/测试输入）保留按清单汇总的兜底路径。
+pub(crate) fn catalog_remote_counts(
+    storage: &dyn SyncStorage,
+    expected_library: &str,
+) -> Option<(usize, usize)> {
+    let bytes = storage.get(CATALOG_MANIFEST_KEY).ok().flatten()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if let Some(library_id) = value.get("library_id").and_then(serde_json::Value::as_str)
+        && library_id != expected_library
+    {
+        return None;
+    }
+    let full_shape = value.get("protocol").is_some()
+        || value.get("catalog_version").is_some()
+        || value.get("epoch").is_some()
+        || value.get("page_size").is_some()
+        || value
+            .get("pages")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|pages| {
+                pages.iter().any(|page| {
+                    page.get("key").is_some()
+                        || page.get("sha256").is_some()
+                        || page.get("page_id").is_some()
+                })
+            });
+    if !full_shape {
+        return legacy_manifest_counts(&value);
+    }
+    let manifest = parse_manifest(&bytes, expected_library).ok()?;
+    let mut entries: BTreeMap<String, bool> = BTreeMap::new();
+    for meta in &manifest.pages {
+        let page_bytes = storage.get(&meta.key).ok().flatten()?;
+        let page: CatalogPage = serde_json::from_slice(&page_bytes).ok()?;
+        if page.protocol != SYNC_PROTOCOL
+            || page.catalog_version != CATALOG_VERSION
+            || page.library_id != expected_library
+            || page.page_id != meta.page_id
+            || page.entries.len() > CATALOG_PAGE_SIZE
+        {
+            return None;
+        }
+        for entry in page.entries {
+            validate_entry(&entry).ok()?;
+            if entries.insert(entry.id, entry.deleted).is_some() {
+                return None;
+            }
+        }
+    }
+    if !entries.is_empty()
+        && let Ok(purged) = collect_remote_purged_ids(storage, expected_library)
+    {
+        for id in purged {
+            entries.remove(&id);
+        }
+    }
+    let active = entries.values().filter(|deleted| !**deleted).count();
+    let trashed = entries.values().filter(|deleted| **deleted).count();
+    Some((active, trashed))
 }
