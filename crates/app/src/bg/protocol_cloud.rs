@@ -83,6 +83,12 @@ pub enum CloudJob {
     LocalChange { library_stamp: String },
     /// 窗口回到前台：自动同步开启时检查一次。
     Foreground { library_stamp: String },
+    /// 恢复非敏感限流等待截止时间（重启后仍不得在到期前发起网络请求）。
+    RetryFloor {
+        library_stamp: String,
+        target: CloudSyncTarget,
+        retry_after_until_ms: i64,
+    },
     /// 断开连接：取消任务与自动同步，不动本地图库。
     Disconnect { library_stamp: String },
     /// 退出/关窗：停止后台同步线程且不再自动重启。

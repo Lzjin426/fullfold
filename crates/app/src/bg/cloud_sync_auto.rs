@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// 探测结果决定是否运行以及动作：远端/未隔离本地有变化用普通同步；
+/// 全部待发都被隔离时按周期重试失败项，避免永远不处理 blocked。
+pub(super) fn auto_action_after_probe(
+    probe_changed: bool,
+    status: Option<&fullfold_core::CloudSyncStatus>,
+) -> Option<CloudSyncAction> {
+    if probe_changed {
+        return Some(CloudSyncAction::SyncNow);
+    }
+    let blocked_only = status.is_some_and(|status| status.enabled && status.blocked_changes > 0);
+    blocked_only.then_some(CloudSyncAction::RetryBlocked)
+}
+
 pub(super) fn run_auto_once(
     tx: &MsgSink,
     shared: &CloudSyncShared,
@@ -33,11 +46,10 @@ pub(super) fn run_auto_once(
         )
     };
     let mut retry_work = work;
+    let mut action = CloudSyncAction::SyncNow;
     let result = (|| {
         if work == AutoWork::Probe {
-            if !backend.cloud_sync_probe(&target, &cancel)? {
-                return Ok(None);
-            }
+            let changed = backend.cloud_sync_probe(&target, &cancel)?;
             let mut state = shared.state();
             if cancel.load(Ordering::SeqCst)
                 || shared.shutdown.load(Ordering::SeqCst)
@@ -47,6 +59,16 @@ pub(super) fn run_auto_once(
             {
                 return Err(fullfold_core::CoreError::Canceled);
             }
+            let blocked_status = if changed {
+                None
+            } else {
+                backend.cloud_sync_status().ok()
+            };
+            let Some(next_action) = auto_action_after_probe(changed, blocked_status.as_ref())
+            else {
+                return Ok(None);
+            };
+            action = next_action;
             if let Some(task) = state.active.as_mut().filter(|task| task.id == task_id) {
                 task.probe = false;
             }
@@ -69,7 +91,7 @@ pub(super) fn run_auto_once(
             }
         };
         backend
-            .cloud_sync_run(&target, CloudSyncAction::SyncNow, &cancel, &mut on_progress)
+            .cloud_sync_run(&target, action, &cancel, &mut on_progress)
             .map(Some)
     })();
     shared.finish_task(task_id);
@@ -98,8 +120,10 @@ pub(super) fn run_auto_once(
         }
         Err(fullfold_core::CoreError::Canceled) => return,
         Err(error) => {
-            let auth_failed = error.cloud_sync_auth_failed();
-            let error_kind = Some(fullfold_core::classify_cloud_sync_error(&error));
+            let kind = super::cloud_sync_helpers::classify_sync_error(&error);
+            let auth_failed = error.cloud_sync_auth_failed()
+                || kind == fullfold_core::CloudSyncErrorKind::NeedsAuth;
+            let error_kind = Some(kind);
             let retry_after_ms = error
                 .cloud_sync_retry_after()
                 .map(|delay| delay.as_millis().min(u128::from(u64::MAX)) as u64);
@@ -122,7 +146,7 @@ pub(super) fn run_auto_once(
         request_id: None,
         library_stamp: stamp,
         library_id: Some(library_id),
-        action: CloudSyncAction::SyncNow,
+        action,
         auto: true,
         retry,
         auth_failed,
