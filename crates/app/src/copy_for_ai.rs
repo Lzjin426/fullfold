@@ -80,11 +80,16 @@ pub(crate) fn item_ref_from_summary(item: &ItemSummary, trashed: bool) -> AiItem
         added_at_ms: item.added_at,
         ext: item.ext.clone(),
         trashed,
+        quarantine: None,
     }
 }
 
 /// 完整条目（阅读器当前文章）→ 引用输入。
-pub(crate) fn item_ref_from_detail(item: &Item, trashed: bool) -> AiItemRef {
+pub(crate) fn item_ref_from_detail(
+    item: &Item,
+    trashed: bool,
+    quarantine: Option<fullfold_core::QuarantineReason>,
+) -> AiItemRef {
     AiItemRef {
         id: item.id.clone(),
         title: item.title.clone(),
@@ -95,6 +100,7 @@ pub(crate) fn item_ref_from_detail(item: &Item, trashed: bool) -> AiItemRef {
         added_at_ms: item.added_at,
         ext: item.ext.clone(),
         trashed,
+        quarantine,
     }
 }
 

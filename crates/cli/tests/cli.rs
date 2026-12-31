@@ -134,6 +134,18 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).to_string()
 }
 
+fn deep_percent(value: &str, layers: usize) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        out.push('%');
+        for _ in 1..layers {
+            out.push_str("25");
+        }
+        out.push_str(&format!("{byte:02X}"));
+    }
+    out
+}
+
 #[cfg(fullfold_dev_edition)]
 #[test]
 fn dev_samples_command_exists_in_dev_builds() {
@@ -586,4 +598,77 @@ fn extra_positionals_are_rejected_without_side_effects() {
     let folders = fixture.json(&["folder", "list", "--json"]);
     assert!(folders["folders"].as_array().unwrap().is_empty());
     assert!(!folder_id.is_empty());
+}
+
+
+#[test]
+fn read_projects_legacy_literal_and_quarantines_deep_legacy_clip() {
+    let fixture = Fixture::new(true);
+    let (_image_id, article_id) = fixture.seed();
+    let backend = fixture.open();
+    let doc = backend.article(&article_id).unwrap();
+    let content_path = doc.markdown_path.clone();
+    let item_dir = content_path.parent().unwrap().parent().unwrap().to_path_buf();
+    let item_path = item_dir.join("item.json");
+    let item_before = fs::read(&item_path).unwrap();
+
+    let literal = "# 旧字面量\n\n普通段落仍在。\n\nhttps://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_CLI_LITERAL_296&foo=1\n";
+    fs::write(&content_path, literal).unwrap();
+    let literal_before = fs::read(&content_path).unwrap();
+    let literal_read = fixture.json(&["read", &article_id, "--json"]);
+    assert_eq!(literal_read["quarantined"], false);
+    assert_eq!(literal_read["quarantine_reason"], Value::Null);
+    let literal_md = literal_read["body"]["markdown"].as_str().unwrap();
+    assert!(literal_md.contains("普通段落仍在"), "{literal_md}");
+    assert!(
+        literal_md.contains("https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?foo=1"),
+        "{literal_md}"
+    );
+    assert!(!literal_md.contains("SECRET_CLI_LITERAL_296"), "{literal_md}");
+    let literal_text = fixture.run(&["read", &article_id]);
+    assert!(literal_text.status.success());
+    assert!(!stdout(&literal_text).contains("SECRET_CLI_LITERAL_296"));
+    assert_eq!(fs::read(&content_path).unwrap(), literal_before, "旧 content.md 不得改写");
+    assert_eq!(fs::read(&item_path).unwrap(), item_before, "旧 item.json 不得改写");
+
+    let deep = format!(
+        "# 旧深层\n\n正常段落。\n\n{}\n",
+        deep_percent(
+            "https://www.xiaohongshu.com/explore/6b2a736d000000000902d745?xsec_token=SECRET_CLI_DEEP_296&foo=1",
+            48
+        )
+    );
+    fs::write(&content_path, &deep).unwrap();
+    let deep_before = fs::read(&content_path).unwrap();
+    let deep_read = fixture.json(&["read", &article_id, "--json"]);
+    assert_eq!(deep_read["quarantined"], true);
+    let reason = deep_read["quarantine_reason"].as_str().expect("隔离原因");
+    assert_eq!(reason, "opaque_encoding");
+    let deep_md = deep_read["body"]["markdown"].as_str().unwrap();
+    assert!(deep_md.contains("重新剪藏"), "{deep_md}");
+    assert!(deep_md.contains("原件仍保留"), "{deep_md}");
+    assert!(!serde_json::to_string(&deep_read).unwrap().contains("SECRET_CLI_DEEP_296"));
+    let deep_text = fixture.run(&["read", &article_id]);
+    assert!(deep_text.status.success());
+    let deep_text = stdout(&deep_text);
+    assert!(deep_text.contains("重新剪藏"), "{deep_text}");
+    assert!(deep_text.contains("opaque_encoding"), "{deep_text}");
+    assert!(!deep_text.contains("SECRET_CLI_DEEP_296"));
+    assert_eq!(fs::read(&content_path).unwrap(), deep_before, "隔离旧 content.md 不得改写");
+    assert_eq!(fs::read(&item_path).unwrap(), item_before, "隔离旧 item.json 不得改写");
+
+    let quiet_out = fixture._dir.path().join("cli-quiet-deep");
+    let quiet = fixture.json(&[
+        "export-quiet",
+        &article_id,
+        "--out",
+        quiet_out.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(quiet["quarantined"], true);
+    assert_eq!(quiet["quarantine_reason"], "opaque_encoding");
+    let quiet_file = quiet["files"][0].as_str().unwrap();
+    let quiet_md = fs::read_to_string(quiet_file).unwrap();
+    assert!(quiet_md.contains("重新剪藏"), "{quiet_md}");
+    assert!(!quiet_md.contains("SECRET_CLI_DEEP_296"));
 }

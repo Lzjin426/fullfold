@@ -444,6 +444,7 @@ fn exam2_reference_format_covers_all_objects_with_real_paths() {
             added_at_ms: item.added_at,
             ext: item.ext.clone(),
             trashed: false,
+            quarantine: None,
         });
     }
 
@@ -515,6 +516,7 @@ fn exam2_reference_format_covers_all_objects_with_real_paths() {
             added_at_ms: article.added_at,
             ext: article.ext.clone(),
             trashed: false,
+            quarantine: None,
         }],
     );
     assert!(clip_ref.starts_with("[Fullfold 剪藏] 变速箱可靠性试验（含 1 条高亮批注 · data.nlr.gov）\n正文: "));

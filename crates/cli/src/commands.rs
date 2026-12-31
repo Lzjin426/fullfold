@@ -515,11 +515,16 @@ fn read(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
         })
         .collect();
 
-    let markdown = if item.kind == ItemKind::Article {
+    let (markdown, quarantine) = if item.kind == ItemKind::Article {
         let doc = backend.article(&id)?;
-        Some(fs::read_to_string(&doc.markdown_path)?)
+        let text = if doc.quarantine.is_some() {
+            fullfold_core::quarantine_notice_markdown()
+        } else {
+            backend.article_markdown(&id)?
+        };
+        (Some(text), doc.quarantine)
     } else {
-        None
+        (None, None)
     };
     let original_path = if item.kind == ItemKind::Image {
         backend.original_path(&id).ok()
@@ -581,6 +586,8 @@ fn read(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
                 "truncated": truncated,
                 "total_chars": total,
             })),
+            "quarantined": quarantine.is_some(),
+            "quarantine_reason": quarantine.map(|reason| reason.as_str()),
             "original_path": original_path.as_ref().map(|path| path.display().to_string()),
         });
         return output::print_json(&payload);
@@ -625,6 +632,9 @@ fn read(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
     }
     if !item.note.trim().is_empty() {
         println!("备注：{}", item.note.trim());
+    }
+    if let Some(reason) = quarantine {
+        println!("隔离原因：{}", reason.as_str());
     }
 
     println!();
@@ -1484,10 +1494,12 @@ fn export_quiet(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
     };
     let mut files: Vec<PathBuf> = Vec::new();
     let mut copied_assets: Vec<PathBuf> = Vec::new();
+    let mut quarantine = None;
 
     if format == "md" {
         // 先成功读取要导出的内容，再创建目录，避免失败时留下空目录。
         let export = backend.export_quiet_markdown(&id, true)?;
+        quarantine = export.quarantine;
         let slug = slug(&export.title, &id);
         fs::create_dir_all(&out)?;
         let mut markdown = export.markdown;
@@ -1510,6 +1522,7 @@ fn export_quiet(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
         files.push(dest);
     } else {
         let export = backend.export_quiet(&id)?;
+        quarantine = export.quarantine;
         let item = backend.item(&id)?;
         let slug = slug(&item.title, &id);
         fs::create_dir_all(&out)?;
@@ -1534,6 +1547,8 @@ fn export_quiet(backend: &Fullfold, json: bool, mut rest: Rest) -> Result<()> {
             "out_dir": out.display().to_string(),
             "files": files.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
             "assets": copied_assets.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+            "quarantined": quarantine.is_some(),
+            "quarantine_reason": quarantine.map(|reason| reason.as_str()),
         }));
     }
     for file in &files {

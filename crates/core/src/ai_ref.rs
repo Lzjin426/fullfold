@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::api::QuarantineReason;
+
 /// 生成引用时的图库信息。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiLibraryRef {
@@ -58,6 +60,8 @@ pub struct AiItemRef {
     pub ext: String,
     /// 条目当前位于回收站（路径改走 `.fullfold/trash/<id>`）。
     pub trashed: bool,
+    /// 文章公开内容无法安全解析时的隔离原因；隔离时绝不输出原始 `content.md` 路径。
+    pub quarantine: Option<QuarantineReason>,
 }
 
 /// 外部只读图库来源。
@@ -287,6 +291,16 @@ fn clip_meta_suffix(highlight_count: usize, source_url: Option<&str>) -> String 
     }
 }
 
+fn quarantine_reason_label(reason: QuarantineReason) -> &'static str {
+    match reason {
+        QuarantineReason::BudgetExhausted => "budget_exhausted（解析预算耗尽，无法确认内容安全）",
+        QuarantineReason::OpaqueEncoding => "opaque_encoding（编码层数超过上限，无法安全解析）",
+        QuarantineReason::UnresolvedSensitiveStructure => {
+            "unresolved_sensitive_structure（含无法确认安全的敏感结构）"
+        }
+    }
+}
+
 /// 单个内部条目（图片 / 剪藏 / 视频）的 AI 引用文本。
 pub fn item_reference(library: &AiLibraryRef, item: &AiItemRef) -> String {
     let prefix = cli_prefix(library);
@@ -294,6 +308,28 @@ pub fn item_reference(library: &AiLibraryRef, item: &AiItemRef) -> String {
     let id = item.id.trim();
     let path = item_file_path(item, library).display().to_string();
     match item.kind {
+        AiItemKind::Article if item.quarantine.is_some() => {
+            let reason = item.quarantine.unwrap_or(QuarantineReason::BudgetExhausted);
+            let mut lines = vec![format!(
+                "[Fullfold 剪藏] {title}{}",
+                clip_meta_suffix(item.highlight_count, item.source_url.as_deref())
+            )];
+            lines.push("状态: 已隔离".to_string());
+            lines.push(format!("原因: {}", quarantine_reason_label(reason)));
+            lines.push(format!("ID: {id}"));
+            if let Some(url) = item
+                .source_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+            {
+                lines.push(format!("来源: {}", one_line(url)));
+            }
+            lines.push(
+                "提示: 旧剪藏含无法安全解析内容已隔离，请重新剪藏该页面，原件保留未改".to_string(),
+            );
+            lines.join("\n")
+        }
         AiItemKind::Article => format!(
             "[Fullfold 剪藏] {title}{}\n正文: {path}\nID: {id}（可用 {prefix}read {id} --json 读取全文与全部批注）",
             clip_meta_suffix(item.highlight_count, item.source_url.as_deref())
@@ -404,6 +440,7 @@ mod tests {
             added_at_ms: 1_766_000_000_000,
             ext: "jpg".into(),
             trashed: false,
+            quarantine: None,
         }
     }
 
@@ -486,6 +523,33 @@ mod tests {
         assert!(slash(&text).contains("路径: /lib/"));
         assert_eq!(url_site("https://www.example.com:8443/a/b"), Some("example.com".into()));
         assert_eq!(url_site("not a url"), None);
+    }
+
+    #[test]
+    fn quarantined_clip_reference_hides_raw_path_and_guides_recapture() {
+        let lib = AiLibraryRef::new("/Users/alice/Pictures/灵感图库", true);
+        let mut clip = image("cap_9", "隔离旧剪藏", &[]);
+        clip.kind = AiItemKind::Article;
+        clip.ext = "md".into();
+        clip.source_url =
+            Some("https://www.xiaohongshu.com/explore/6b2a736d000000000902d745".into());
+        clip.quarantine = Some(QuarantineReason::OpaqueEncoding);
+        let text = item_reference(&lib, &clip);
+        assert!(text.contains("隔离旧剪藏"), "{text}");
+        assert!(text.contains("ID: cap_9"), "{text}");
+        assert!(text.contains("已隔离"), "{text}");
+        assert!(text.contains("opaque_encoding"), "{text}");
+        assert!(
+            text.contains("来源: https://www.xiaohongshu.com/explore/6b2a736d000000000902d745"),
+            "{text}"
+        );
+        assert!(
+            text.contains("旧剪藏含无法安全解析内容已隔离，请重新剪藏该页面，原件保留未改"),
+            "{text}"
+        );
+        assert!(!text.contains("files/content.md"), "{text}");
+        assert!(!text.contains("正文: "), "{text}");
+        assert!(!text.contains("fullfold-cli read"), "{text}");
     }
 
     #[test]

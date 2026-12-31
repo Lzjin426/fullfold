@@ -410,3 +410,57 @@ fn copy_agent_rename_and_new_buttons_reuse_existing_actions_and_toast() {
         assert!(src.contains("command_combo_label(\"item.copy_ai\")") || src.contains("\"item.copy_ai\""));
     }
 }
+
+#[test]
+fn quarantined_article_copy_for_agent_hides_raw_content_path_and_prompts_recapture() {
+    let dir = TempDir::new().unwrap();
+    let lib_root = dir.path().join("隔离图库");
+    let backend = Fullfold::open(&lib_root).unwrap();
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://www.xiaohongshu.com/explore/6b2a736d000000000902d745".into(),
+            title: "隔离旧剪藏".into(),
+            ..Default::default()
+        },
+        article: Some(CaptureArticle {
+            markdown: "# 隔离旧剪藏\n\nSECRET_COPY_FOR_AI\n".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let article_id = backend
+        .save_capture(&payload, &mut |_| {})
+        .unwrap()
+        .items[0]
+        .clone();
+    let item = backend.item(&article_id).unwrap();
+    let library = library_ref_with_default(&lib_root, Some(&lib_root));
+    let quarantined = item_ref_from_detail(
+        &item,
+        false,
+        Some(fullfold_core::QuarantineReason::OpaqueEncoding),
+    );
+    let text = format_item(&library, &quarantined);
+    assert!(text.contains("隔离旧剪藏"), "{text}");
+    assert!(text.contains(&article_id), "{text}");
+    assert!(text.contains("已隔离"), "{text}");
+    assert!(text.contains("opaque_encoding"), "{text}");
+    assert!(text.contains("旧剪藏含无法安全解析内容已隔离，请重新剪藏该页面，原件保留未改"), "{text}");
+    assert!(!text.contains("content.md"), "隔离引用不得给出原始正文路径：{text}");
+    assert!(!text.contains("正文: "), "{text}");
+    assert!(!text.contains("fullfold-cli read"), "隔离引用不得引导直接读 raw：{text}");
+    assert!(!text.contains("SECRET_COPY_FOR_AI"), "{text}");
+
+    // 同一详情条目未隔离时仍保留安全文章引用格式。
+    let safe_text = format_item(&library, &item_ref_from_detail(&item, false, None));
+    assert!(safe_text.contains("正文: "), "{safe_text}");
+    assert!(safe_text.contains("content.md"), "{safe_text}");
+    assert!(safe_text.contains("读取全文与全部批注"), "{safe_text}");
+
+    // App 复制动作确实把隔离原因传入引用，并给详情/选区两条入口都加隔离字段。
+    let actions = include_str!("../../src/app/copy_for_ai_actions.rs");
+    assert!(actions.contains("clip.item") && actions.contains(".map(|item| (item, clip.quarantine))"));
+    assert!(actions.contains("let item_ref = item_ref_from_detail(&item, false, quarantine);"));
+    assert!(actions.contains("item_ref.quarantine = self.copy_ai_quarantine_reason(&item.id, item.kind);"));
+}

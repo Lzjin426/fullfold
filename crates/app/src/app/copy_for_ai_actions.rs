@@ -7,9 +7,30 @@ use crate::copy_for_ai::{
     read_only_ref_from_summary, CopyAiSummary,
 };
 use crate::*;
+use fullfold_core::Backend;
 use fullfold_core::ai_ref::{AiItemRef, AiLibraryRef, AiReadOnlyImageRef};
 
 impl AppView {
+    fn copy_ai_quarantine_reason(
+        &self,
+        id: &str,
+        kind: ItemKind,
+    ) -> Option<fullfold_core::QuarantineReason> {
+        if kind != ItemKind::Article {
+            return None;
+        }
+        let backend = self
+            .bg
+            .shared_backend
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())?;
+        backend
+            .article(&id.to_string())
+            .ok()
+            .and_then(|doc| doc.quarantine)
+    }
+
     fn ai_library(&self) -> Option<AiLibraryRef> {
         self.lib.as_ref().map(|lib| library_ref(&lib.root))
     }
@@ -118,7 +139,8 @@ impl AppView {
                     continue;
                 }
                 let Some(library) = library.as_ref() else { continue };
-                let item_ref = item_ref_from_summary(&item, trashed);
+                let mut item_ref = item_ref_from_summary(&item, trashed);
+                item_ref.quarantine = self.copy_ai_quarantine_reason(&item.id, item.kind);
                 summary.add_internal(item.kind);
                 blocks.push(format_item(library, &item_ref));
                 continue;
@@ -126,7 +148,8 @@ impl AppView {
             // 详情接口已取回完整条目但列表还未刷新时兜底。
             if let Some(item) = self.collection.sel_items.iter().find(|item| &item.id == id).cloned() {
                 let Some(library) = library.as_ref() else { continue };
-                let item_ref = item_ref_from_detail(&item, trashed);
+                let quarantine = self.copy_ai_quarantine_reason(&item.id, item.kind);
+                let item_ref = item_ref_from_detail(&item, trashed, quarantine);
                 summary.add_internal(item.kind);
                 blocks.push(format_item(library, &item_ref));
             }
@@ -137,11 +160,11 @@ impl AppView {
 
     /// 剪藏阅读器当前文章（`…` 菜单与阅读器快捷键）。
     pub(crate) fn copy_ai_clip(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self
-            .clip_reader
-            .as_ref()
-            .and_then(|clip| clip.item.clone())
-        else {
+        let Some((item, quarantine)) = self.clip_reader.as_ref().and_then(|clip| {
+            clip.item
+                .clone()
+                .map(|item| (item, clip.quarantine))
+        }) else {
             self.show_notice(crate::i18n::t("条目还在加载，稍后再试").into());
             cx.notify();
             return;
@@ -149,7 +172,7 @@ impl AppView {
         let Some(library) = self.ai_library_or_notice(cx) else {
             return;
         };
-        let item_ref = item_ref_from_detail(&item, false);
+        let item_ref = item_ref_from_detail(&item, false, quarantine);
         let text = format_item(&library, &item_ref);
         let mut summary = CopyAiSummary::default();
         summary.add_internal(item.kind);
