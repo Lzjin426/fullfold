@@ -357,7 +357,10 @@ impl AppView {
             if clip.view_mode == mode {
                 return;
             }
-            if mode == ReaderViewMode::Snapshot && clip.snapshot.is_none() {
+            if mode == ReaderViewMode::Snapshot
+                && clip.snapshot.is_none()
+                && !clip.snapshot_available
+            {
                 return;
             }
         }
@@ -409,6 +412,7 @@ impl AppView {
         if let Some(frac) = restore_clean_frac {
             self.apply_clean_scroll_fraction(frac, cx);
         }
+        self.ensure_reader_snapshot();
         if self
             .clip_reader
             .as_ref()

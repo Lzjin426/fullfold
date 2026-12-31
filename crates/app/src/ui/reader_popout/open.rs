@@ -563,9 +563,10 @@ mod native {
             if prefer_snapshot
                 && let Some(clip) = &mut self.clip_reader
                 && clip.id == id
-                && clip.snapshot.is_some()
+                && (clip.snapshot.is_some() || clip.snapshot_available)
             {
                 clip.view_mode = crate::ui::reader_pane::ReaderViewMode::Snapshot;
+                self.ensure_reader_snapshot();
             }
             if let Some(pop) = &mut self.reader_popout
                 && pop.key == reader_popout_key(id)

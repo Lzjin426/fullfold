@@ -25,6 +25,10 @@ fn nav_name(nav: &crate::NavSel) -> &'static str {
     }
 }
 
+fn clip_and_quarantine_name(clip: Option<&crate::ui::reader_pane::ClipReaderState>) -> Option<&'static str> {
+    clip.and_then(|clip| clip.quarantine).map(|reason| reason.as_str())
+}
+
 fn snapshot_state_name(state: &crate::snapshot_webview::SnapshotState) -> String {
     use crate::snapshot_webview::SnapshotState;
     match state {
@@ -226,7 +230,10 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         })),
         "reader_scroll_top": clip.and_then(|c| c.last_scroll_top),
         "last_opened_url": super::last_opened_url(),
-        "reader_has_snapshot": clip.map(|c| c.snapshot.is_some()).unwrap_or(false),
+        "reader_has_snapshot": clip
+            .map(|c| c.snapshot.is_some() || c.snapshot_available)
+            .unwrap_or(false),
+        "reader_quarantine": clip_and_quarantine_name(clip),
         "reader_view": clip.map(|c| match c.view_mode {
             crate::ui::reader_pane::ReaderViewMode::Clean => "clean",
             crate::ui::reader_pane::ReaderViewMode::Snapshot => "snapshot",

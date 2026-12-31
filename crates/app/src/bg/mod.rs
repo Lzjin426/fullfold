@@ -56,6 +56,7 @@ mod apple_worker;
 mod quiet_export_ops;
 mod external_registry_ops;
 mod desktop_ops;
+mod reader_ops;
 mod storage_usage_ops;
 #[cfg(not(target_family = "wasm"))] mod translation_ops;
 mod translation_types; pub use translation_types::{TranslationRunRequest, TranslationRunSummary};
@@ -246,7 +247,10 @@ impl Worker {
             job @ Job::Export { .. } => self.run_desktop_ops(job),
             job @ Job::ArticleMeta(..) => self.run_desktop_ops(job),
             job @ Job::ArticleDoc(..) => self.run_desktop_ops(job),
-            job @ Job::ArticleFull(..) => self.run_desktop_ops(job),
+            job @ (Job::ArticleFull(..)
+            | Job::ArticleFullRequest { .. }
+            | Job::ArticleSnapshot(..)
+            | Job::ArticleSnapshotRequest { .. }) => self.run_desktop_ops(job),
             job @ (Job::ArticleImageStatuses { .. }
             | Job::AdoptArticleImage { .. }
             | Job::SaveArticleImageCopy { .. }
@@ -376,6 +380,36 @@ fn thumb_hint_source(backend: &SharedBackend, id: &ItemId) -> Option<(PathBuf, S
     Some((info.root, info.id, source))
 }
 
+/// 阅读器最新请求信箱：切换/重试只让最新一代 ArticleFull 与快照校验出队执行。
+#[derive(Default)]
+struct ReaderRequestState {
+    article_seq: u64,
+    latest_article: Option<(u64, ItemId)>,
+    snapshot_seq: u64,
+    latest_snapshot: Option<(u64, ItemId)>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn reader_job_is_stale(job: &Job, requests: &Mutex<ReaderRequestState>) -> bool {
+    match job {
+        Job::ArticleFullRequest { id, generation } => {
+            let state = requests.lock().unwrap_or_else(|error| error.into_inner());
+            state
+                .latest_article
+                .as_ref()
+                .is_none_or(|(latest_gen, latest_id)| latest_gen != generation || latest_id != id)
+        }
+        Job::ArticleSnapshotRequest { id, generation } => {
+            let state = requests.lock().unwrap_or_else(|error| error.into_inner());
+            state
+                .latest_snapshot
+                .as_ref()
+                .is_none_or(|(latest_gen, latest_id)| latest_gen != generation || latest_id != id)
+        }
+        _ => false,
+    }
+}
+
 /// 后台执行器：桌面端是常驻后台线程，网页端是主线程内的同步执行器。
 #[cfg(not(target_family = "wasm"))]
 pub struct Bg {
@@ -386,6 +420,7 @@ pub struct Bg {
     pub pending: Arc<AtomicUsize>,
     pub shared_backend: Arc<Mutex<Option<SharedBackend>>>,
     pub root: Option<PathBuf>,
+    reader_requests: Arc<Mutex<ReaderRequestState>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -413,6 +448,8 @@ impl Bg {
         let shared_backend: Arc<Mutex<Option<SharedBackend>>> =
             Arc::new(Mutex::new(initial.clone()));
         let shared2 = shared_backend.clone();
+        let reader_requests = Arc::new(Mutex::new(ReaderRequestState::default()));
+        let reader_requests2 = reader_requests.clone();
         let apple_pool = apple_worker::ApplePool::new(
             msg_tx.clone(),
             shared_backend.clone(),
@@ -437,6 +474,10 @@ impl Bg {
                         worker.apple.submit(job);
                         continue;
                     }
+                    if reader_job_is_stale(&job, &reader_requests2) {
+                        pending2.fetch_sub(1, Ordering::Relaxed);
+                        continue;
+                    }
                     worker.run(job);
                     pending2.fetch_sub(1, Ordering::Relaxed);
                 }
@@ -449,6 +490,35 @@ impl Bg {
             pending,
             shared_backend,
             root: None,
+            reader_requests,
+        }
+    }
+
+    fn prepare_reader_job(&self, job: Job) -> Job {
+        match job {
+            Job::ArticleFull(id) => {
+                let mut state = self
+                    .reader_requests
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                state.article_seq = state.article_seq.wrapping_add(1);
+                let generation = state.article_seq;
+                state.latest_article = Some((generation, id.clone()));
+                // 切条目即作废旧条目的待校验快照请求。
+                state.latest_snapshot = None;
+                Job::ArticleFullRequest { id, generation }
+            }
+            Job::ArticleSnapshot(id) => {
+                let mut state = self
+                    .reader_requests
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                state.snapshot_seq = state.snapshot_seq.wrapping_add(1);
+                let generation = state.snapshot_seq;
+                state.latest_snapshot = Some((generation, id.clone()));
+                Job::ArticleSnapshotRequest { id, generation }
+            }
+            other => other,
         }
     }
 
@@ -456,6 +526,7 @@ impl Bg {
         #[cfg(feature = "devtools")]
         DEVTOOLS_JOB_SUBMISSIONS.fetch_add(1, Ordering::Relaxed);
         self.pending.fetch_add(1, Ordering::Relaxed);
+        let job = self.prepare_reader_job(job);
         let _ = self.tx.send(job);
     }
 
@@ -631,5 +702,34 @@ mod tests {
             cookies: Vec::new(),
             force: false,
         }));
+    }
+
+    #[test]
+    fn reader_requests_coalesce_stale_articles_and_snapshot_generations() {
+        let bg = Bg::start();
+        let first = bg.prepare_reader_job(Job::ArticleFull("item-a".into()));
+        let duplicate = bg.prepare_reader_job(Job::ArticleFull("item-a".into()));
+        let latest = bg.prepare_reader_job(Job::ArticleFull("item-b".into()));
+        assert!(matches!(first, Job::ArticleFullRequest { .. }));
+        assert!(
+            reader_job_is_stale(&first, &bg.reader_requests),
+            "旧代次 ArticleFull 必须被跳过"
+        );
+        assert!(
+            reader_job_is_stale(&duplicate, &bg.reader_requests),
+            "同 id 重复任务被更新代次合并"
+        );
+        assert!(
+            !reader_job_is_stale(&latest, &bg.reader_requests),
+            "最新选择的 ArticleFull 必须执行"
+        );
+        let snapshot = bg.prepare_reader_job(Job::ArticleSnapshot("item-b".into()));
+        assert!(!reader_job_is_stale(&snapshot, &bg.reader_requests));
+        let switched = bg.prepare_reader_job(Job::ArticleFull("item-c".into()));
+        assert!(
+            reader_job_is_stale(&snapshot, &bg.reader_requests),
+            "切换条目后旧条目的快照校验任务必须作废"
+        );
+        assert!(!reader_job_is_stale(&switched, &bg.reader_requests));
     }
 }

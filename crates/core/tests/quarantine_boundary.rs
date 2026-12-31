@@ -625,7 +625,12 @@ fn legacy_safe_ordinary_record_still_cleans_and_displays_normally() {
     let reading = lib.article_reading(&id).unwrap();
     assert!(reading.quarantine.is_none(), "可解析旧记录不应隔离");
     assert_eq!(reading.markdown.as_deref(), Some(md.as_str()));
-    assert_eq!(reading.snapshot, doc.html_path);
+    assert!(reading.snapshot.is_none(), "未按需校验前不应提前暴露快照路径");
+    assert!(reading.snapshot_available);
+    assert_eq!(
+        lib.article_snapshot(&id).unwrap().snapshot,
+        doc.html_path
+    );
     let quiet = lib.export_quiet_markdown(&id, false).unwrap();
     assert!(quiet.quarantine.is_none());
     assert!(quiet.markdown.contains("旧安全正文"));

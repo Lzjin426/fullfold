@@ -201,10 +201,15 @@ pub enum Msg {
         dir: Option<PathBuf>,
         markdown: Option<std::result::Result<String, String>>,
         snapshot: Option<PathBuf>,
+        snapshot_available: bool,
         /// 旧剪藏公开内容无法安全解析时的隔离原因；安全时为 `None`。
         quarantine: Option<fullfold_core::QuarantineReason>,
         /// 视频条目附带可播放状态；非视频为 `None`。
         video: Option<ReaderVideoState>,
+    },
+    ArticleSnapshot {
+        id: ItemId,
+        result: std::result::Result<fullfold_core::ArticleSnapshot, String>,
     },
     ArticleImageStatuses {
         library_gen: u64,

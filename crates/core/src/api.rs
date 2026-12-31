@@ -1565,7 +1565,18 @@ pub struct ArticleReading {
     pub markdown: Option<String>,
     /// 已通过公开投影校验的 `files/snapshot.html` 绝对路径；无快照或隔离时为 `None`。
     pub snapshot: Option<PathBuf>,
+    /// 是否存在待按需校验的 `files/snapshot.html`（未校验前不暴露路径或原文）。
+    pub snapshot_available: bool,
     /// 旧剪藏公开内容无法安全解析时的隔离原因；安全时为 `None`。
+    pub quarantine: Option<QuarantineReason>,
+}
+
+/// 按需校验后的文章快照公开结果。
+#[derive(Debug, Clone)]
+pub struct ArticleSnapshot {
+    /// 已通过公开投影校验的 `files/snapshot.html` 绝对路径；无快照或隔离时为 `None`。
+    pub snapshot: Option<PathBuf>,
+    /// 快照公开内容无法安全解析时的隔离原因；安全时为 `None`。
     pub quarantine: Option<QuarantineReason>,
 }
 
@@ -2391,12 +2402,29 @@ pub trait Backend {
             return Ok(ArticleReading {
                 markdown: None,
                 snapshot: None,
+                snapshot_available: false,
                 quarantine: Some(reason),
             });
         }
         let markdown = self.article_markdown(id)?;
+        let snapshot_available = doc.html_path.is_some();
         Ok(ArticleReading {
             markdown: Some(markdown),
+            snapshot: doc.html_path,
+            snapshot_available,
+            quarantine: None,
+        })
+    }
+    /// 按需校验并返回文章快照公开路径（默认复用 `article` 的同步隔离校验）。
+    fn article_snapshot(&self, id: &ItemId) -> Result<ArticleSnapshot> {
+        let doc = self.article(id)?;
+        if let Some(reason) = doc.quarantine {
+            return Ok(ArticleSnapshot {
+                snapshot: None,
+                quarantine: Some(reason),
+            });
+        }
+        Ok(ArticleSnapshot {
             snapshot: doc.html_path,
             quarantine: None,
         })

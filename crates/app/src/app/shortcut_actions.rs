@@ -751,7 +751,7 @@ impl AppView {
         }
         let Some(clip) = &self.clip_reader else { return; };
         if clip.item.as_ref().is_none_or(|item| item.kind != ItemKind::Article)
-            || clip.snapshot.is_none()
+            || (clip.snapshot.is_none() && !clip.snapshot_available)
         {
             return;
         }
