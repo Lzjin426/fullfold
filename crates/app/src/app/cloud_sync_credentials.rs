@@ -9,10 +9,11 @@ use crate::state::cloud_credentials::{
 };
 use crate::state::cloud_sync::{
     CloudCredentialAction, CloudCredentialKind, CloudCredentialReason, CloudCredentialTask,
-    CloudSyncPrefs, save_prefs_for,
+    CloudSyncErrorCategory, CloudSyncPage, CloudSyncPrefs, save_prefs_for,
 };
 use crate::ui::settings_modal::SettingsTab;
 use crate::*;
+use crate::app::cloud_sync_actions::cloud_sync_now_ms;
 
 enum CredentialOutcome {
     Read(std::result::Result<Option<(String, Vec<u8>)>, CredentialFailure>),
@@ -152,11 +153,33 @@ impl AppView {
             return;
         };
         if profile.secure_store {
-            self.cloud_sync_disable_secure_store(info, cx);
+            self.cloud_sync.confirm_disable_secure = true;
         } else {
             self.cloud_sync_enable_secure_store(info, profile, cx);
         }
         cx.notify();
+    }
+
+    /// 供三选/重新连接直接调用：允许系统安全保存（不改自动同步意愿）。
+    pub(crate) fn cloud_sync_enable_secure_store_now(
+        &mut self,
+        info: LibraryInfo,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(profile) = self.cloud_sync.profile.clone() {
+            self.cloud_sync_enable_secure_store(info, profile, cx);
+        }
+    }
+
+    /// 供三选直接关闭保存：只删本机保存的凭据，本次连接与自动同步保持不变。
+    pub(crate) fn cloud_sync_disable_secure_store_now(
+        &mut self,
+        info: LibraryInfo,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cloud_sync.profile.is_some() {
+            self.cloud_sync_disable_secure_store(info, cx);
+        }
     }
 
     fn cloud_sync_enable_secure_store(
@@ -184,18 +207,41 @@ impl AppView {
         let service = Self::cloud_credential_service_from_profile(&profile);
         let Some(link) = self.cloud_credential_link_for(&info, service) else {
             self.cloud_sync.credential_error = Some(
-                crate::i18n::t("无法访问本机配置目录，不能写入系统安全存储；本次可继续手动同步。")
+                crate::i18n::t("无法访问本机配置目录，不能写入系统安全存储；本次可继续同步。")
                     .to_string(),
             );
+            if let Some(current) = self.cloud_sync.profile.as_mut() {
+                current.secure_store = false;
+                current.record_failure(
+                    CloudSyncErrorCategory::SecureStoreFailed,
+                    cloud_sync_now_ms(),
+                    None,
+                );
+            }
+            if let Some(current) = self.cloud_sync.profile.as_ref() {
+                save_prefs_for(&info, Some(current));
+            }
             return;
         };
         if encode_credential(&link, &target).is_err() {
             self.cloud_sync.credential_error = Some(save_failure_text(CredentialFailure::Invalid));
+            if let Some(current) = self.cloud_sync.profile.as_mut() {
+                current.secure_store = false;
+                current.record_failure(
+                    CloudSyncErrorCategory::SecureStoreFailed,
+                    cloud_sync_now_ms(),
+                    None,
+                );
+            }
+            if let Some(current) = self.cloud_sync.profile.as_ref() {
+                save_prefs_for(&info, Some(current));
+            }
             return;
         }
-        // 先记录用户授权并把自动同步保持在关闭状态，等系统写入成功后可手动开启自动同步。
+        // 记录用户授权；自动同步意愿保持不变（安全保存只影响重启后能否自动重连）。
         if let Some(current) = self.cloud_sync.profile.as_mut() {
             current.secure_store = true;
+            current.clear_failure();
         }
         save_prefs_for(&info, self.cloud_sync.profile.as_ref());
         self.cloud_sync.credential_generation =
@@ -229,7 +275,6 @@ impl AppView {
         let link = self.cloud_credential_link_for(&info, service);
         if let Some(current) = self.cloud_sync.profile.as_mut() {
             current.secure_store = false;
-            current.auto_sync = false;
         }
         save_prefs_for(&info, self.cloud_sync.profile.as_ref());
         self.cloud_sync.credential_generation =
@@ -237,11 +282,11 @@ impl AppView {
         self.cloud_sync.credential_saving = false;
         self.cloud_sync.credential_notice = None;
         self.cloud_sync.credential_error = None;
-        // 立即撤销自动同步会话，确保关闭开关后不再自动联网。
-        self.cloud_sync_push_session(false, cx);
         let Some(link) = link else {
             self.cloud_sync.credential_error = Some(delete_failure_text());
-            self.show_notice(crate::i18n::t("已关闭系统安全保存与自动同步").to_string());
+            self.show_notice(
+                crate::i18n::t("已关闭系统安全保存，未能定位本机保存的凭据").to_string(),
+            );
             return;
         };
         let Some(stamp) = self.cloud_sync_stamp() else {
@@ -257,7 +302,9 @@ impl AppView {
             generation,
             cx,
         );
-        self.show_notice(crate::i18n::t("已关闭系统安全保存与自动同步").to_string());
+        self.show_notice(
+            crate::i18n::t("已关闭系统安全保存并移除本机保存的凭据").to_string(),
+        );
     }
 
     /// 断开前按当前库与 profile 目标派生安全键（清空界面状态后仍能删除对应条目）。
@@ -438,6 +485,10 @@ impl AppView {
                         self.cloud_sync.mark_connected(target);
                         self.cloud_sync.credential_notice = None;
                         self.cloud_sync.credential_error = None;
+                        self.cloud_sync.page = CloudSyncPage::Connected;
+                        if let Some(profile) = self.cloud_sync.profile.as_mut() {
+                            profile.clear_failure();
+                        }
                         if let (Some(info), Some(profile)) = (
                             self.cloud_credential_library(),
                             self.cloud_sync.profile.as_ref(),
@@ -448,10 +499,10 @@ impl AppView {
                             .cloud_sync
                             .profile
                             .as_ref()
-                            .is_some_and(|profile| profile.auto_sync && profile.secure_store);
-                        if auto {
-                            self.cloud_sync_push_session(true, cx);
-                        }
+                            .is_some_and(|profile| profile.auto_sync);
+                        self.cloud_sync_push_session(auto, cx);
+                        self.cloud_sync_request_status(cx);
+                        self.cloud_sync_request_pending(cx);
                         if self.window_controls.settings_tab == Some(SettingsTab::CloudSync) {
                             if !self.cloud_sync.conflicts_loaded
                                 && !self.cloud_sync.conflicts_pending
@@ -497,12 +548,22 @@ impl AppView {
         self.cloud_sync.credential_restoring = false;
         self.cloud_sync.active_target = None;
         if let Some(profile) = self.cloud_sync.profile.as_mut() {
-            profile.secure_store = false;
-            profile.auto_sync = false;
+            // 安全保存与自动同步意愿都不因一次读取失败被隐式改掉；
+            // 只暂停本次会话连接，等重新输入凭据连接后恢复。
+            profile.record_failure(
+                CloudSyncErrorCategory::NeedsAuth,
+                cloud_sync_now_ms(),
+                None,
+            );
         }
         if let Some(info) = self.cloud_credential_library() {
             save_prefs_for(&info, self.cloud_sync.profile.as_ref());
         }
+        if self.cloud_sync.profile.is_some() {
+            self.cloud_sync.page = CloudSyncPage::Connected;
+        }
+        self.cloud_sync_request_status(cx);
+        self.cloud_sync_request_pending(cx);
         self.cloud_sync.credential_generation =
             self.cloud_sync.credential_generation.wrapping_add(1);
         self.cloud_sync.credential_notice = Some(message.clone());
@@ -559,15 +620,25 @@ impl AppView {
         match result {
             Ok(()) => {
                 self.cloud_sync.credential_error = None;
-                self.show_notice(
-                    crate::i18n::t("已允许系统安全保存；现在可以开启自动同步").to_string(),
-                );
+                if let Some(profile) = self.cloud_sync.profile.as_mut() {
+                    if profile.last_error == Some(CloudSyncErrorCategory::SecureStoreFailed) {
+                        profile.clear_failure();
+                    }
+                }
+                if let Some(info) = self.cloud_credential_library() {
+                    save_prefs_for(&info, self.cloud_sync.profile.as_ref());
+                }
+                self.show_notice(crate::i18n::t("系统安全保存已开启").to_string());
             }
             Err(failure) => {
                 let message = save_failure_text(failure);
                 if let Some(profile) = self.cloud_sync.profile.as_mut() {
                     profile.secure_store = false;
-                    profile.auto_sync = false;
+                    profile.record_failure(
+                        CloudSyncErrorCategory::SecureStoreFailed,
+                        cloud_sync_now_ms(),
+                        None,
+                    );
                 }
                 if let Some(info) = self.cloud_credential_library() {
                     save_prefs_for(&info, self.cloud_sync.profile.as_ref());
@@ -575,10 +646,33 @@ impl AppView {
                 self.cloud_sync.credential_generation =
                     self.cloud_sync.credential_generation.wrapping_add(1);
                 self.cloud_sync.credential_error = Some(message.clone());
-                self.cloud_sync_push_session(false, cx);
                 self.show_notice(message);
             }
         }
+    }
+
+    /// 重新填写凭据成功且原先开启系统安全保存：确认后更新为新凭据；服务目标变化时清理旧条目。
+    pub(crate) fn cloud_sync_finish_reconnect_secure_update(
+        &mut self,
+        old_profile: &Option<CloudSyncPrefs>,
+        target: &fullfold_core::CloudSyncTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(info) = self.cloud_credential_library() else {
+            return;
+        };
+        let Some(old) = old_profile.as_ref() else {
+            return;
+        };
+        let old_service = Self::cloud_credential_service_from_profile(old);
+        let new_service = CredentialService::from_target(target);
+        if old_service != new_service
+            && let Some(link) = self.cloud_credential_link_for(&info, old_service)
+            && let Some(stamp) = self.cloud_sync_stamp()
+        {
+            self.cloud_sync_queue_detached_delete(link.key, stamp, cx);
+        }
+        self.cloud_sync_enable_secure_store_now(info, cx);
     }
 
     fn cloud_sync_finish_delete(

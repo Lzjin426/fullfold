@@ -68,11 +68,12 @@ fn endpoint_and_service_normalization_are_canonical_and_isolated() {
         "HTTPS://DAV.EXAMPLE.TEST:443",
         "",
         "",
-        "",
+        "ignored-prefix",
         None,
     );
     assert_eq!(webdav_a, webdav_b);
-    assert!(webdav_a.bucket.is_empty() && webdav_a.prefix.is_empty());
+    assert!(webdav_a.bucket.is_empty());
+    assert_eq!(webdav_a.prefix, "ignored-prefix");
     let s3_a = CredentialService::new(
         CloudSyncProvider::S3,
         "https://s3.example.test/",

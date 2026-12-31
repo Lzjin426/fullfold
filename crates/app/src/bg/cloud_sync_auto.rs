@@ -87,18 +87,22 @@ pub(super) fn run_auto_once(
         return;
     }
 
-    let (result, retry, auth_failed) = match result {
+    let (result, retry, auth_failed, error_kind, retry_after_ms) = match result {
         Ok(summary) => {
             schedule.succeeded();
             if state.auto_change_version != start_version {
                 schedule.request_sync(now + timing.debounce);
             }
             let Some(summary) = summary else { return };
-            (Ok(summary), None, false)
+            (Ok(summary), None, false, None, None)
         }
         Err(fullfold_core::CoreError::Canceled) => return,
         Err(error) => {
             let auth_failed = error.cloud_sync_auth_failed();
+            let error_kind = Some(fullfold_core::classify_cloud_sync_error(&error));
+            let retry_after_ms = error
+                .cloud_sync_retry_after()
+                .map(|delay| delay.as_millis().min(u128::from(u64::MAX)) as u64);
             if auth_failed && let Some(session) = state.session.as_mut() {
                 session.auth_paused = true;
             }
@@ -109,14 +113,9 @@ pub(super) fn run_auto_once(
                     max_attempts: timing.max_auto_retries,
                     delay_ms: delay.as_millis().min(u128::from(u64::MAX)) as u64,
                 });
-            let denied = matches!(
-                &error,
-                fullfold_core::CoreError::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied
-            );
-            if retry_work == AutoWork::Probe && !denied {
-                return;
-            }
-            (Err(error.to_string()), retry, auth_failed)
+            // Probe 的非授权/离线失败也必须上报并进入可重试/错误状态，
+            // 不能静默吞掉让界面一直显示旧成功状态。
+            (Err(error.to_string()), retry, auth_failed, error_kind, retry_after_ms)
         }
     };
     let _ = tx.send(Msg::CloudSyncRunDone {
@@ -127,6 +126,8 @@ pub(super) fn run_auto_once(
         auto: true,
         retry,
         auth_failed,
+        error_kind,
+        retry_after_ms,
         result,
     });
 }

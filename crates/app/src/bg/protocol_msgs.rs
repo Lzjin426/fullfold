@@ -680,6 +680,45 @@ pub enum Msg {
         library_stamp: String,
         result: std::result::Result<(), String>,
     },
+    /// 只读检查目标目录/云端图库结果。
+    CloudSyncInspectDone {
+        request_id: u64,
+        library_stamp: String,
+        result: std::result::Result<
+            (
+                fullfold_core::CloudSyncTargetInspection,
+                fullfold_core::CloudSyncLocalSummary,
+            ),
+            String,
+        >,
+    },
+    /// 待上传/被隔离条目有限清单。
+    CloudSyncPendingDone {
+        request_id: u64,
+        library_stamp: String,
+        result: std::result::Result<fullfold_core::CloudSyncPendingList, String>,
+    },
+    /// 合并本机准备进度。
+    CloudSyncMergeProgress {
+        request_id: u64,
+        library_stamp: String,
+        progress: fullfold_core::CloudSyncMergeProgress,
+    },
+    /// 合并预览完成（暂存合并库在 dest_root）。
+    CloudSyncMergePreviewDone {
+        request_id: u64,
+        library_stamp: String,
+        dest_root: PathBuf,
+        dest_name: String,
+        result: std::result::Result<fullfold_core::CloudSyncMergePreview, String>,
+    },
+    /// 合并本机准备完成（仍未上传云端）。
+    CloudSyncMergeApplyDone {
+        request_id: u64,
+        library_stamp: String,
+        dest_root: PathBuf,
+        result: std::result::Result<fullfold_core::CloudSyncMergeResult, String>,
+    },
     /// 云同步阶段进度（自动同步的 `request_id` 为 `None`）。
     CloudSyncProgress {
         library_stamp: String,
@@ -696,6 +735,8 @@ pub enum Msg {
         auto: bool,
         retry: Option<crate::state::cloud_sync::CloudSyncRetryInfo>,
         auth_failed: bool,
+        error_kind: Option<fullfold_core::CloudSyncErrorKind>,
+        retry_after_ms: Option<u64>,
         result: std::result::Result<fullfold_core::CloudSyncSummary, String>,
     },
     /// 云同步冲突原稿列表读取完成。

@@ -609,7 +609,64 @@ fn validate_list_prefix(prefix: &str) -> Result<()> {
     Ok(())
 }
 
+/// S3 目标前缀的只读检查结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum S3DirectoryState {
+    /// 前缀下没有任何对象。
+    Empty,
+    /// 前缀下已有对象（可能包含库头或其他占用对象）。
+    NonEmpty,
+}
+
 impl S3Storage {
+    /// 只读检查配置前缀下是否已有对象；不会创建任何对象或桶。
+    pub(crate) fn inspect_prefix(&self) -> Result<S3DirectoryState> {
+        self.list_prefix("")?;
+        // 同时检查与配置前缀同名（无尾斜杠）的对象，避免把“文件占用”当成空前缀。
+        let mut params: Vec<(&str, &str)> = vec![
+            ("list-type", "2"),
+            ("prefix", self.endpoint.prefix.as_str()),
+            ("max-keys", "1"),
+        ];
+        let response = self.execute(&RequestSpec {
+            method: "GET",
+            path: self.endpoint.bucket_path(),
+            query: &params,
+            body: &[],
+            headers: &[],
+            max_body: MAX_XML_BYTES,
+            error_body_limit: ERROR_BODY_MAX_BYTES,
+            retry_transport: true,
+        })?;
+        params.clear();
+        let _ = params;
+        if response.status == 404 {
+            let code = error_code(&response);
+            if code.is_none() || code.as_deref() == Some("NoSuchBucket") {
+                return Err(Fault::BucketNotFound.into_core());
+            }
+        }
+        if !is_complete_read_status(response.status) {
+            if is_2xx(response.status) {
+                return Err(Fault::Protocol(
+                    "列举只接受 HTTP 200，收到不完整响应".to_string(),
+                )
+                .into_core());
+            }
+            return Err(classify_response(&response).into_core());
+        }
+        let page = xml::parse_list_page(&response.body)?;
+        if !page.keys.is_empty() {
+            return Ok(S3DirectoryState::NonEmpty);
+        }
+        // 已有 library.json 或任意子对象也说明前缀非空；上面 list_prefix 已检查子对象，
+        // 但空列表时再只读一次库头避免测试桩只支持 header 的情况。
+        if self.get_object("library.json")?.is_some() {
+            return Ok(S3DirectoryState::NonEmpty);
+        }
+        Ok(S3DirectoryState::Empty)
+    }
+
     /// 校验配置并构造后端。
     ///
     /// 默认使用 HTTPS，仅本机回环端点允许 `http://`；回环端点强制直连，

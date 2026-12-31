@@ -34,6 +34,7 @@ struct SharedState {
     session: Option<SessionState>,
     auto_change_version: u64,
     active: Option<ActiveTask>,
+    merge_cancel_pending: bool,
 }
 
 impl SharedState {
@@ -91,6 +92,7 @@ impl CloudSyncShared {
                 session: None,
                 auto_change_version: 0,
                 active: None,
+                merge_cancel_pending: false,
             }),
             task_seq: AtomicU64::new(1),
             shutdown: AtomicBool::new(false),
@@ -171,6 +173,31 @@ enum CloudSyncCommand {
         library_stamp: String,
         item_id: ItemId,
         title: String,
+    },
+    Inspect {
+        request_id: u64,
+        library_stamp: String,
+        target: CloudSyncTarget,
+    },
+    Pending {
+        request_id: u64,
+        library_stamp: String,
+        limit: usize,
+    },
+    MergePreview {
+        request_id: u64,
+        library_stamp: String,
+        target: CloudSyncTarget,
+        dest_root: std::path::PathBuf,
+        dest_name: String,
+    },
+    MergeApply {
+        request_id: u64,
+        library_stamp: String,
+        dest_root: std::path::PathBuf,
+    },
+    MergeDiscard {
+        dest_root: std::path::PathBuf,
     },
     Shutdown,
 }
@@ -262,6 +289,64 @@ impl CloudSyncRuntime {
                             action,
                             target,
                         }));
+                    }
+                    CloudJob::Inspect {
+                        request_id,
+                        library_stamp,
+                        target,
+                    } => {
+                        self.send(CloudSyncCommand::Inspect {
+                            request_id,
+                            library_stamp,
+                            target,
+                        });
+                    }
+                    CloudJob::Pending {
+                        request_id,
+                        library_stamp,
+                        limit,
+                    } => {
+                        self.send(CloudSyncCommand::Pending {
+                            request_id,
+                            library_stamp,
+                            limit,
+                        });
+                    }
+                    CloudJob::MergePreview {
+                        request_id,
+                        library_stamp,
+                        target,
+                        dest_root,
+                        dest_name,
+                    } => {
+                        self.send(CloudSyncCommand::MergePreview {
+                            request_id,
+                            library_stamp,
+                            target,
+                            dest_root,
+                            dest_name,
+                        });
+                    }
+                    CloudJob::MergeApply {
+                        request_id,
+                        library_stamp,
+                        dest_root,
+                    } => {
+                        self.send(CloudSyncCommand::MergeApply {
+                            request_id,
+                            library_stamp,
+                            dest_root,
+                        });
+                    }
+                    CloudJob::MergeCancel => {
+                        let mut state = self.shared.state();
+                        state.merge_cancel_pending = true;
+                        if let Some(task) = state.active.as_ref() {
+                            task.cancel.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    CloudJob::MergeDiscard { dest_root } => {
+                        self.send(CloudSyncCommand::MergeDiscard { dest_root });
                     }
                     CloudJob::Conflicts {
                         request_id,
@@ -521,6 +606,134 @@ fn handle_command(
             }
             run_manual(run, tx, shared, schedule, now);
         }
+        CloudSyncCommand::Inspect {
+            request_id,
+            library_stamp,
+            target,
+        } => {
+            let Some(backend) = shared.snapshot_backend(&library_stamp) else {
+                return;
+            };
+            let result = (|| -> std::result::Result<_, String> {
+                let inspection = backend
+                    .cloud_sync_inspect(&target)
+                    .map_err(|error| error.to_string())?;
+                let local = backend
+                    .cloud_sync_local_summary()
+                    .map_err(|error| error.to_string())?;
+                Ok((inspection, local))
+            })();
+            let _ = tx.send(Msg::CloudSyncInspectDone {
+                request_id,
+                library_stamp,
+                result,
+            });
+        }
+        CloudSyncCommand::Pending {
+            request_id,
+            library_stamp,
+            limit,
+        } => {
+            let Some(backend) = shared.snapshot_backend(&library_stamp) else {
+                return;
+            };
+            let result = backend
+                .cloud_sync_pending_items(limit)
+                .map_err(|error| error.to_string());
+            let _ = tx.send(Msg::CloudSyncPendingDone {
+                request_id,
+                library_stamp,
+                result,
+            });
+        }
+        CloudSyncCommand::MergePreview {
+            request_id,
+            library_stamp,
+            target,
+            dest_root,
+            dest_name,
+        } => {
+            let (backend, task_id, cancel, pre_cancel) = {
+                let mut state = shared.state();
+                if state.stamp != library_stamp {
+                    return;
+                }
+                let Some(backend) = state.backend.clone() else {
+                    return;
+                };
+                let pre_cancel = state.merge_cancel_pending;
+                let Some((task_id, cancel)) = shared.begin_task(&mut state, false, false) else {
+                    return;
+                };
+                state.merge_cancel_pending = false;
+                (backend, task_id, cancel, pre_cancel)
+            };
+            if pre_cancel {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            let mut on_progress = |progress: fullfold_core::CloudSyncMergeProgress| {
+                let _ = tx.send(Msg::CloudSyncMergeProgress {
+                    request_id,
+                    library_stamp: library_stamp.clone(),
+                    progress,
+                });
+            };
+            let result = backend
+                .cloud_sync_merge_preview(&target, &dest_root, &dest_name, &cancel, &mut on_progress)
+                .map_err(|error| error.to_string());
+            shared.finish_task(task_id);
+            let _ = tx.send(Msg::CloudSyncMergePreviewDone {
+                request_id,
+                library_stamp,
+                dest_root,
+                dest_name,
+                result,
+            });
+        }
+        CloudSyncCommand::MergeApply {
+            request_id,
+            library_stamp,
+            dest_root,
+        } => {
+            let (backend, task_id, cancel, pre_cancel) = {
+                let mut state = shared.state();
+                if state.stamp != library_stamp {
+                    return;
+                }
+                let Some(backend) = state.backend.clone() else {
+                    return;
+                };
+                let pre_cancel = state.merge_cancel_pending;
+                let Some((task_id, cancel)) = shared.begin_task(&mut state, false, false) else {
+                    return;
+                };
+                state.merge_cancel_pending = false;
+                (backend, task_id, cancel, pre_cancel)
+            };
+            if pre_cancel {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            let mut on_progress = |progress: fullfold_core::CloudSyncMergeProgress| {
+                let _ = tx.send(Msg::CloudSyncMergeProgress {
+                    request_id,
+                    library_stamp: library_stamp.clone(),
+                    progress,
+                });
+            };
+            let result = backend
+                .cloud_sync_merge_apply(&dest_root, &cancel, &mut on_progress)
+                .map_err(|error| error.to_string());
+            shared.finish_task(task_id);
+            let _ = tx.send(Msg::CloudSyncMergeApplyDone {
+                request_id,
+                library_stamp,
+                dest_root,
+                result,
+            });
+        }
+        CloudSyncCommand::MergeDiscard { dest_root } => {
+            let _ = fullfold_core::sync::merge_join::discard_merge_staging(&dest_root);
+        }
         CloudSyncCommand::Conflicts {
             request_id,
             library_stamp,
@@ -643,6 +856,15 @@ fn run_manual(
         }
     }
     let auth_failed = result.as_ref().is_err_and(|error| error.cloud_sync_auth_failed());
+    let error_kind = result
+        .as_ref()
+        .err()
+        .map(fullfold_core::classify_cloud_sync_error);
+    let retry_after_ms = result
+        .as_ref()
+        .err()
+        .and_then(|error| error.cloud_sync_retry_after())
+        .map(|delay| delay.as_millis().min(u128::from(u64::MAX)) as u64);
     let result = result.map_err(|error| error.to_string());
     shared.finish_task(task_id);
     let library_id = backend.info().id;
@@ -667,6 +889,8 @@ fn run_manual(
             auto: false,
             retry: None,
             auth_failed,
+            error_kind,
+            retry_after_ms,
             result,
         });
     }

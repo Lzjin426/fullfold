@@ -17,6 +17,36 @@ pub enum CloudJob {
         library_stamp: String,
         target: CloudSyncTarget,
     },
+    /// 只读检查目标目录/云端库头与本机图库摘要。
+    Inspect {
+        request_id: u64,
+        library_stamp: String,
+        target: CloudSyncTarget,
+    },
+    /// 读取有限条待上传/被隔离条目。
+    Pending {
+        request_id: u64,
+        library_stamp: String,
+        limit: usize,
+    },
+    /// 非空库合并：在指定位置新建暂存合并库、下载云端并生成预览（不写云端）。
+    MergePreview {
+        request_id: u64,
+        library_stamp: String,
+        target: CloudSyncTarget,
+        dest_root: PathBuf,
+        dest_name: String,
+    },
+    /// 非空库合并：本机导入原库内容到暂存合并库（仍不写云端）。
+    MergeApply {
+        request_id: u64,
+        library_stamp: String,
+        dest_root: PathBuf,
+    },
+    /// 取消正在进行的合并预览/准备。
+    MergeCancel,
+    /// 丢弃已生成但未采用的合并预览暂存图库。
+    MergeDiscard { dest_root: PathBuf },
     /// 创建/加入/立即同步/重试隔离项。
     Run {
         request_id: u64,

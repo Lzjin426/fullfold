@@ -17,6 +17,7 @@ mod hooks;
 pub(crate) mod install;
 mod lock;
 mod merge;
+pub mod merge_join;
 mod protocol;
 mod purged;
 pub mod s3;
@@ -50,5 +51,7 @@ pub(crate) use hooks::{
     record_updated, recover_dirty,
 };
 pub(crate) use install::open_existing_store;
-pub(crate) use protocol::{apply_tag_delta, validate_attachment_path};
+pub(crate) use protocol::{
+    apply_tag_delta, validate_attachment_path, validate_library_id, LIBRARY_ITEM_ID, PURGE_ITEM_ID,
+};
 pub(crate) use state::{TitleConflictCandidate, read_conflict_candidates};

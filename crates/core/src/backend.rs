@@ -12,8 +12,11 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::api::{
-    CacheUsage, CloudSyncAction, CloudSyncConflict, CloudSyncConflictKind, CloudSyncProgress,
-    CloudSyncProvider, CloudSyncStatus, CloudSyncSummary, CloudSyncTarget, DiskSpaceReport,
+    CacheUsage, CloudSyncAction, CloudSyncConflict, CloudSyncConflictKind, CloudSyncDirectoryState,
+    CloudSyncLocalSummary, CloudSyncMergePreview, CloudSyncMergeProgress, CloudSyncMergeResult,
+    CloudSyncPendingItem, CloudSyncPendingKind, CloudSyncPendingList, CloudSyncPendingState,
+    CloudSyncProgress, CloudSyncProvider, CloudSyncStatus, CloudSyncSummary, CloudSyncTarget,
+    CloudSyncTargetInspection, DiskSpaceReport,
     SafeCleanOutcome, VideoReleaseOutcome, VideoReleaseTarget,
     AnnotationHit, ArticleDoc, Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
     Counts, DeleteOutcome, Exif, Filter, ItemOpOutcome, Folder, FolderHit, FolderId, ImportProgress, ImportReport, ImportSource, Item,
@@ -2775,7 +2778,54 @@ impl Backend for Fullfold {
                 "只读资料库不能配置云同步".to_string(),
             ));
         }
-        build_cloud_sync_storage(target)?.test_connection()
+        match target.provider {
+            CloudSyncProvider::WebDav => build_webdav_base_storage(target)?.test_connection(),
+            CloudSyncProvider::S3 => build_cloud_sync_storage(target)?.test_connection(),
+        }
+    }
+
+    fn cloud_sync_inspect(&self, target: &CloudSyncTarget) -> Result<CloudSyncTargetInspection> {
+        if self.read_only {
+            return Err(CoreError::Unsupported(
+                "只读资料库不能检查云端图库".to_string(),
+            ));
+        }
+        let storage = build_cloud_sync_storage(target)?;
+        inspect_cloud_target(&storage)
+    }
+
+    fn cloud_sync_local_summary(&self) -> Result<CloudSyncLocalSummary> {
+        if self.read_only {
+            return Ok(CloudSyncLocalSummary::default());
+        }
+        let scanned = crate::index::scan(self.root());
+        if scanned.failed > 0 {
+            return Err(CoreError::Corrupt(format!(
+                "读取本机图库摘要时发现 {} 个条目无法读取",
+                scanned.failed
+            )));
+        }
+        let mut active_items = 0usize;
+        let mut trashed_items = 0usize;
+        for entry in scanned.items {
+            if entry.item.deleted_at.is_some() || entry.trashed {
+                trashed_items += 1;
+            } else {
+                active_items += 1;
+            }
+        }
+        Ok(CloudSyncLocalSummary {
+            active_items,
+            trashed_items,
+            has_config: !self.library_config_is_empty()?,
+        })
+    }
+
+    fn cloud_sync_pending_items(&self, limit: usize) -> Result<CloudSyncPendingList> {
+        if self.read_only {
+            return Ok(CloudSyncPendingList::default());
+        }
+        read_cloud_pending_list(self, limit.clamp(1, 200))
     }
 
     fn cloud_sync_probe(&self, target: &CloudSyncTarget, cancel: &std::sync::Arc<AtomicBool>) -> Result<bool> {
@@ -2783,6 +2833,10 @@ impl Backend for Fullfold {
             return Ok(false);
         }
         check_cloud_sync_cancel(cancel)?;
+        let status = self.sync_status()?;
+        if status.pending_changes > status.blocked_changes {
+            return Ok(true);
+        }
         let storage = build_cloud_sync_storage(target)?.for_probe(cancel.clone());
         self.sync_has_remote_changes(&CanceledStorage {
             inner: &storage,
@@ -2804,6 +2858,9 @@ impl Backend for Fullfold {
         }
         check_cloud_sync_cancel(cancel)?;
         let storage = build_cloud_sync_storage(target)?;
+        if action == CloudSyncAction::Create {
+            prepare_cloud_create_target(&storage)?;
+        }
         let guarded = CanceledStorage {
             inner: &storage,
             cancel,
@@ -2845,6 +2902,37 @@ impl Backend for Fullfold {
         Backend::patch(self, item_id, &patch)
     }
 
+    fn cloud_sync_merge_preview(
+        &self,
+        target: &CloudSyncTarget,
+        dest_root: &std::path::Path,
+        dest_name: &str,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(CloudSyncMergeProgress),
+    ) -> Result<CloudSyncMergePreview> {
+        if self.read_only {
+            return Err(CoreError::Unsupported(
+                "只读资料库不能合并到云端图库".to_string(),
+            ));
+        }
+        let storage = build_cloud_sync_storage(target)?;
+        self.cloud_sync_merge_preview_with_storage(&storage, dest_root, dest_name, cancel, progress)
+    }
+
+    fn cloud_sync_merge_apply(
+        &self,
+        dest_root: &std::path::Path,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(CloudSyncMergeProgress),
+    ) -> Result<CloudSyncMergeResult> {
+        if self.read_only {
+            return Err(CoreError::Unsupported(
+                "只读资料库不能合并到云端图库".to_string(),
+            ));
+        }
+        crate::sync::merge_join::merge_apply(self, dest_root, cancel, progress)
+    }
+
     fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()> {
         let guard = self.write_guard()?;
         let scanned = index::scan(&self.root);
@@ -2879,7 +2967,7 @@ impl Backend for Fullfold {
 
 const MAX_CLOUD_SYNC_PUSH_BATCHES: usize = 10_000;
 
-enum CloudSyncStorage {
+pub(crate) enum CloudSyncStorage {
     WebDav(WebDavStorage),
     S3(S3Storage),
 }
@@ -2896,6 +2984,259 @@ impl CloudSyncStorage {
         match self {
             Self::WebDav(storage) => storage.test_connection(),
             Self::S3(storage) => storage.test_connection(),
+        }
+    }
+
+    fn inspect_directory(&self) -> Result<CloudSyncDirectoryState> {
+        match self {
+            Self::WebDav(storage) => match storage.inspect_base_collection()? {
+                crate::sync::webdav::WebDavDirectoryState::Missing => {
+                    Ok(CloudSyncDirectoryState::Missing)
+                }
+                crate::sync::webdav::WebDavDirectoryState::Empty => {
+                    Ok(CloudSyncDirectoryState::Empty)
+                }
+                crate::sync::webdav::WebDavDirectoryState::NonEmpty
+                | crate::sync::webdav::WebDavDirectoryState::File => {
+                    Ok(CloudSyncDirectoryState::Occupied)
+                }
+            },
+            Self::S3(storage) => match storage.inspect_prefix()? {
+                crate::sync::s3::S3DirectoryState::Empty => {
+                    Ok(CloudSyncDirectoryState::Missing)
+                }
+                crate::sync::s3::S3DirectoryState::NonEmpty => {
+                    Ok(CloudSyncDirectoryState::Occupied)
+                }
+            },
+        }
+    }
+
+    fn create_webdav_directory_if_missing(&self) -> Result<()> {
+        match self {
+            Self::WebDav(storage) => {
+                let created = storage.create_base_collection()?;
+                let _ = created;
+                Ok(())
+            }
+            Self::S3(_) => Ok(()),
+        }
+    }
+}
+
+fn read_catalog_counts(storage: &dyn SyncStorage) -> Option<(usize, usize)> {
+    let bytes = storage.get("catalog/manifest.json").ok().flatten()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let pages = value.get("pages")?.as_array()?;
+    let mut live = 0usize;
+    let mut total = 0usize;
+    for page in pages {
+        let count = page.get("count")?.as_u64()? as usize;
+        let live_count = page.get("live_count")?.as_u64()? as usize;
+        if live_count > count {
+            return None;
+        }
+        total = total.saturating_add(count);
+        live = live.saturating_add(live_count);
+    }
+    Some((live, total.saturating_sub(live)))
+}
+
+fn inspect_cloud_target(storage: &CloudSyncStorage) -> Result<CloudSyncTargetInspection> {
+    if let Some(bytes) = storage.get("library.json")? {
+        let header: RemoteLibrary = serde_json::from_slice(&bytes)
+            .map_err(|error| CoreError::Corrupt(format!("远端库头损坏：{error}")))?;
+        if header.protocol > SYNC_PROTOCOL_LATEST {
+            return Err(CoreError::Unsupported(format!(
+                "远端协议版本过高：{}（本机支持 {}..={}）",
+                header.protocol, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST
+            )));
+        }
+        if header.protocol != SYNC_PROTOCOL {
+            return Err(CoreError::Unsupported(format!(
+                "远端图库协议版本 {} 与本机图库版本 {} 不一致，不能加入或覆盖；旧格式云库不自动迁移",
+                header.protocol, SYNC_PROTOCOL
+            )));
+        }
+        crate::sync::validate_library_id(&header.library_id)?;
+        let (active_items, trashed_items) = match read_catalog_counts(storage) {
+            Some((live, trashed)) => (Some(live), Some(trashed)),
+            None => (None, None),
+        };
+        return Ok(CloudSyncTargetInspection {
+            directory: CloudSyncDirectoryState::LibraryExists,
+            library_id: Some(header.library_id),
+            active_items,
+            trashed_items,
+        });
+    }
+    let directory = storage.inspect_directory()?;
+    Ok(CloudSyncTargetInspection {
+        directory,
+        library_id: None,
+        active_items: None,
+        trashed_items: None,
+    })
+}
+
+fn prepare_cloud_create_target(storage: &CloudSyncStorage) -> Result<()> {
+    match inspect_cloud_target(storage)? {
+        CloudSyncTargetInspection {
+            directory: CloudSyncDirectoryState::LibraryExists,
+            ..
+        } => Err(CoreError::Unsupported(
+            "目标目录已有云端图库，请更换独立目录；不会覆盖已有图库".to_string(),
+        )),
+        CloudSyncTargetInspection {
+            directory: CloudSyncDirectoryState::Occupied,
+            ..
+        } => Err(CoreError::Unsupported(
+            "目标目录/前缀已有文件或其他内容占用，请更换独立目录".to_string(),
+        )),
+        CloudSyncTargetInspection {
+            directory: CloudSyncDirectoryState::Missing,
+            ..
+        } => {
+            storage.create_webdav_directory_if_missing()?;
+            let after = inspect_cloud_target(storage)?;
+            match after.directory {
+                CloudSyncDirectoryState::Empty | CloudSyncDirectoryState::Missing => Ok(()),
+                CloudSyncDirectoryState::LibraryExists => Err(CoreError::Unsupported(
+                    "目录在创建期间出现云端图库，请更换独立目录".to_string(),
+                )),
+                CloudSyncDirectoryState::Occupied => Err(CoreError::Unsupported(
+                    "目录创建后检测到已存在文件占用，请更换独立目录".to_string(),
+                )),
+            }
+        }
+        CloudSyncTargetInspection {
+            directory: CloudSyncDirectoryState::Empty,
+            ..
+        } => Ok(()),
+    }
+}
+
+fn read_cloud_pending_list(ff: &Fullfold, limit: usize) -> Result<CloudSyncPendingList> {
+    let library_id = ff.info().id;
+    if !crate::sync::enabled(ff) {
+        return Ok(CloudSyncPendingList::default());
+    }
+    let store = crate::sync::open_existing_store(ff, &library_id)?;
+    let status = store.status()?;
+    let mut entries: Vec<CloudSyncPendingItem> = Vec::new();
+    let blocked = store.blocked_entries()?;
+    let blocked_count = blocked.len();
+    let mut blocked_map: std::collections::BTreeMap<String, String> =
+        blocked.into_iter().collect();
+    for (item_id, change) in store.list_pending(limit)? {
+        if entries.len() >= limit {
+            break;
+        }
+        let reason = blocked_map.remove(&item_id);
+        let state = if reason.is_some() {
+            CloudSyncPendingState::Blocked
+        } else {
+            CloudSyncPendingState::Pending
+        };
+        let (title, kind) = cloud_pending_item_label(ff, &item_id, &change.body);
+        entries.push(CloudSyncPendingItem {
+            item_id,
+            title,
+            kind,
+            state,
+            reason,
+        });
+    }
+    for (item_id, reason) in blocked_map {
+        if entries.len() >= limit {
+            break;
+        }
+        let (title, kind) = (
+            if item_id == crate::sync::PURGE_ITEM_ID {
+                "清空回收站操作".to_string()
+            } else if item_id == crate::sync::LIBRARY_ITEM_ID {
+                "图库结构（文件夹与标签）".to_string()
+            } else {
+                ff.locate(&item_id)
+                    .ok()
+                    .and_then(|located| crate::model::read_item_json(&located.dir).ok())
+                    .map(|item| item.title)
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or_else(|| "待上传条目".to_string())
+            },
+            cloud_pending_kind_for(ff, &item_id),
+        );
+        entries.push(CloudSyncPendingItem {
+            item_id,
+            title,
+            kind,
+            state: CloudSyncPendingState::Blocked,
+            reason: Some(reason),
+        });
+    }
+    Ok(CloudSyncPendingList {
+        total: status.pending_changes,
+        blocked: status.blocked_changes.max(blocked_count),
+        entries,
+    })
+}
+
+fn cloud_pending_kind_for(ff: &Fullfold, item_id: &str) -> CloudSyncPendingKind {
+    if item_id == crate::sync::PURGE_ITEM_ID {
+        return CloudSyncPendingKind::Purge;
+    }
+    if item_id == crate::sync::LIBRARY_ITEM_ID {
+        return CloudSyncPendingKind::Library;
+    }
+    ff.locate(item_id)
+        .ok()
+        .and_then(|located| crate::model::read_item_json(&located.dir).ok())
+        .map(|item| match item.kind {
+            crate::api::ItemKind::Article => CloudSyncPendingKind::Article,
+            crate::api::ItemKind::Image => CloudSyncPendingKind::Image,
+            crate::api::ItemKind::Video => CloudSyncPendingKind::Video,
+        })
+        .unwrap_or(CloudSyncPendingKind::Unknown)
+}
+
+fn cloud_pending_item_label(
+    ff: &Fullfold,
+    item_id: &str,
+    body: &crate::sync::ChangeBody,
+) -> (String, CloudSyncPendingKind) {
+    match body {
+        crate::sync::ChangeBody::Library { .. } => (
+            "图库结构（文件夹与标签）".to_string(),
+            CloudSyncPendingKind::Library,
+        ),
+        crate::sync::ChangeBody::Purge { .. } => (
+            "清空回收站操作".to_string(),
+            CloudSyncPendingKind::Purge,
+        ),
+        crate::sync::ChangeBody::Create { item, .. } => {
+            let title = item
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or("未命名条目")
+                .to_string();
+            let kind = match item.get("kind").and_then(serde_json::Value::as_str) {
+                Some("article") => CloudSyncPendingKind::Article,
+                Some("video") => CloudSyncPendingKind::Video,
+                Some("image") => CloudSyncPendingKind::Image,
+                _ => CloudSyncPendingKind::Unknown,
+            };
+            (title, kind)
+        }
+        crate::sync::ChangeBody::Update { .. } => {
+            let title = ff
+                .locate(item_id)
+                .ok()
+                .and_then(|located| crate::model::read_item_json(&located.dir).ok())
+                .map(|item| item.title)
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or_else(|| "待上传条目".to_string());
+            (title, cloud_pending_kind_for(ff, item_id))
         }
     }
 }
@@ -2975,14 +3316,25 @@ impl SyncStorage for CloudSyncStorage {
     }
 }
 
-fn build_cloud_sync_storage(target: &CloudSyncTarget) -> Result<CloudSyncStorage> {
+fn build_webdav_base_storage(target: &CloudSyncTarget) -> Result<WebDavStorage> {
+    WebDavStorage::new(
+        &target.endpoint,
+        target.username.clone(),
+        target.secret.clone(),
+    )
+}
+
+pub(crate) fn build_cloud_sync_storage(target: &CloudSyncTarget) -> Result<CloudSyncStorage> {
     match target.provider {
-        CloudSyncProvider::WebDav => WebDavStorage::new(
-            &target.endpoint,
-            target.username.clone(),
-            target.secret.clone(),
-        )
-        .map(CloudSyncStorage::WebDav),
+        CloudSyncProvider::WebDav => {
+            let endpoint = if target.prefix.trim().is_empty() {
+                target.endpoint.clone()
+            } else {
+                crate::sync::webdav::webdav_directory_endpoint(&target.endpoint, &target.prefix)?
+            };
+            WebDavStorage::new(&endpoint, target.username.clone(), target.secret.clone())
+                .map(CloudSyncStorage::WebDav)
+        }
         CloudSyncProvider::S3 => {
             let region = target.region.trim();
             let mut config = S3Config::new(
@@ -3012,9 +3364,9 @@ fn build_cloud_sync_storage(target: &CloudSyncTarget) -> Result<CloudSyncStorage
     }
 }
 
-struct CanceledStorage<'a> {
-    inner: &'a dyn SyncStorage,
-    cancel: &'a AtomicBool,
+pub(crate) struct CanceledStorage<'a> {
+    pub(crate) inner: &'a dyn SyncStorage,
+    pub(crate) cancel: &'a AtomicBool,
 }
 
 impl CanceledStorage<'_> {
@@ -3627,6 +3979,48 @@ fn initial_status(folders: &[FolderId]) -> ItemStatus {
 }
 
 impl Fullfold {
+    /// 合并预览的存储注入入口（供本地目录存储隔离回归；生产由 Backend 方法构造真实存储）。
+    pub fn cloud_sync_merge_preview_with_storage(
+        &self,
+        storage: &dyn SyncStorage,
+        dest_root: &std::path::Path,
+        dest_name: &str,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(CloudSyncMergeProgress),
+    ) -> Result<CloudSyncMergePreview> {
+        if self.read_only {
+            return Err(CoreError::Unsupported(
+                "只读资料库不能合并到云端图库".to_string(),
+            ));
+        }
+        crate::sync::merge_join::merge_preview(self, storage, dest_root, dest_name, cancel, progress)
+    }
+
+    /// 合并准备：保存目标库的文件夹/标签配置（合并后的并集结果）并生成待发图库变更。
+    pub(crate) fn merge_apply_library_config(
+        &self,
+        folders: Vec<crate::model::FolderRecord>,
+        clip_tags: Vec<String>,
+        gallery_tags: Vec<String>,
+        tag_styles: std::collections::BTreeMap<String, crate::icon_style::TagStyleRecord>,
+    ) -> Result<()> {
+        let guard = self.write_guard()?;
+        self.update_library(&guard.disk, |_, next| {
+            next.folders = folders;
+            next.clip_tags = clip_tags;
+            next.gallery_tags = gallery_tags;
+            next.tag_styles = tag_styles;
+            Ok(())
+        })?;
+        crate::sync::record_library_change(self)?;
+        Ok(())
+    }
+
+    /// 合并导入完成后重建索引，使新导入条目立即可查询。
+    pub(crate) fn merge_rescan(&self) -> Result<()> {
+        Backend::rescan(self, &mut |_| {})
+    }
+
     /// 云同步共享生产路径（创建/加入/先拉取再分批推送），存储可注入用于隔离回归。
     pub fn cloud_sync_run_with_storage(
         &self,
@@ -3674,6 +4068,15 @@ impl Fullfold {
             }
         }
         check_cloud_sync_cancel(cancel)?;
+        let merge_mode = crate::sync::merge_join::merge_upload_active(self);
+        if merge_mode
+            && crate::sync::merge_join::guard_merge_upload_collisions(self, storage)?
+            && action != CloudSyncAction::Create
+            && action != CloudSyncAction::Join
+        {
+            // 先处理云端新批次与本机合并导入条目的同 ID 碰撞，再拉取收敛。
+            check_cloud_sync_cancel(cancel)?;
+        }
         progress(CloudSyncProgress::Pulling);
         let pull = self.sync_pull(storage)?;
         summary.pulled_batches = pull.batches;
@@ -3692,6 +4095,22 @@ impl Fullfold {
         let mut batch = 0usize;
         loop {
             check_cloud_sync_cancel(cancel)?;
+            if merge_mode
+                && batch > 0
+                && crate::sync::merge_join::guard_merge_upload_collisions(self, storage)?
+                && action != CloudSyncAction::Create
+                && action != CloudSyncAction::Join
+            {
+                // 每批上传前核对云端新增批次；有变化先拉取/按同 ID 规则重编号再继续。
+                let extra = self.sync_pull(storage)?;
+                summary.pulled_batches += extra.batches;
+                summary.pulled_changes += extra.changes;
+                summary.items_created += extra.items_created;
+                summary.items_updated += extra.items_updated;
+                summary.conflicts += extra.conflicts;
+                summary.remaining_batches = extra.remaining_batches;
+                summary.remaining_recovery = extra.remaining_recovery;
+            }
             progress(CloudSyncProgress::Pushing { batch });
             match self.sync_push(storage) {
                 Ok(report) => {

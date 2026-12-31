@@ -8,14 +8,131 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 use fullfold_core::{
-    CloudSyncAction, CloudSyncConflict, CloudSyncProgress, CloudSyncProvider, CloudSyncStatus,
-    CloudSyncSummary, CloudSyncTarget, ItemId, LibraryInfo,
+    CloudSyncAction, CloudSyncConflict, CloudSyncErrorKind, CloudSyncLocalSummary,
+    CloudSyncMergePreview, CloudSyncMergeProgress, CloudSyncMergeResult, CloudSyncPendingList,
+    CloudSyncProgress, CloudSyncProvider, CloudSyncStatus, CloudSyncSummary, CloudSyncTarget,
+    CloudSyncTargetInspection, ItemId, LibraryInfo,
 };
 use gpui_kit::Entity;
 use gpui_kit::component::input::{InputState, TextareaState};
 use serde_json::Value;
 
 use super::cloud_credentials::CredentialLink;
+
+/// 可持久化的非敏感云同步错误类别（不含凭据、地址路径或原始报错正文）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudSyncErrorCategory {
+    Offline,
+    NeedsAuth,
+    PermissionDenied,
+    SpaceFull,
+    RateLimited,
+    Blocked,
+    Unknown,
+    SecureStoreFailed,
+    CreateInterrupted,
+}
+
+impl CloudSyncErrorCategory {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::Offline => "offline",
+            Self::NeedsAuth => "needs_auth",
+            Self::PermissionDenied => "permission_denied",
+            Self::SpaceFull => "space_full",
+            Self::RateLimited => "rate_limited",
+            Self::Blocked => "blocked",
+            Self::Unknown => "unknown",
+            Self::SecureStoreFailed => "secure_store_failed",
+            Self::CreateInterrupted => "create_interrupted",
+        }
+    }
+
+    pub fn from_key(value: &str) -> Option<Self> {
+        Some(match value {
+            "offline" => Self::Offline,
+            "needs_auth" => Self::NeedsAuth,
+            "permission_denied" => Self::PermissionDenied,
+            "space_full" => Self::SpaceFull,
+            "rate_limited" => Self::RateLimited,
+            "blocked" => Self::Blocked,
+            "unknown" => Self::Unknown,
+            "secure_store_failed" => Self::SecureStoreFailed,
+            "create_interrupted" => Self::CreateInterrupted,
+            _ => return None,
+        })
+    }
+
+    pub fn from_core(kind: CloudSyncErrorKind) -> Self {
+        match kind {
+            CloudSyncErrorKind::Offline => Self::Offline,
+            CloudSyncErrorKind::NeedsAuth => Self::NeedsAuth,
+            CloudSyncErrorKind::PermissionDenied => Self::PermissionDenied,
+            CloudSyncErrorKind::SpaceFull => Self::SpaceFull,
+            CloudSyncErrorKind::RateLimited => Self::RateLimited,
+            CloudSyncErrorKind::Blocked => Self::Blocked,
+            CloudSyncErrorKind::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// 合并完成后显示在面板/偏好中的非敏感结果摘要。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloudSyncMergeOutcome {
+    pub source_library_name: String,
+    pub imported_items: usize,
+    pub skipped_identical: usize,
+    pub same_id_conflict_rekey: usize,
+    pub purged_rekey: usize,
+    pub source_trash_skipped: usize,
+}
+
+impl CloudSyncMergeOutcome {
+    pub fn from_result(result: &CloudSyncMergeResult) -> Self {
+        Self {
+            source_library_name: result.source_library_name.clone(),
+            imported_items: result.imported_items,
+            skipped_identical: result.skipped_identical,
+            same_id_conflict_rekey: result.same_id_conflict_rekey,
+            purged_rekey: result.purged_rekey,
+            source_trash_skipped: result.source_trash_skipped,
+        }
+    }
+}
+
+/// 云同步页面当前阶段（已连接主面板/断开页由独立 page 表示）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudSyncPage {
+    Home,
+    Form,
+    ChooseLibrary,
+    LocalChoice,
+    JoinConfirm,
+    MergePreview,
+    MergePreparing,
+    SyncChoice,
+    Connected,
+    Disconnected,
+}
+
+/// 连接成功后的三种同步方式选择。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudSyncSyncMode {
+    AutoWithSecure,
+    AutoSession,
+    Manual,
+}
+
+/// 非空库合并准备完成后、切换图库前暂存的准备结果（仅内存，含本次目标凭据）。
+#[derive(Clone)]
+pub struct PendingCloudMergeReady {
+    pub target: CloudSyncTarget,
+    pub dest_root: PathBuf,
+    pub dest_name: String,
+    pub source_root: PathBuf,
+    pub source_name: String,
+    pub result: CloudSyncMergeResult,
+}
 
 /// 一次自动同步失败后的有界重试提示。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +154,11 @@ pub struct CloudSyncPrefs {
     /// 用户是否显式允许把凭据写入系统安全存储（仅用于重启后自动连接）。
     pub secure_store: bool,
     pub last_success_at: Option<i64>,
+    pub last_attempt_at: Option<i64>,
+    pub last_error: Option<CloudSyncErrorCategory>,
+    pub last_error_at: Option<i64>,
+    pub retry_after_until_ms: Option<i64>,
+    pub last_merge: Option<CloudSyncMergeOutcome>,
     pub pushed_batches: usize,
     pub pulled_batches: usize,
     pub pushed_changes: usize,
@@ -53,10 +175,15 @@ impl Default for CloudSyncPrefs {
             endpoint: String::new(),
             bucket: String::new(),
             region: "auto".to_string(),
-            prefix: "fullfold".to_string(),
+            prefix: "Fullfold".to_string(),
             auto_sync: false,
             secure_store: false,
             last_success_at: None,
+            last_attempt_at: None,
+            last_error: None,
+            last_error_at: None,
+            retry_after_until_ms: None,
+            last_merge: None,
             pushed_batches: 0,
             pulled_batches: 0,
             pushed_changes: 0,
@@ -78,8 +205,32 @@ impl CloudSyncPrefs {
         self.prefix = service.prefix;
     }
 
+    pub fn record_attempt(&mut self, now_ms: i64) {
+        self.last_attempt_at = Some(now_ms);
+    }
+
+    pub fn record_failure(
+        &mut self,
+        kind: CloudSyncErrorCategory,
+        now_ms: i64,
+        retry_after_until_ms: Option<i64>,
+    ) {
+        self.last_attempt_at = Some(now_ms);
+        self.last_error = Some(kind);
+        self.last_error_at = Some(now_ms);
+        self.retry_after_until_ms = retry_after_until_ms;
+    }
+
+    pub fn clear_failure(&mut self) {
+        self.last_error = None;
+        self.last_error_at = None;
+        self.retry_after_until_ms = None;
+    }
+
     pub fn record_success(&mut self, summary: &CloudSyncSummary, now_ms: i64) {
         self.last_success_at = Some(now_ms);
+        self.last_attempt_at = Some(now_ms);
+        self.clear_failure();
         self.pushed_batches = summary.pushed_batches;
         self.pulled_batches = summary.pulled_batches;
         self.pushed_changes = summary.pushed_changes;
@@ -119,6 +270,18 @@ fn value_usize(value: &serde_json::Value, key: &str) -> usize {
         .unwrap_or(0) as usize
 }
 
+fn parse_merge_outcome(value: &serde_json::Value) -> Option<CloudSyncMergeOutcome> {
+    let source_library_name = value.get("source_library_name")?.as_str()?.to_string();
+    Some(CloudSyncMergeOutcome {
+        source_library_name,
+        imported_items: value_usize(value, "imported_items"),
+        skipped_identical: value_usize(value, "skipped_identical"),
+        same_id_conflict_rekey: value_usize(value, "same_id_conflict_rekey"),
+        purged_rekey: value_usize(value, "purged_rekey"),
+        source_trash_skipped: value_usize(value, "source_trash_skipped"),
+    })
+}
+
 /// 解析持久化文件内容（字段缺失或类型错误按空/默认处理，绝不读取凭据字段）。
 pub fn parse_prefs_file(text: &str) -> BTreeMap<String, CloudSyncPrefs> {
     let Ok(root) = serde_json::from_str::<serde_json::Value>(text) else {
@@ -146,7 +309,7 @@ pub fn parse_prefs_file(text: &str) -> BTreeMap<String, CloudSyncPrefs> {
                     region.to_string()
                 },
                 prefix: if prefix.is_empty() {
-                    "fullfold".to_string()
+                    "Fullfold".to_string()
                 } else {
                     prefix.to_string()
                 },
@@ -161,6 +324,20 @@ pub fn parse_prefs_file(text: &str) -> BTreeMap<String, CloudSyncPrefs> {
                 last_success_at: value
                     .get("last_success_at")
                     .and_then(serde_json::Value::as_i64),
+                last_attempt_at: value
+                    .get("last_attempt_at")
+                    .and_then(serde_json::Value::as_i64),
+                last_error: value
+                    .get("last_error")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(CloudSyncErrorCategory::from_key),
+                last_error_at: value
+                    .get("last_error_at")
+                    .and_then(serde_json::Value::as_i64),
+                retry_after_until_ms: value
+                    .get("retry_after_until_ms")
+                    .and_then(serde_json::Value::as_i64),
+                last_merge: value.get("last_merge").and_then(parse_merge_outcome),
                 pushed_batches: value_usize(value, "pushed_batches"),
                 pulled_batches: value_usize(value, "pulled_batches"),
                 pushed_changes: value_usize(value, "pushed_changes"),
@@ -188,6 +365,18 @@ pub fn serialize_prefs_file(libraries: &BTreeMap<String, CloudSyncPrefs>) -> Str
                 "auto_sync": prefs.auto_sync,
                 "secure_store": prefs.secure_store,
                 "last_success_at": prefs.last_success_at,
+                "last_attempt_at": prefs.last_attempt_at,
+                "last_error": prefs.last_error.map(CloudSyncErrorCategory::as_key),
+                "last_error_at": prefs.last_error_at,
+                "retry_after_until_ms": prefs.retry_after_until_ms,
+                "last_merge": prefs.last_merge.as_ref().map(|merge| serde_json::json!({
+                    "source_library_name": merge.source_library_name,
+                    "imported_items": merge.imported_items,
+                    "skipped_identical": merge.skipped_identical,
+                    "same_id_conflict_rekey": merge.same_id_conflict_rekey,
+                    "purged_rekey": merge.purged_rekey,
+                    "source_trash_skipped": merge.source_trash_skipped,
+                })),
                 "pushed_batches": prefs.pushed_batches,
                 "pulled_batches": prefs.pulled_batches,
                 "pushed_changes": prefs.pushed_changes,
@@ -422,6 +611,42 @@ pub struct CloudSyncState {
     pub run_target: Option<CloudSyncTarget>,
     pub confirm_action: Option<CloudSyncAction>,
     pub confirm_disconnect: bool,
+    pub page: CloudSyncPage,
+    pub presets_open: bool,
+    pub scope_open: bool,
+    pub show_secret: bool,
+    pub inspect_pending: bool,
+    pub inspect_request_id: u64,
+    pub inspection: Option<CloudSyncTargetInspection>,
+    pub local_summary: Option<CloudSyncLocalSummary>,
+    pub inspect_error: Option<String>,
+    pub inspected_target: Option<CloudSyncTarget>,
+    pub confirm_create: bool,
+    pub confirm_join: bool,
+    pub confirm_change_account: bool,
+    pub confirm_disable_secure: bool,
+    pub manage_open: bool,
+    pub reconnect_mode: bool,
+    pub reconnect_confirm_secure: bool,
+    pub reconnecting: bool,
+    pub awaiting_sync_choice: bool,
+    pub sync_choice_is_merge: bool,
+    pub merge_dest_root: Option<PathBuf>,
+    pub merge_dest_name: String,
+    pub merge_target: Option<CloudSyncTarget>,
+    pub merge_preview_request_id: u64,
+    pub merge_preview_pending: bool,
+    pub merge_preview: Option<CloudSyncMergePreview>,
+    pub merge_progress: Option<CloudSyncMergeProgress>,
+    pub merge_apply_pending: bool,
+    pub merge_error: Option<String>,
+    pub merge_result: Option<CloudSyncMergeResult>,
+    pub pending_merge_ready: Option<PendingCloudMergeReady>,
+    pub pending_list: CloudSyncPendingList,
+    pub pending_list_pending: bool,
+    pub pending_list_request_id: u64,
+    pub pending_list_error: Option<String>,
+    pub pending_expanded: bool,
     pub conflicts: Vec<CloudSyncConflict>,
     pub conflicts_error: Option<String>,
     pub conflicts_loaded: bool,
@@ -467,6 +692,42 @@ impl Default for CloudSyncState {
             run_target: None,
             confirm_action: None,
             confirm_disconnect: false,
+            page: CloudSyncPage::Home,
+            presets_open: false,
+            scope_open: false,
+            show_secret: false,
+            inspect_pending: false,
+            inspect_request_id: 0,
+            inspection: None,
+            local_summary: None,
+            inspect_error: None,
+            inspected_target: None,
+            confirm_create: false,
+            confirm_join: false,
+            confirm_change_account: false,
+            confirm_disable_secure: false,
+            manage_open: false,
+            reconnect_mode: false,
+            reconnect_confirm_secure: false,
+            reconnecting: false,
+            awaiting_sync_choice: false,
+            sync_choice_is_merge: false,
+            merge_dest_root: None,
+            merge_dest_name: String::new(),
+            merge_target: None,
+            merge_preview_request_id: 0,
+            merge_preview_pending: false,
+            merge_preview: None,
+            merge_progress: None,
+            merge_apply_pending: false,
+            merge_error: None,
+            merge_result: None,
+            pending_merge_ready: None,
+            pending_list: CloudSyncPendingList::default(),
+            pending_list_pending: false,
+            pending_list_request_id: 0,
+            pending_list_error: None,
+            pending_expanded: false,
             conflicts: Vec::new(),
             conflicts_error: None,
             conflicts_loaded: false,
@@ -560,7 +821,7 @@ impl CloudSyncState {
         self.endpoint.clear();
         self.bucket.clear();
         self.region = "auto".to_string();
-        self.prefix = "fullfold".to_string();
+        self.prefix = "Fullfold".to_string();
         self.username.clear();
         self.secret.clear();
         self.session_token.clear();
@@ -579,6 +840,42 @@ impl CloudSyncState {
         self.run_target = None;
         self.confirm_action = None;
         self.confirm_disconnect = false;
+        self.page = CloudSyncPage::Home;
+        self.presets_open = false;
+        self.scope_open = false;
+        self.show_secret = false;
+        self.inspect_pending = false;
+        self.inspect_request_id = self.inspect_request_id.wrapping_add(1);
+        self.inspection = None;
+        self.local_summary = None;
+        self.inspect_error = None;
+        self.inspected_target = None;
+        self.confirm_create = false;
+        self.confirm_join = false;
+        self.confirm_change_account = false;
+        self.confirm_disable_secure = false;
+        self.manage_open = false;
+        self.reconnect_mode = false;
+        self.reconnect_confirm_secure = false;
+        self.reconnecting = false;
+        self.awaiting_sync_choice = false;
+        self.sync_choice_is_merge = false;
+        self.merge_dest_root = None;
+        self.merge_dest_name.clear();
+        self.merge_target = None;
+        self.merge_preview_request_id = self.merge_preview_request_id.wrapping_add(1);
+        self.merge_preview_pending = false;
+        self.merge_preview = None;
+        self.merge_progress = None;
+        self.merge_apply_pending = false;
+        self.merge_error = None;
+        self.merge_result = None;
+        self.pending_merge_ready = None;
+        self.pending_list = CloudSyncPendingList::default();
+        self.pending_list_pending = false;
+        self.pending_list_request_id = self.pending_list_request_id.wrapping_add(1);
+        self.pending_list_error = None;
+        self.pending_expanded = false;
         self.conflicts.clear();
         self.conflicts_error = None;
         self.conflicts_loaded = false;
@@ -598,6 +895,9 @@ impl CloudSyncState {
             self.region = profile.region.clone();
             self.prefix = profile.prefix.clone();
             self.profile = Some(profile);
+            self.page = CloudSyncPage::Connected;
+        } else {
+            self.page = CloudSyncPage::Home;
         }
     }
 
@@ -630,6 +930,7 @@ impl CloudSyncState {
     pub fn mark_connected(&mut self, target: CloudSyncTarget) {
         let mut prefs = self.profile.clone().unwrap_or_default();
         prefs.apply_target_nonsecret(&target);
+        prefs.clear_failure();
         self.provider = prefs.provider;
         self.endpoint = prefs.endpoint.clone();
         self.bucket = prefs.bucket.clone();
@@ -638,6 +939,10 @@ impl CloudSyncState {
         self.profile = Some(prefs);
         self.active_target = Some(target);
         self.confirm_action = None;
+        self.confirm_create = false;
+        self.confirm_join = false;
+        self.reconnect_confirm_secure = false;
+        self.page = CloudSyncPage::Connected;
     }
 
     pub fn clear_connection(&mut self) {
@@ -648,6 +953,33 @@ impl CloudSyncState {
         self.username.clear();
         self.secret.clear();
         self.session_token.clear();
+        self.page = CloudSyncPage::Home;
+        self.inspected_target = None;
+        self.inspection = None;
+        self.local_summary = None;
+        self.inspect_error = None;
+        self.confirm_create = false;
+        self.confirm_join = false;
+        self.confirm_change_account = false;
+        self.confirm_disable_secure = false;
+        self.manage_open = false;
+        self.reconnect_mode = false;
+        self.reconnect_confirm_secure = false;
+        self.reconnecting = false;
+        self.awaiting_sync_choice = false;
+        self.sync_choice_is_merge = false;
+        self.merge_preview_pending = false;
+        self.merge_apply_pending = false;
+        self.merge_preview = None;
+        self.merge_progress = None;
+        self.merge_error = None;
+        self.merge_result = None;
+        self.merge_dest_root = None;
+        self.merge_dest_name.clear();
+        self.merge_target = None;
+        self.pending_merge_ready = None;
+        self.pending_list = CloudSyncPendingList::default();
+        self.pending_list_error = None;
         self.test = CloudSyncTestUi {
             request_id: self.test.request_id.wrapping_add(1),
             ..Default::default()
@@ -668,27 +1000,102 @@ impl CloudSyncState {
         self.resolve_request_id = self.resolve_request_id.wrapping_add(1);
     }
 
+    /// 断开连接后保留非敏感配置意愿，但清掉本次会话凭据与合并/进行中状态。
+    pub fn mark_disconnected(&mut self) {
+        self.invalidate_credentials();
+        self.active_target = None;
+        self.username.clear();
+        self.secret.clear();
+        self.session_token.clear();
+        self.test = CloudSyncTestUi {
+            request_id: self.test.request_id.wrapping_add(1),
+            ..Default::default()
+        };
+        self.run = CloudSyncRunUi {
+            request_id: self.run.request_id.wrapping_add(1),
+            ..Default::default()
+        };
+        self.run_target = None;
+        self.confirm_action = None;
+        self.confirm_disconnect = false;
+        self.confirm_create = false;
+        self.confirm_join = false;
+        self.confirm_change_account = false;
+        self.confirm_disable_secure = false;
+        self.manage_open = false;
+        self.reconnect_mode = false;
+        self.reconnect_confirm_secure = false;
+        self.reconnecting = false;
+        self.awaiting_sync_choice = false;
+        self.sync_choice_is_merge = false;
+        self.merge_preview_pending = false;
+        self.merge_apply_pending = false;
+        self.merge_preview = None;
+        self.merge_progress = None;
+        self.merge_error = None;
+        self.merge_result = None;
+        self.merge_dest_root = None;
+        self.merge_dest_name.clear();
+        self.merge_target = None;
+        self.pending_merge_ready = None;
+        self.pending_list = CloudSyncPendingList::default();
+        self.pending_list_pending = false;
+        self.pending_list_error = None;
+        self.pending_expanded = false;
+        self.conflicts.clear();
+        self.conflicts_error = None;
+        self.conflicts_loaded = false;
+        self.conflicts_pending = false;
+        self.conflicts_request_id = self.conflicts_request_id.wrapping_add(1);
+        self.resolve_pending = None;
+        self.resolve_request_id = self.resolve_request_id.wrapping_add(1);
+        if self.profile.is_some() {
+            self.page = CloudSyncPage::Disconnected;
+        } else {
+            self.page = CloudSyncPage::Home;
+        }
+    }
+
     pub fn build_target(&self) -> Result<CloudSyncTarget, &'static str> {
         let endpoint = self.endpoint.trim();
         if endpoint.is_empty() {
-            return Err("请填写服务器地址");
+            return Err(if self.provider == CloudSyncProvider::WebDav {
+                "请填写 WebDAV 服务地址"
+            } else {
+                "请填写 S3 Endpoint"
+            });
         }
         match self.provider {
-            CloudSyncProvider::WebDav => Ok(CloudSyncTarget {
-                provider: CloudSyncProvider::WebDav,
-                endpoint: endpoint.to_string(),
-                bucket: String::new(),
-                region: "auto".to_string(),
-                prefix: String::new(),
-                path_style: None,
-                username: self.username.trim().to_string(),
-                secret: self.secret.clone(),
-                session_token: None,
-            }),
+            CloudSyncProvider::WebDav => {
+                let username = self.username.trim();
+                if username.is_empty() {
+                    return Err("请填写 WebDAV 账号");
+                }
+                if self.secret.is_empty() {
+                    return Err("请填写 WebDAV 密码或应用密码");
+                }
+                let directory = match fullfold_core::sync::webdav::validate_webdav_directory(&self.prefix) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return Err("同步目录需为单层安全名称（不含斜杠、反斜杠、控制字符，且不能为空或 . / ..）")
+                    }
+                };
+                Ok(CloudSyncTarget {
+                    provider: CloudSyncProvider::WebDav,
+                    endpoint: endpoint.to_string(),
+                    bucket: String::new(),
+                    region: "auto".to_string(),
+                    prefix: directory,
+                    path_style: None,
+                    username: username.to_string(),
+                    secret: self.secret.clone(),
+                    session_token: None,
+                })
+            }
             CloudSyncProvider::S3 => {
                 let bucket = self.bucket.trim();
                 if bucket.is_empty() {
-                    return Err("请填写存储桶名称");
+                    return Err("请填写存储桶 Bucket");
                 }
                 let username = self.username.trim();
                 if username.is_empty() {
@@ -699,6 +1106,9 @@ impl CloudSyncState {
                 }
                 let region = self.region.trim();
                 let prefix = self.prefix.trim();
+                if prefix.is_empty() {
+                    return Err("请填写对象前缀（默认 Fullfold）");
+                }
                 let token = self.session_token.trim();
                 Ok(CloudSyncTarget {
                     provider: CloudSyncProvider::S3,
@@ -709,11 +1119,7 @@ impl CloudSyncState {
                     } else {
                         region.to_string()
                     },
-                    prefix: if prefix.is_empty() {
-                        "fullfold".to_string()
-                    } else {
-                        prefix.to_string()
-                    },
+                    prefix: prefix.to_string(),
                     path_style: None,
                     username: username.to_string(),
                     secret: self.secret.clone(),

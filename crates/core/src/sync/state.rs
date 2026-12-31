@@ -500,6 +500,11 @@ impl SyncStore {
         set_meta_conn(&self.conn, key, value)
     }
 
+    pub(crate) fn delete_meta(&self, key: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     fn get_meta_u64(&self, key: &str) -> Result<Option<u64>> {
         self.get_meta(key)?
             .map(|value| {
@@ -563,6 +568,43 @@ impl SyncStore {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0) as u64))
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// 本机/远端清空操作登记过的全部条目 ID（meta `local_purge:*`）。
+    pub(crate) fn locally_purged_ids(&self) -> Result<BTreeSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key FROM meta WHERE key LIKE 'local_purge:%'")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut ids = BTreeSet::new();
+        for row in rows {
+            let key = row?;
+            if let Some(id) = key.strip_prefix("local_purge:") {
+                if !id.is_empty() {
+                    ids.insert(id.to_string());
+                }
+            }
+        }
+        Ok(ids)
+    }
+
+    /// 将 WAL 内容刷入主库文件，便于合并准备/回滚时做本地状态文件快照。
+    pub(crate) fn checkpoint(&self) -> Result<()> {
+        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
+    /// 本机是否有指定 ID 的待发或基线（用于合并回滚/重编号前校验）。
+    pub(crate) fn has_baseline_or_pending(&self, item_id: &str) -> Result<bool> {
+        let baseline: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM baseline WHERE item_id = ?1 LIMIT 1",
+                [item_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(baseline.is_some() || self.get_pending(item_id)?.is_some())
     }
 
     pub(crate) fn get_baseline(&self, item_id: &str) -> Result<Option<BaselineItem>> {

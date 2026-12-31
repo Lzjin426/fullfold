@@ -2040,6 +2040,267 @@ pub struct CloudSyncConflict {
     pub bytes: u64,
 }
 
+/// 云同步目录（WebDAV 同步目录 / S3 对象前缀）的只读检查结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudSyncDirectoryState {
+    /// 目录/前缀不存在。
+    Missing,
+    /// WebDAV 目录存在且为空（可由确认后的新建安全复用）。
+    Empty,
+    /// 已存在合法的 v2 云端图库。
+    LibraryExists,
+    /// 位置被文件占用、包含其他对象/目录，或目录类型不符。
+    Occupied,
+}
+
+/// 只读检查远端目标目录的结果（不写远端）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudSyncTargetInspection {
+    /// 目录/前缀状态。
+    pub directory: CloudSyncDirectoryState,
+    /// 已存在云端图库的 ID（如有）。
+    pub library_id: Option<String>,
+    /// 云端活跃条目数（能读到轻量目录清单时提供）。
+    pub active_items: Option<usize>,
+    /// 云端回收站条目数（能读到轻量目录清单时提供）。
+    pub trashed_items: Option<usize>,
+}
+
+/// 本机当前图库的只读摘要（用于非空库加入/合并提示）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloudSyncLocalSummary {
+    /// 活跃条目数。
+    pub active_items: usize,
+    /// 回收站条目数。
+    pub trashed_items: usize,
+    /// 是否有文件夹/标签/标签样式等图库配置。
+    pub has_config: bool,
+}
+
+/// 待上传条目的类型（仅展示用，不含路径/凭据）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudSyncPendingKind {
+    /// 文章。
+    Article,
+    /// 图片。
+    Image,
+    /// 视频剪藏（仅元数据/封面等）。
+    Video,
+    /// 图库配置（文件夹/标签/样式）。
+    Library,
+    /// 清空操作（v2 Purge）。
+    Purge,
+    /// 条目不可读或已不存在。
+    Unknown,
+}
+
+/// 待上传条目的当前状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudSyncPendingState {
+    /// 普通等待上传。
+    Pending,
+    /// 被隔离（超预算/校验失败等），需要单独处理。
+    Blocked,
+}
+
+/// 一条待上传条目摘要（不含绝对路径或凭据）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudSyncPendingItem {
+    /// 条目 ID（特殊项为保留 ID）。
+    pub item_id: String,
+    /// 可读标题或类型标签。
+    pub title: String,
+    /// 类型。
+    pub kind: CloudSyncPendingKind,
+    /// 当前状态。
+    pub state: CloudSyncPendingState,
+    /// 被隔离原因（普通等待项为空）。
+    pub reason: Option<String>,
+}
+
+/// 有限条待上传清单与总数。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloudSyncPendingList {
+    /// 待发总数（含被隔离项）。
+    pub total: usize,
+    /// 被隔离项数。
+    pub blocked: usize,
+    /// 本次返回的清单（最多 `limit` 条）。
+    pub entries: Vec<CloudSyncPendingItem>,
+}
+
+/// 合并本机准备进度（首次全量下载不受日常 150 秒时限约束）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudSyncMergeProgress {
+    /// 只读下载并收敛云端图库。
+    DownloadingCloud {
+        /// 已应用批次数。
+        batches: usize,
+        /// 已拉取变更数。
+        changes: usize,
+    },
+    /// 读取本机原图库并生成合并计划。
+    ReadingLocal,
+    /// 生成新合并图库并导入本机内容。
+    Importing {
+        /// 已导入条目数。
+        done: usize,
+        /// 本机需导入条目总数。
+        total: usize,
+    },
+    /// 本机准备完成，等待用户选择同步方式。
+    Prepared,
+}
+
+/// 合并预览（第一次确认所需，不包含云端写入结果）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CloudSyncMergePreview {
+    /// 本机原图库名称。
+    pub source_library_name: String,
+    /// 云端图库 ID。
+    pub cloud_library_id: String,
+    /// 云端活跃条目数。
+    pub cloud_active_items: usize,
+    /// 云端回收站条目数。
+    pub cloud_trashed_items: usize,
+    /// 本机活跃条目数。
+    pub source_active_items: usize,
+    /// 本机回收站条目数（保留原库，不并入）。
+    pub source_trashed_items: usize,
+    /// 直接新增到合并图库的条目数。
+    pub direct_new: usize,
+    /// 同 ID 内容不同、保留双方（本机版本另存新 ID）数。
+    pub same_id_conflict_rekey: usize,
+    /// 云端历史曾清空 ID、本机版本另存新 ID（不复活）数。
+    pub cloud_purged_rekey: usize,
+    /// 完全相同跳过数。
+    pub identical_skipped: usize,
+    /// 本机回收站留原库不合并数。
+    pub source_trash_skipped: usize,
+    /// 疑似同内容不同 ID 的组数（均保留，不重复计数）。
+    pub suspected_duplicate_groups: usize,
+    /// 复用云端已有同路径文件夹数。
+    pub folders_reused: usize,
+    /// 需要新建的文件夹数。
+    pub folders_created: usize,
+    /// 新增标签数。
+    pub tags_added: usize,
+    /// 合并/新增的标签样式数。
+    pub tag_styles_changed: usize,
+    /// 预计上传条目条数（不含图库配置变更）。
+    pub upload_items: usize,
+    /// 预计上传附件字节数（按内容哈希去重估算）。
+    pub upload_bytes: u64,
+    /// 预计上传批次数（含图库配置批次，按现有协议预算估算）。
+    pub upload_batches: usize,
+    /// 预计会超单条/单批附件预算而需要隔离的条目数（如能预判）。
+    pub oversized_items: usize,
+}
+
+/// 合并准备完成后返回给界面的结果（仍在上传前）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CloudSyncMergeResult {
+    /// 第一次确认时的预览分类计数。
+    pub preview: CloudSyncMergePreview,
+    /// 新合并图库的图库 ID。
+    pub merge_library_id: String,
+    /// 新合并图库的本地名称。
+    pub merge_library_name: String,
+    /// 已在本机导入的新增/另存条目数。
+    pub imported_items: usize,
+    /// 跳过的完全相同条目数。
+    pub skipped_identical: usize,
+    /// 同 ID 冲突另存新 ID 数。
+    pub same_id_conflict_rekey: usize,
+    /// 历史清空 ID 另存新 ID 数。
+    pub purged_rekey: usize,
+    /// 保留在原库的本机回收站条目数。
+    pub source_trash_skipped: usize,
+    /// 原图库名称（用于结果提示）。
+    pub source_library_name: String,
+}
+
+/// 云同步错误分类（用于界面与持久化的非敏感摘要）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudSyncErrorKind {
+    /// 离线/网络中断/超时。
+    Offline,
+    /// 授权失效，需要重新填写凭据。
+    NeedsAuth,
+    /// 权限不足（无权写入/读取）。
+    PermissionDenied,
+    /// 云端空间不足/配额已满。
+    SpaceFull,
+    /// 被服务端限流，需要等待后重试。
+    RateLimited,
+    /// 条目超限或被隔离。
+    Blocked,
+    /// 未知失败。
+    Unknown,
+}
+
+/// 把核心云同步错误归类为稳定的非敏感类别。
+pub fn classify_cloud_sync_error(error: &CoreError) -> CloudSyncErrorKind {
+    if error.cloud_sync_auth_failed() {
+        return CloudSyncErrorKind::NeedsAuth;
+    }
+    if error.cloud_sync_retry_after().is_some() {
+        return CloudSyncErrorKind::RateLimited;
+    }
+    let text = error.to_string();
+    if text.contains("空间不足")
+        || text.contains("StorageFull")
+        || text.contains("HTTP 507")
+        || text.contains("配额")
+        || text.contains("Quota")
+    {
+        return CloudSyncErrorKind::SpaceFull;
+    }
+    if text.contains("认证失败")
+        || text.contains("授权失效")
+        || text.contains("AccessDenied")
+        || text.contains("InvalidAccessKey")
+        || text.contains("SignatureDoesNotMatch")
+        || text.contains("ExpiredToken")
+    {
+        return CloudSyncErrorKind::NeedsAuth;
+    }
+    if text.contains("权限不足")
+        || text.contains("无权限")
+        || text.contains("HTTP 403")
+        || text.contains("Permission")
+    {
+        return CloudSyncErrorKind::PermissionDenied;
+    }
+    if text.contains("被隔离")
+        || text.contains("超过")
+        || text.contains("超限")
+        || text.contains("超预算")
+    {
+        return CloudSyncErrorKind::Blocked;
+    }
+    match error {
+        CoreError::Io(io) => match io.kind() {
+            std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::HostUnreachable
+            | std::io::ErrorKind::NetworkUnreachable
+            | std::io::ErrorKind::NetworkDown => CloudSyncErrorKind::Offline,
+            _ if text.contains("网络失败")
+                || text.contains("连接")
+                || text.contains("超时")
+                || text.contains("无法解析") => CloudSyncErrorKind::Offline,
+            _ => CloudSyncErrorKind::Unknown,
+        },
+        _ => CloudSyncErrorKind::Unknown,
+    }
+}
+
 /// Fullfold核心库接口；所有方法均为阻塞调用。
 pub trait Backend {
     /// 图库基本信息。
@@ -2907,6 +3168,45 @@ pub trait Backend {
     /// 采用某个冲突原稿标题，清除标题冲突并记录为新的本地变更。
     fn cloud_sync_resolve_title(&self, _item_id: &ItemId, _title: &str) -> Result<Item> {
         Err(CoreError::Unsupported("当前后端不支持处理云同步冲突".to_string()))
+    }
+
+    /// 只读检查远端目标目录与库头（不创建目录、不写远端）。
+    fn cloud_sync_inspect(&self, _target: &CloudSyncTarget) -> Result<CloudSyncTargetInspection> {
+        Err(CoreError::Unsupported("当前后端不支持检查云端图库".to_string()))
+    }
+
+    /// 读取当前本机图库的条目与配置摘要（只读）。
+    fn cloud_sync_local_summary(&self) -> Result<CloudSyncLocalSummary> {
+        Ok(CloudSyncLocalSummary::default())
+    }
+
+    /// 读取有限条待上传/被隔离条目（不扫全库、不联网、不含凭据或绝对路径）。
+    fn cloud_sync_pending_items(&self, _limit: usize) -> Result<CloudSyncPendingList> {
+        Ok(CloudSyncPendingList::default())
+    }
+
+    /// 非空库合并第一步：在 `dest_root` 新建空合并库，只读加入并下载云端，
+    /// 读取本机原库生成合并计划；不写云端、不改原库、不导入本机条目。
+    fn cloud_sync_merge_preview(
+        &self,
+        _target: &CloudSyncTarget,
+        _dest_root: &std::path::Path,
+        _dest_name: &str,
+        _cancel: &std::sync::atomic::AtomicBool,
+        _progress: &mut dyn FnMut(CloudSyncMergeProgress),
+    ) -> Result<CloudSyncMergePreview> {
+        Err(CoreError::Unsupported("当前后端不支持合并到云端图库".to_string()))
+    }
+
+    /// 非空库合并第二步：把本机原库内容安全导入已下载云端的合并库；
+    /// 仍不写云端，准备完成后等待用户再次选择同步方式。
+    fn cloud_sync_merge_apply(
+        &self,
+        _dest_root: &std::path::Path,
+        _cancel: &std::sync::atomic::AtomicBool,
+        _progress: &mut dyn FnMut(CloudSyncMergeProgress),
+    ) -> Result<CloudSyncMergeResult> {
+        Err(CoreError::Unsupported("当前后端不支持合并到云端图库".to_string()))
     }
 }
 

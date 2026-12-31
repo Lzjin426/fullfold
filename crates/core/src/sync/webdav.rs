@@ -41,6 +41,90 @@ const LOCK_VERSION_PREFIX: &str = "lock-sha256:";
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>"#;
 const LOCK_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner><D:href>fullfold-sync</D:href></D:owner></D:lockinfo>"#;
 
+/// WebDAV 目标目录检查结果（只读）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WebDavDirectoryState {
+    /// 目录不存在。
+    Missing,
+    /// 目录存在且为空。
+    Empty,
+    /// 目录存在但不是空集合（或没有可用子项信息）。
+    NonEmpty,
+    /// 目标路径是文件而不是集合。
+    File,
+}
+
+/// 校验 WebDAV 单层安全同步目录名：去首尾空白后非空、单层、不以 `.`/`..` 指代父级、
+/// 不含 `/`、`\`、控制字符、查询/片段分隔符。返回规范化后的目录名。
+pub fn validate_webdav_directory(raw: &str) -> Result<String> {
+    let name = raw.trim();
+    if name.is_empty() || name.len() > 128 {
+        return Err(CoreError::Unsupported(
+            "WebDAV 同步目录名长度必须为 1–128 字节".to_string(),
+        ));
+    }
+    if name == "." || name == ".." {
+        return Err(CoreError::Unsupported(
+            "WebDAV 同步目录名不能是 `.` 或 `..`".to_string(),
+        ));
+    }
+    if name.chars().any(|ch| {
+        ch.is_control() || matches!(ch, '/' | '\\' | '?' | '#' | '%')
+    }) {
+        return Err(CoreError::Unsupported(
+            "WebDAV 同步目录名只能是单层安全名称，不能包含斜杠、反斜杠、控制字符或 ? # %".to_string(),
+        ));
+    }
+    if name.ends_with('.') {
+        return Err(CoreError::Unsupported(
+            "WebDAV 同步目录名不能以点号结尾".to_string(),
+        ));
+    }
+    Ok(name.to_string())
+}
+
+/// 把 WebDAV 服务地址与单层同步目录拼成目标目录 URL（只做字符串/URL 校验，不发起网络请求）。
+pub fn webdav_directory_endpoint(base: &str, directory: &str) -> Result<String> {
+    let name = validate_webdav_directory(directory)?;
+    let trimmed = base.trim();
+    let mut base_url = Url::parse(trimmed)
+        .map_err(|error| CoreError::Corrupt(format!("WebDAV 服务地址非法：{error}")))?;
+    if !base_url.username().is_empty() || base_url.password().is_some() {
+        return Err(CoreError::Corrupt(
+            "WebDAV 地址不能包含账号或密码，请作为独立参数传入".to_string(),
+        ));
+    }
+    if base_url.query().is_some() || base_url.fragment().is_some() {
+        return Err(CoreError::Corrupt(
+            "WebDAV 地址不能包含查询参数或片段".to_string(),
+        ));
+    }
+    match base_url.scheme() {
+        "https" => {}
+        "http" if host_is_loopback(&base_url) => {}
+        "http" => {
+            return Err(CoreError::Unsupported(
+                "WebDAV 默认要求 HTTPS；仅本机回环地址允许明文 HTTP 测试".to_string(),
+            ));
+        }
+        _ => {
+            return Err(CoreError::Unsupported(
+                "WebDAV 地址只支持 http/https".to_string(),
+            ));
+        }
+    }
+    {
+        let mut segments = base_url.path_segments_mut().map_err(|_| {
+            CoreError::Corrupt("WebDAV 服务地址不能作为基础路径".to_string())
+        })?;
+        segments.pop_if_empty().push(&name).push("");
+    }
+    // 交给构造函数再统一校验一遍路径与编码，避免双重规则漂移。
+    let text = base_url.to_string();
+    let _ = WebDavStorage::new(&text, "", "")?;
+    Ok(text)
+}
+
 /// 真实 WebDAV 存储：把 `<base_url>/<key>` 映射为 DAV 资源。
 pub struct WebDavStorage {
     base_url: Url,
@@ -213,6 +297,83 @@ impl WebDavStorage {
                 "WebDAV 远端目录不存在（404），连接测试不会自动创建目录".to_string(),
             ))),
             status => Err(self.status_error("连接测试", status)),
+        }
+    }
+
+    /// 只读检查目标集合（当前 `base_url` 指向同步目录本身）：不创建目录、不写对象。
+    pub(crate) fn inspect_base_collection(&self) -> Result<WebDavDirectoryState> {
+        let headers = vec![
+            ("Depth".to_string(), "1".to_string()),
+            ("Content-Type".to_string(), XML_CONTENT_TYPE.to_string()),
+        ];
+        let response = self.request_retry(
+            "PROPFIND",
+            &self.base_url_text,
+            &headers,
+            Some(PROPFIND_BODY.as_bytes()),
+            PROPFIND_MAX_BYTES,
+        )?;
+        match response.status {
+            404 => Ok(WebDavDirectoryState::Missing),
+            200 | 207 => {
+                let entries = parse_multistatus(&response.body)?;
+                let self_path = self.base_path_decoded.trim_end_matches('/').to_string();
+                let mut self_collection: Option<bool> = None;
+                let mut has_child = false;
+                for entry in &entries {
+                    let resolved = if entry.href.starts_with("http://")
+                        || entry.href.starts_with("https://")
+                    {
+                        Url::parse(entry.href.trim()).map_err(|error| {
+                            CoreError::Corrupt(format!("PROPFIND href 非法：{error}"))
+                        })?
+                    } else {
+                        self.base_url.join(entry.href.trim()).map_err(|error| {
+                            CoreError::Corrupt(format!("PROPFIND href 非法：{error}"))
+                        })?
+                    };
+                    if resolved.origin() != self.base_url.origin() {
+                        return Err(CoreError::Corrupt(
+                            "PROPFIND 返回跨源 href，已拒绝".to_string(),
+                        ));
+                    }
+                    let decoded = percent_decode(resolved.path())?;
+                    let path = decoded.trim_end_matches('/');
+                    if path == self_path {
+                        self_collection = Some(entry.is_collection);
+                    } else if !self_path.is_empty() && decoded.starts_with(&format!("{self_path}/")) {
+                        has_child = true;
+                    }
+                }
+                if self_collection == Some(false) {
+                    Ok(WebDavDirectoryState::File)
+                } else if has_child {
+                    Ok(WebDavDirectoryState::NonEmpty)
+                } else {
+                    Ok(WebDavDirectoryState::Empty)
+                }
+            }
+            status => Err(self.status_error("检查目录", status)),
+        }
+    }
+
+    /// 仅在确认新建后创建当前目标集合（单层同步目录）；已存在（405）返回 `Ok(false)`。
+    /// 不删除目录，不覆盖同名文件；父目录缺失（409）明确报错。
+    pub(crate) fn create_base_collection(&self) -> Result<bool> {
+        let response = self.request_retry(
+            "MKCOL",
+            &self.base_url_text,
+            &[],
+            None,
+            ERROR_BODY_MAX_BYTES,
+        )?;
+        match response.status {
+            200 | 201 | 204 => Ok(true),
+            405 => Ok(false),
+            409 => Err(CoreError::Io(std::io::Error::other(
+                "WebDAV 创建目录失败：父目录不存在（HTTP 409），请检查服务地址或同步目录".to_string(),
+            ))),
+            status => Err(self.status_error("创建目录", status)),
         }
     }
 

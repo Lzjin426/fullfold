@@ -63,7 +63,7 @@ impl CredentialService {
                 endpoint: normalize_endpoint(endpoint),
                 bucket: String::new(),
                 region: "auto".to_string(),
-                prefix: String::new(),
+                prefix: prefix.trim().trim_matches('/').to_string(),
                 path_style: None,
             },
             CloudSyncProvider::S3 => {
