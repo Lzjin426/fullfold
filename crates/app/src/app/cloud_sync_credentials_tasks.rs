@@ -11,7 +11,7 @@ use crate::state::cloud_credentials::{
 use crate::state::cloud_sync::{
     CloudCredentialAction, CloudCredentialKind, CloudCredentialReason, CloudCredentialTask,
     CloudSyncErrorCategory, CloudSyncPage, CloudSyncPrefs, restore_failure_category,
-    restore_from_secure_store, save_prefs_for,
+    restore_from_secure_store, restore_session_plan, save_prefs_for,
 };
 use crate::ui::settings_modal::SettingsTab;
 use crate::*;
@@ -167,7 +167,17 @@ impl AppView {
                     self.cloud_sync.credential_error = None;
                     self.cloud_sync.page = CloudSyncPage::Connected;
                     if let Some(profile) = self.cloud_sync.profile.as_mut() {
-                        if !has_pending_rate_limit {
+                        if !has_pending_rate_limit
+                            && !matches!(
+                                profile.last_error,
+                                Some(
+                                    CloudSyncErrorCategory::Blocked
+                                        | CloudSyncErrorCategory::SecureStoreFailed
+                                        | CloudSyncErrorCategory::NeedsAuth
+                                        | CloudSyncErrorCategory::RestartNeedsCreds
+                                )
+                            )
+                        {
                             profile.clear_failure();
                         }
                     }
@@ -177,13 +187,14 @@ impl AppView {
                     ) {
                         save_prefs_for(&info, Some(profile));
                     }
-                    // 仅恢复成功且原意愿为自动同步时触发一次同步。
-                    let auto = self
+                    // 恢复成功只建立会话；仅原意愿为自动同步时触发一次同步，手动恢复保持仅重连。
+                    let trigger_sync = self
                         .cloud_sync
                         .profile
                         .as_ref()
-                        .is_some_and(|profile| profile.auto_sync);
-                    self.cloud_sync_push_session(auto, cx);
+                        .and_then(restore_session_plan)
+                        .is_some_and(|plan| plan.trigger_sync);
+                    self.cloud_sync_push_session(trigger_sync, cx);
                     self.cloud_sync_request_status(cx);
                     self.cloud_sync_request_pending(cx);
                     if self.window_controls.settings_tab == Some(SettingsTab::CloudSync)

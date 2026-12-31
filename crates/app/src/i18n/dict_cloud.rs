@@ -83,6 +83,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("已关闭自动同步，不会在后台自动联网", "Automatic sync disabled; no background network activity"),
     ("已断开云同步连接，本地图库与文件未删除", "Cloud sync disconnected; local library and files were not deleted"),
     ("云同步完成", "Cloud sync complete"),
+    ("有 {} 条超限未上传，已保留在本机", "{} oversized items were not uploaded; originals are kept on this device"),
     ("同步发现冲突，已保留双方原稿", "Sync found conflicts; both originals were kept"),
     ("云同步未完成", "Cloud sync did not complete"),
     ("已采用所选标题原稿，将在下次同步上传", "Selected title original applied; it will upload on the next sync"),

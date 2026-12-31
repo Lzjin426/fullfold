@@ -5,7 +5,8 @@ use crate::state::cloud_credentials::CredentialFailure;
 use crate::state::cloud_sync::{
     CloudSyncPage, CloudSyncState, apply_form_provider_preset, cloud_sync_unavailable_reason,
     directory_allows_create, directory_allows_join, local_summary_is_empty, plan_sync_mode,
-    restore_failure_category, restore_from_secure_store, sanitize_error_message,
+    restore_failure_category, restore_from_secure_store, restore_session_plan,
+    sanitize_error_message,
 };
 use fullfold_core::{
     CloudSyncDirectoryState, CloudSyncLocalSummary, CloudSyncProvider, CloudSyncTarget,
@@ -27,21 +28,47 @@ fn sample_target() -> CloudSyncTarget {
 }
 
 #[test]
-fn defaults_use_fullfold_prefix_and_auto_region_with_empty_other_fields() {
+fn defaults_use_fullfold_prefix_and_empty_region_with_empty_other_fields() {
     let prefs = CloudSyncPrefs::default();
     assert_eq!(prefs.provider, CloudSyncProvider::WebDav);
-    assert_eq!(prefs.region, "auto");
+    assert!(prefs.region.is_empty(), "新表单 Region 默认留空以显示占位");
     assert_eq!(prefs.prefix, "Fullfold");
     assert!(prefs.endpoint.is_empty());
     assert!(prefs.bucket.is_empty());
     assert!(!prefs.auto_sync && !prefs.secure_store);
     assert_eq!(prefs.last_error_message, None);
-    let state = CloudSyncState::default();
+    let mut state = CloudSyncState::default();
     assert_eq!(state.prefix, "Fullfold");
-    assert_eq!(state.region, "auto");
+    assert!(state.region.is_empty(), "状态默认 Region 必须为空");
     assert_eq!(state.provider, CloudSyncProvider::WebDav);
     assert!(state.endpoint.is_empty() && state.bucket.is_empty());
     assert!(!state.credential_restore_attempted);
+    state.region = "us-east-1".into();
+    state.reset_for_library();
+    assert!(state.region.is_empty(), "切库/清理后 Region 回到空默认");
+    let flow_actions = include_str!("../../src/app/cloud_sync_flow_actions.rs");
+    assert!(flow_actions.contains("self.cloud_sync.region.clear()"));
+    let legacy_auto = serde_json::json!({
+        "libraries": {
+            "lib|/tmp/old": {
+                "provider": "s3",
+                "endpoint": "https://s3.example.test",
+                "bucket": "bucket-a",
+                "region": "auto",
+                "prefix": "Fullfold",
+                "auto_sync": true,
+                "secure_store": true
+            }
+        }
+    })
+    .to_string();
+    assert_eq!(
+        parse_prefs_file(&legacy_auto)
+            .get("lib|/tmp/old")
+            .map(|prefs| prefs.region.as_str()),
+        Some("auto"),
+        "旧保存的 auto 区域必须保留"
+    );
 }
 
 #[test]
@@ -295,6 +322,166 @@ fn sync_success_keeps_secure_store_failure_until_save_or_disable_succeeds() {
 }
 
 #[test]
+fn manual_secure_restore_reconnects_without_auto_sync_or_trigger() {
+    let target = sample_target();
+    let mut prefs = CloudSyncPrefs::default();
+    prefs.apply_target_nonsecret(&target);
+    prefs.auto_sync = false;
+    prefs.secure_store = true;
+    assert!(restore_from_secure_store(&prefs));
+    let plan = restore_session_plan(&prefs).expect("手动安全保存应恢复连接");
+    assert!(!plan.trigger_sync, "手动恢复只重连，不触发同步");
+
+    let mut state = CloudSyncState::default();
+    state.apply_loaded_profile("lib|/tmp/example".into(), Some(prefs.clone()));
+    assert_eq!(state.page, CloudSyncPage::Connected);
+    assert!(!state.is_connected(), "恢复前尚未持有本次会话凭据");
+    // 模拟 cloud_sync_finish_read 恢复成功后的连接建立（不修改 auto_sync）。
+    state.mark_connected(target.clone());
+    assert!(state.is_connected());
+    assert_eq!(state.page, CloudSyncPage::Connected);
+    let profile = state.profile.as_ref().unwrap();
+    assert!(!profile.auto_sync, "手动恢复后必须保持非自动同步");
+    assert!(profile.secure_store, "恢复不丢失安全保存授权");
+    assert_eq!(profile.last_error, None);
+
+    let tasks = include_str!("../../src/app/cloud_sync_credentials_tasks.rs");
+    let finish_read = tasks
+        .split_once("fn cloud_sync_finish_read")
+        .expect("恢复回执函数")
+        .1
+        .split_once("fn cloud_credential_library_for_tasks")
+        .expect("恢复函数边界")
+        .0;
+    assert!(finish_read.contains("restore_session_plan"));
+    assert!(finish_read.contains("self.cloud_sync_push_session(trigger_sync, cx)"));
+    assert!(
+        !finish_read.contains("cloud_sync_enable_secure_store")
+            && !finish_read.contains("CloudCredentialAction::Write"),
+        "恢复成功不得写入新的安全存储凭据"
+    );
+    assert!(
+        finish_read.contains("CloudSyncErrorCategory::Blocked")
+            && finish_read.contains("CloudSyncErrorCategory::SecureStoreFailed"),
+        "恢复成功不得清除持久 Blocked 或 SecureStoreFailed"
+    );
+}
+
+#[test]
+fn ordinary_run_success_with_target_and_blocked_do_not_clear_secure_store_failure() {
+    let target = sample_target();
+    let mut prefs = CloudSyncPrefs::default();
+    prefs.apply_target_nonsecret(&target);
+    prefs.auto_sync = true;
+    prefs.secure_store = true;
+    prefs.record_failure(
+        CloudSyncErrorCategory::SecureStoreFailed,
+        "keychain failed token=secret at /Users/alice/lib",
+        100,
+        None,
+    );
+    let mut state = CloudSyncState::default();
+    state.apply_loaded_profile("lib|/tmp/example".into(), Some(prefs));
+    // 模拟 handle_run_success 中 run_target=Some 的普通手动同步：mark_connected 不先清错。
+    state.mark_connected(target.clone());
+    assert_eq!(
+        state.profile.as_ref().unwrap().last_error,
+        Some(CloudSyncErrorCategory::SecureStoreFailed),
+        "普通同步的 mark_connected 不得清除 SecureStoreFailed"
+    );
+    let mut summary = fullfold_core::CloudSyncSummary::default();
+    summary.pushed_batches = 1;
+    summary.items_created = 2;
+    state.profile.as_mut().unwrap().record_success(&summary, 200);
+    let profile = state.profile.as_ref().unwrap();
+    assert_eq!(profile.last_success_at, Some(200));
+    assert_eq!(profile.last_attempt_at, Some(200));
+    assert_eq!(profile.pushed_batches, 1);
+    assert_eq!(profile.items_created, 2);
+    assert_eq!(
+        profile.last_error,
+        Some(CloudSyncErrorCategory::SecureStoreFailed),
+        "带 run_target 的普通同步成功仍保留 SecureStoreFailed"
+    );
+    assert_eq!(profile.last_error_at, Some(100));
+    let message = profile.last_error_message.as_deref().unwrap_or("");
+    assert!(!message.contains("secret") && !message.contains("/Users/alice"));
+
+    // Blocked 分支与 SecureStoreFailed 同时存在：保留更高优先级 SecureStoreFailed，不吞掉它。
+    let mut blocked = fullfold_core::CloudSyncSummary::default();
+    blocked.pushed_batches = 3;
+    blocked.blocked_changes = 2;
+    blocked.status = fullfold_core::CloudSyncStatus {
+        enabled: true,
+        pending_changes: 2,
+        blocked_changes: 2,
+        ..Default::default()
+    };
+    state.profile.as_mut().unwrap().record_success(&blocked, 300);
+    let profile = state.profile.as_ref().unwrap();
+    assert_eq!(profile.last_error, Some(CloudSyncErrorCategory::SecureStoreFailed));
+    assert_eq!(profile.last_error_at, Some(100));
+    assert_eq!(profile.pushed_batches, 3);
+    assert_eq!(profile.last_success_at, Some(300));
+    assert!(!profile.clone().reconcile_blocked_status(true, 2, 310));
+    assert_eq!(profile.last_error, Some(CloudSyncErrorCategory::SecureStoreFailed));
+
+    // 安全保存重试成功清除后，状态刷新可重建 Blocked；显式重填凭据重连才可直接清除旧错。
+    assert!(state.profile.as_mut().unwrap().clear_secure_store_failure());
+    assert!(state.profile.as_mut().unwrap().reconcile_blocked_status(true, 2, 320));
+    assert_eq!(
+        state.profile.as_ref().unwrap().last_error,
+        Some(CloudSyncErrorCategory::Blocked)
+    );
+    state
+        .profile
+        .as_mut()
+        .unwrap()
+        .record_failure(CloudSyncErrorCategory::SecureStoreFailed, "再次失败", 400, None);
+    state.mark_connected_after_reauth(target);
+    let profile = state.profile.as_ref().unwrap();
+    assert_eq!(profile.last_error, None, "显式重新填写凭据重连可清旧错");
+    assert!(profile.auto_sync && profile.secure_store);
+    assert!(state.is_connected());
+
+    let messages = include_str!("../../src/app/cloud_sync_messages.rs");
+    let credentials_tasks = include_str!("../../src/app/cloud_sync_credentials_tasks.rs");
+    assert!(messages.contains("let explicit_reauth = reconnecting"));
+    assert!(messages.contains("self.cloud_sync.mark_connected_after_reauth(target.clone())"));
+    assert!(messages.contains("self.cloud_sync.mark_connected(target.clone())"));
+    assert!(messages.contains(
+        "let blocked = summary.status.blocked_changes.max(summary.blocked_changes)"
+    ));
+    assert!(messages.contains("有 {} 条超限未上传，已保留在本机"));
+    assert!(crate::i18n::has_key("有 {} 条超限未上传，已保留在本机"));
+    let finish_write = credentials_tasks
+        .split_once("fn cloud_sync_finish_write")
+        .expect("写入成功处理")
+        .1
+        .split_once("fn cloud_sync_finish_reconnect_secure_update")
+        .expect("写入处理边界")
+        .0;
+    assert!(finish_write.contains("profile.clear_secure_store_failure()"));
+    let finish_delete = credentials_tasks
+        .split_once("fn cloud_sync_finish_delete")
+        .expect("关闭安全保存删除处理")
+        .1;
+    assert!(finish_delete.contains("profile.clear_secure_store_failure()"));
+
+    // 关闭安全保存只清授权标记，保留 auto 意愿和当前连接会话。
+    state
+        .profile
+        .as_mut()
+        .unwrap()
+        .record_failure(CloudSyncErrorCategory::SecureStoreFailed, "保存失败", 500, None);
+    state.clear_secure_store_flag();
+    assert!(state.is_connected(), "关闭安全保存后本次会话连接继续");
+    let profile = state.profile.as_ref().unwrap();
+    assert!(profile.auto_sync && !profile.secure_store);
+    assert_eq!(profile.last_error, Some(CloudSyncErrorCategory::SecureStoreFailed));
+}
+
+#[test]
 fn error_sanitizer_removes_url_queries_paths_and_secret_values() {
     let raw = "读取 https://alice:secret@dav.example.test/private?token=abc#x 失败 \
         password=hunter2 Authorization: Bearer tok123 /Users/alice/Gallery/item \
@@ -322,11 +509,18 @@ fn restore_gate_and_failure_categories_distinguish_restart_creds_from_secure_sto
     let mut prefs = CloudSyncPrefs::default();
     assert!(!restore_from_secure_store(&prefs));
     prefs.secure_store = true;
-    assert!(!restore_from_secure_store(&prefs), "仅安全保存、手动模式不自动恢复联网");
+    assert!(
+        restore_from_secure_store(&prefs),
+        "手动同步 + 安全保存也应重启恢复连接（只重连，不自动同步）"
+    );
+    let manual_plan = restore_session_plan(&prefs).expect("手动安全保存恢复计划");
+    assert!(!manual_plan.trigger_sync, "手动恢复不得自动触发同步");
     prefs.auto_sync = true;
     assert!(restore_from_secure_store(&prefs));
+    assert!(restore_session_plan(&prefs).unwrap().trigger_sync);
     prefs.secure_store = false;
     assert!(!restore_from_secure_store(&prefs));
+    assert!(restore_session_plan(&prefs).is_none(), "仅本次自动模式不恢复");
     prefs.secure_store = true;
     for paused in [
         CloudSyncErrorCategory::NeedsAuth,
@@ -338,9 +532,18 @@ fn restore_gate_and_failure_categories_distinguish_restart_creds_from_secure_sto
             !restore_from_secure_store(&prefs),
             "上次暂停后重启不得自动读取或联网：{paused:?}"
         );
+        assert!(restore_session_plan(&prefs).is_none());
     }
+    prefs.auto_sync = false;
+    prefs.record_failure(CloudSyncErrorCategory::RateLimited, "wait", 1, Some(100));
+    assert!(restore_from_secure_store(&prefs), "手动安全保存限流等待仍可恢复");
+    assert!(!restore_session_plan(&prefs).unwrap().trigger_sync);
+    prefs.auto_sync = true;
     prefs.record_failure(CloudSyncErrorCategory::RateLimited, "wait", 1, Some(100));
     assert!(restore_from_secure_store(&prefs), "限流等待仍可恢复后按截止时间等待");
+    assert!(restore_session_plan(&prefs).unwrap().trigger_sync);
+    prefs.record_failure(CloudSyncErrorCategory::Blocked, "超限", 1, None);
+    assert!(restore_from_secure_store(&prefs), "Blocked 不阻止恢复连接");
     assert_eq!(
         restore_failure_category(CredentialFailure::Missing),
         CloudSyncErrorCategory::RestartNeedsCreds
@@ -479,7 +682,7 @@ fn secure_store_failure_keeps_connection_and_auto_wish() {
     assert_eq!(state.page, CloudSyncPage::Connected);
 
     // 重新输入凭据连接成功：清除失败，保留 auto 意愿，供调用方只触发一次同步。
-    state.mark_connected(target.clone());
+    state.mark_connected_after_reauth(target.clone());
     assert!(state.is_connected());
     let profile = state.profile.as_ref().unwrap();
     assert!(profile.auto_sync && profile.secure_store);

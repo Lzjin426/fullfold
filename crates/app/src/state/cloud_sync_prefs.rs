@@ -129,7 +129,7 @@ impl Default for CloudSyncPrefs {
             provider: CloudSyncProvider::WebDav,
             endpoint: String::new(),
             bucket: String::new(),
-            region: "auto".to_string(),
+            region: String::new(),
             prefix: "Fullfold".to_string(),
             auto_sync: false,
             secure_store: false,
@@ -151,11 +151,11 @@ impl Default for CloudSyncPrefs {
     }
 }
 
-/// 启动时是否尝试从系统安全存储恢复：仅显式允许安全保存且仍开启自动同步时恢复；
-/// 上次已因授权失效/重启无凭据/安全存储读取失败暂停时不再自动读取或联网，等用户重填。
+/// 启动时是否尝试从系统安全存储恢复：只要用户显式允许安全保存且未处于
+/// 需要重新授权/重输凭据/安全存储读取失败的持久暂停态，就恢复本次连接；
+/// 恢复后是否自动同步由 `auto_sync` 单独决定（手动模式只重连、不自动同步）。
 pub fn restore_from_secure_store(prefs: &CloudSyncPrefs) -> bool {
     prefs.secure_store
-        && prefs.auto_sync
         && !matches!(
             prefs.last_error,
             Some(
@@ -164,6 +164,18 @@ pub fn restore_from_secure_store(prefs: &CloudSyncPrefs) -> bool {
                     | CloudSyncErrorCategory::SecureStoreFailed
             )
         )
+}
+
+/// 恢复成功后是否触发同步：手动模式保持仅重连，自动模式恢复后触发一次同步。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloudSyncRestorePlan {
+    pub trigger_sync: bool,
+}
+
+pub fn restore_session_plan(prefs: &CloudSyncPrefs) -> Option<CloudSyncRestorePlan> {
+    restore_from_secure_store(prefs).then_some(CloudSyncRestorePlan {
+        trigger_sync: prefs.auto_sync,
+    })
 }
 
 /// 三选/Prefs 状态机计划（纯函数，供动作与单测共用）。
@@ -272,15 +284,16 @@ impl CloudSyncPrefs {
         self.items_created = summary.items_created;
         self.items_updated = summary.items_updated;
         self.conflicts = summary.conflicts;
-        if blocked > 0 {
-            self.record_blocked(blocked, now_ms, true);
-        } else if let Some((message, error_at, retry_after)) = preserved_secure_failure {
-            // 安全保存失败只能由重新保存成功或关闭安全保存成功清除；
-            // 普通同步成功只更新同步摘要与成功时间，不覆盖该分类。
+        if let Some((message, error_at, retry_after)) = preserved_secure_failure {
+            // 安全保存失败只能由重新保存成功、关闭安全保存删除成功或显式重新授权清除；
+            // 普通同步成功只更新同步摘要与成功时间，且优先于同时出现的 Blocked 保留，
+            // 超限条目仍由 status.blocked_changes 展示，待安全保存恢复后在状态刷新/下次运行重建 Blocked。
             self.last_error = Some(CloudSyncErrorCategory::SecureStoreFailed);
             self.last_error_message = message;
             self.last_error_at = error_at;
             self.retry_after_until_ms = retry_after;
+        } else if blocked > 0 {
+            self.record_blocked(blocked, now_ms, true);
         }
     }
 

@@ -507,10 +507,18 @@ impl AppView {
         self.cloud_sync.run.remaining_recovery = summary.remaining_recovery;
         self.cloud_sync.run.last_summary = Some(summary.clone());
         let old_profile = self.cloud_sync.profile.clone();
+        let explicit_reauth = reconnecting
+            || (matches!(action, CloudSyncAction::Create | CloudSyncAction::Join)
+                && !was_connected);
         let mut connected_target = None;
         if let Some(target) = run_target {
             connected_target = Some(target.clone());
-            self.cloud_sync.mark_connected(target.clone());
+            if explicit_reauth {
+                self.cloud_sync.mark_connected_after_reauth(target.clone());
+            } else {
+                // 普通手动/重试同步成功不得借 mark_connected 清掉 SecureStoreFailed。
+                self.cloud_sync.mark_connected(target.clone());
+            }
             if let Some(info) = self.lib.clone().filter(|_| !self.is_fake) {
                 self.cloud_sync.ensure_profile_key(library_pref_key(&info));
             }
@@ -558,7 +566,16 @@ impl AppView {
             self.cloud_sync_request_conflicts(cx);
         }
         if !auto && !fresh_connection {
-            if summary.remaining_batches > 0 || summary.remaining_recovery > 0 {
+            let blocked = summary.status.blocked_changes.max(summary.blocked_changes);
+            if blocked > 0 {
+                self.show_notice(
+                    crate::i18n::tf(
+                        "有 {} 条超限未上传，已保留在本机",
+                        &[("0", format!("{blocked}"))],
+                    )
+                    .to_string(),
+                );
+            } else if summary.remaining_batches > 0 || summary.remaining_recovery > 0 {
                 self.show_notice(
                     crate::i18n::tf(
                         "分批收取已暂停：还有 {} 批云端变更、{} 项清空恢复待继续",
