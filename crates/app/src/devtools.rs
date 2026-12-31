@@ -743,8 +743,7 @@ mod matrix_probe;
 pub(crate) mod popout_probe; pub(crate) mod reader_probe; mod rw_probe; mod state_quiet;
 mod rects;
 mod search_extra;
-mod state;
-mod state_video;
+mod state; mod state_video;
 #[cfg(feature = "devtools")]
 mod update_demo;
 pub(crate) use update_demo::{demo_update_state, demo_update_state_for_scene};
