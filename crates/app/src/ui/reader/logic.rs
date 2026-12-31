@@ -360,3 +360,8 @@ pub(crate) fn should_hide_duplicate_title(item: &Item, markdown: &str) -> bool {
     // 防止极短独立标题恰好与首段前两字相同被误杀。
     title_chars >= 12 || title_chars * 10 >= para_chars * 6
 }
+
+/// 阅读器当前预设命中的实际字族（未命中返回 `None`，走平台回退字体栈）。
+pub(crate) fn current_reader_font_family(preset: &str, cx: &App) -> Option<String> {
+    resolve_reader_font(preset, available_fonts(cx)).map(|family| family.to_string())
+}

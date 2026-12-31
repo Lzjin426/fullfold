@@ -598,17 +598,12 @@ mod find;
 pub(crate) mod image_focus;
 use find::*;
 pub(crate) use logic::{
-    is_reader_top_tip_key, preferred_reader_image, resolve_reader_font,
+    current_reader_font_family, is_reader_top_tip_key, preferred_reader_image, resolve_reader_font,
     should_hide_duplicate_title, strip_render_indent, visible_reader_tools, IndentMap,
     READER_FONT_PRESETS,
 };
 
-/// 阅读器当前预设命中的实际字族（未命中返回 `None`，走平台回退字体栈）。
-pub(crate) fn current_reader_font_family(preset: &str, cx: &App) -> Option<String> {
-    resolve_reader_font(preset, logic::available_fonts(cx)).map(|family| family.to_string())
-}
-mod image_corners;
-pub(crate) use image_corners::*;
+mod image_corners; pub(crate) use image_corners::*;
 mod image_resize;
 pub(crate) mod hidden_blocks;
 mod reader_style;
