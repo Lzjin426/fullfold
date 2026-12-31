@@ -25,7 +25,9 @@ const WATCH_DIRS: &[&str] = &[
 
 fn main() {
     println!("cargo:rerun-if-env-changed=FULLFOLD_DEV_EDITION");
+    println!("cargo:rerun-if-env-changed=FULLFOLD_WINDOWS_TRIAL");
     println!("cargo:rustc-check-cfg=cfg(fullfold_dev_edition)");
+    println!("cargo:rustc-check-cfg=cfg(fullfold_windows_trial)");
     let root = repo_root();
     if !dev_edition() {
         // 正式版：不碰 git、不监听工作区，注入确定值，产物可复现。
@@ -34,6 +36,11 @@ fn main() {
     }
     // 开发版构建：编译期开关，测试样例种子等能力只在开发版二进制里存在。
     println!("cargo:rustc-cfg=fullfold_dev_edition");
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows")
+        && std::env::var("FULLFOLD_WINDOWS_TRIAL").is_ok_and(|value| value == "1")
+    {
+        println!("cargo:rustc-cfg=fullfold_windows_trial");
+    }
     watch_worktree(&root);
     match git_stamp(&root) {
         Some((sha, dirty)) => print_stamp(&sha, dirty),

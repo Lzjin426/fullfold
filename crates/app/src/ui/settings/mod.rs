@@ -5,6 +5,7 @@
 //! - 浏览器插件：连接状态、6 位配对码、安装步骤与管理
 //! - 存储与数据：当前储存库、磁盘占用与回收站、日志
 //! - 连接：笔记软件导出与系统照片
+//! - 云同步：WebDAV / S3 连接、系统安全保存与同步状态
 //! - Agent：本地资料库授权、命令行检测与技能安装
 //! - 使用指南：安装与常用操作
 //! - 意见反馈：提交反馈（图片，自动附带软件版本与系统版本）与「我的反馈」状态追踪
@@ -34,6 +35,7 @@ pub(crate) enum SettingsTab {
     Storage,
     Migration,
     Connections,
+    CloudSync,
     Agent,
     Advanced,
     Guide,
@@ -49,6 +51,7 @@ pub(crate) fn settings_tab(name: &str) -> Option<SettingsTab> {
         "reader" | "reading" => Some(SettingsTab::Reader),
         "translation" | "translate" | "ai" => Some(SettingsTab::Translation),
         "connections" | "conn" | "quiet" => Some(SettingsTab::Connections),
+        "cloud_sync" | "cloud-sync" | "cloudsync" | "cloud" | "sync" => Some(SettingsTab::CloudSync),
         "agent" | "cli" => Some(SettingsTab::Agent),
         "advanced" | "adv" => Some(SettingsTab::Advanced),
         "guide" | "help" | "usage" => Some(SettingsTab::Guide),
@@ -71,6 +74,7 @@ impl SettingsTab {
             SettingsTab::Storage => crate::i18n::t("存储与数据"),
             SettingsTab::Migration => crate::i18n::t("导入与导出"),
             SettingsTab::Connections => crate::i18n::t("连接"),
+            SettingsTab::CloudSync => crate::i18n::t("云同步"),
             SettingsTab::Agent => "Agent",
             SettingsTab::Advanced => crate::i18n::t("高级"),
             SettingsTab::Guide => crate::i18n::t("使用指南"),
@@ -89,6 +93,7 @@ impl SettingsTab {
             SettingsTab::Storage => IconName::HardDrive,
             SettingsTab::Migration => IconName::FolderInput,
             SettingsTab::Connections => IconName::Link,
+            SettingsTab::CloudSync => IconName::Cloud,
             SettingsTab::Agent => IconName::Terminal,
             SettingsTab::Advanced => IconName::Wrench,
             SettingsTab::Guide => IconName::FileText,
@@ -108,7 +113,7 @@ pub(crate) fn settings_height(viewport_h: f32) -> f32 {
     (viewport_h - 72.).clamp(280., SETTINGS_MODAL_MAX_H)
 }
 
-pub(crate) const SETTINGS_TABS: [SettingsTab; 13] = [
+pub(crate) const SETTINGS_TABS: [SettingsTab; 14] = [
     SettingsTab::General,
     SettingsTab::Shortcuts,
     SettingsTab::Reader,
@@ -117,6 +122,7 @@ pub(crate) const SETTINGS_TABS: [SettingsTab; 13] = [
     SettingsTab::Storage,
     SettingsTab::Migration,
     SettingsTab::Connections,
+    SettingsTab::CloudSync,
     SettingsTab::Agent,
     SettingsTab::Advanced,
     SettingsTab::Guide,
@@ -219,6 +225,14 @@ mod about_more;
 mod advanced;
 mod agent;
 mod ambient;
+mod cloud_sync;
+mod cloud_sync_choose;
+mod cloud_sync_conflicts;
+mod cloud_sync_connected;
+mod cloud_sync_library;
+mod cloud_sync_merge;
+mod cloud_sync_onboarding;
+pub(crate) mod cloud_sync_status;
 mod connections;
 mod esc_actions;
 mod extension;
@@ -262,6 +276,7 @@ mod tests {
     };
     use super::{
         SETTINGS_TABS, SettingsTab, proxy_mode_phase, reader_font_phase, settings_seg_phases,
+        settings_tab,
     };
     use crate::{AppSpace, ThemePref};
     use fullfold_core::net::ProxyMode;
@@ -345,6 +360,10 @@ mod tests {
             settings_tab_focus_action(Some(SettingsTab::General), SettingsTab::Reader),
             SettingsTabFocusAction::KeepCurrent
         );
+        assert_eq!(
+            settings_tab_focus_action(Some(SettingsTab::CloudSync), SettingsTab::General),
+            SettingsTabFocusAction::RestoreGridFocus
+        );
     }
 
     #[test]
@@ -384,9 +403,12 @@ mod tests {
         assert_eq!(SETTINGS_TABS[3], SettingsTab::Translation);
         assert_eq!(SETTINGS_TABS[6], SettingsTab::Migration);
         assert_eq!(
-            SETTINGS_TABS[7..9],
-            [SettingsTab::Connections, SettingsTab::Agent]
+            SETTINGS_TABS[7..10],
+            [SettingsTab::Connections, SettingsTab::CloudSync, SettingsTab::Agent]
         );
+        assert_eq!(settings_tab("cloud_sync"), Some(SettingsTab::CloudSync));
+        assert_eq!(settings_tab("cloud"), Some(SettingsTab::CloudSync));
+        assert_eq!(settings_tab("sync"), Some(SettingsTab::CloudSync));
         assert_eq!(SettingsTab::Migration.label(), "导入与导出");
         for (i, tab) in SETTINGS_TABS.iter().enumerate() {
             assert!(!SETTINGS_TABS[..i].contains(tab));

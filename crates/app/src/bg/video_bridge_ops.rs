@@ -43,6 +43,7 @@ pub(super) fn handle_video_bridge_intake(
                             // 先告知桥已真正落盘（HTTP 202），随后通知主界面刷新。
                             let _ = reply.send(Ok(()));
                             let _ = tx.send(Msg::VideoIntakeDone {
+                                library_stamp: Some(library_stamp),
                                 result: Ok(VideoIntakeNotice {
                                     id: outcome.id,
                                     title: core_request.title,
@@ -176,7 +177,7 @@ mod tests {
             .expect("必须回执处理结果");
         assert!(reply.is_ok(), "同库请求应正常落盘：{reply:?}");
         match recv_msg(&rx) {
-            Msg::VideoIntakeDone { result: Ok(notice) } => {
+            Msg::VideoIntakeDone { result: Ok(notice), .. } => {
                 assert!(notice.id.starts_with("cap_"));
                 assert_eq!(notice.title, "示例视频");
             }

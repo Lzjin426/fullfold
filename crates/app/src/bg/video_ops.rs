@@ -273,7 +273,7 @@ impl Worker {
                             })();
                             match result {
                                 Ok(notice) => {
-                                    let _ = tx.send(Msg::VideoIntakeDone { result: Ok(notice) });
+                                    let _ = tx.send(Msg::VideoIntakeDone { library_stamp: None, result: Ok(notice) });
                                 }
                                 Err(ProbeFailure::EngineMissing) => {
                                     let _ = tx.send(Msg::VideoEngineRequired {
@@ -281,13 +281,14 @@ impl Worker {
                                     });
                                 }
                                 Err(ProbeFailure::Failed(reason)) => {
-                                    let _ = tx.send(Msg::VideoIntakeDone { result: Err(reason) });
+                                    let _ = tx.send(Msg::VideoIntakeDone { library_stamp: None, result: Err(reason) });
                                 }
                             }
                         });
                 }
                 None => {
                     let _ = self.tx.send(Msg::VideoIntakeDone {
+                        library_stamp: None,
                         result: Err(crate::i18n::t("尚未打开图库").into()),
                     });
                 }

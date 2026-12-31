@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 mod dict_agent;
+mod dict_cloud;
 mod dict_common;
 mod dict_content;
 mod dict_dialog;
@@ -46,6 +47,7 @@ static ACTIVE: AtomicU8 = AtomicU8::new(0);
 
 const TABLES: &[&[(&str, &str)]] = &[
     dict_agent::ENTRIES,
+    dict_cloud::ENTRIES,
     dict_common::ENTRIES,
     dict_content::ENTRIES,
     dict_dialog::ENTRIES,

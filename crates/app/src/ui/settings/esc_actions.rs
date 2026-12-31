@@ -29,7 +29,7 @@ pub(crate) fn settings_esc_action(
     }
 }
 
-/// 切换设置页签时的焦点衔接：切入快捷键页聚焦搜索框；离开带输入框的页签（快捷键 / 高级）
+/// 切换设置页签时的焦点衔接：切入快捷键页聚焦搜索框；离开带输入框的页签（快捷键 / 高级 / 云同步）
 /// 时立刻交还 `grid_focus`，防止卸载输入框后焦点悬空导致 Esc / ⌘, 失灵。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsTabFocusAction {
@@ -44,7 +44,10 @@ pub(crate) fn settings_tab_focus_action(
 ) -> SettingsTabFocusAction {
     if next == SettingsTab::Shortcuts {
         SettingsTabFocusAction::FocusShortcutSearch
-    } else if matches!(prev, Some(SettingsTab::Shortcuts | SettingsTab::Advanced)) {
+    } else if matches!(
+        prev,
+        Some(SettingsTab::Shortcuts | SettingsTab::Advanced | SettingsTab::CloudSync)
+    ) {
         SettingsTabFocusAction::RestoreGridFocus
     } else {
         SettingsTabFocusAction::KeepCurrent

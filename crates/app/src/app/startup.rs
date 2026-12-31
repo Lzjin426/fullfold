@@ -205,6 +205,10 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             reader_display_cache: ui::reader_pane::ReaderDisplayCache::default(),
             annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore::default(),
             translation: state::translation::TranslationState::new(),
+            cloud_sync: state::cloud_sync::CloudSyncState::default(),
+            pending_cloud_join: None,
+            pending_cloud_join_root: None,
+            cloud_credentials: state::cloud_credentials::CredentialVault::runtime_default(),
             image_adopt_flow: crate::image_adopt::AdoptFlowState::default(),
             rating_flow: crate::app::rating::RatingFlowState::default(),
             clip_images: state::clip_images::ClipImagesState {
@@ -499,6 +503,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
                     let _ = this.update(cx, |this, cx| {
                         this.recheck_apple_photos_on_activation(cx);
                         this.start_external_repo_count_refresh(true);
+                        this.cloud_sync_on_app_query(cx);
                     });
                 })
                 .detach();
@@ -513,6 +518,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
         // 媒体标注排空与取消/重试统一在进入这里之前由退出协调器与平台终止钩子完成。
         subs.push(cx.on_app_quit(|this, _cx| {
             this.cancel_apple_auto_requests();
+            this.cloud_sync_shutdown();
             this.flush_pending_window_bounds();
             #[cfg(not(target_family = "wasm"))]
             crash_report::end_session(&logging::log_dir());

@@ -1,0 +1,148 @@
+//! 设置 → 云同步：界面态、会话凭据、安全存储任务队列与非敏感偏好持久化。
+//!
+//! 凭据（WebDAV 密码、S3 Secret Key 与会话令牌）只保存在内存 `CloudSyncTarget`
+//! 与系统安全存储（经用户显式允许）；`cloud-sync.json` 只写协议、地址、桶/前缀、
+//! 自动同步/安全保存开关与上次成功摘要，绝不写凭据字段。
+
+use std::path::PathBuf;
+
+use fullfold_core::{CloudSyncLocalSummary, CloudSyncMergeResult, CloudSyncTarget};
+
+use super::cloud_credentials::CredentialFailure;
+
+#[path = "cloud_sync_prefs.rs"]
+mod prefs;
+pub use prefs::*;
+
+#[path = "cloud_sync_transitions.rs"]
+mod transitions;
+
+/// 云同步页面当前阶段（已连接主面板/断开页由独立 page 表示）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudSyncPage {
+    Home,
+    Form,
+    ChooseLibrary,
+    LocalChoice,
+    JoinConfirm,
+    MergePreview,
+    MergePreparing,
+    SyncChoice,
+    Connected,
+    Disconnected,
+}
+
+/// 连接成功后的三种同步方式选择。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudSyncSyncMode {
+    AutoWithSecure,
+    AutoSession,
+    Manual,
+}
+
+/// 非空库合并准备完成后、切换图库前暂存的准备结果（仅内存，含本次目标凭据）。
+#[derive(Clone)]
+pub struct PendingCloudMergeReady {
+    pub target: CloudSyncTarget,
+    pub dest_root: PathBuf,
+    pub dest_name: String,
+    pub source_root: PathBuf,
+    pub source_name: String,
+    pub result: CloudSyncMergeResult,
+}
+
+/// 一次自动同步失败后的有界重试提示。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloudSyncRetryInfo {
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub delay_ms: u64,
+}
+
+/// 设置弹窗 Esc：只有未组字且存在云同步确认时，才优先消费取消确认。
+pub fn cloud_sync_escape_cancels(composing: bool, has_confirm: bool) -> bool {
+    !composing && has_confirm
+}
+
+
+/// 启动恢复失败分类：缺凭据/失效凭据归为「重启需凭据」，系统存储读写故障归为安全保存失败。
+pub fn restore_failure_category(failure: CredentialFailure) -> CloudSyncErrorCategory {
+    match failure {
+        CredentialFailure::Missing | CredentialFailure::Invalid => {
+            CloudSyncErrorCategory::RestartNeedsCreds
+        }
+        CredentialFailure::Denied
+        | CredentialFailure::Unavailable
+        | CredentialFailure::Storage => CloudSyncErrorCategory::SecureStoreFailed,
+    }
+}
+
+/// 只读检查结果是否允许确认新建云端图库（WebDAV Missing/Empty；S3 按 core 映射）。
+pub fn directory_allows_create(state: fullfold_core::CloudSyncDirectoryState) -> bool {
+    matches!(
+        state,
+        fullfold_core::CloudSyncDirectoryState::Missing
+            | fullfold_core::CloudSyncDirectoryState::Empty
+    )
+}
+
+/// 加入已有云端图库必须确认目标确实是有效 v2 云端图库。
+pub fn directory_allows_join(state: fullfold_core::CloudSyncDirectoryState) -> bool {
+    matches!(state, fullfold_core::CloudSyncDirectoryState::LibraryExists)
+}
+
+/// 本机图库（活跃+回收站+配置）是否为空库；非空时加入必须先进入 LocalChoice。
+pub fn local_summary_is_empty(summary: &CloudSyncLocalSummary) -> bool {
+    summary.active_items == 0 && summary.trashed_items == 0 && !summary.has_config
+}
+
+/// 表单服务商示例：只预填地址/端点与区域，不覆盖目录/前缀，也不触发测试或保存。
+pub fn apply_form_provider_preset(
+    endpoint: &mut String,
+    region: &mut String,
+    preset_endpoint: &str,
+    preset_region: Option<&str>,
+) {
+    if !preset_endpoint.trim().is_empty() {
+        *endpoint = preset_endpoint.trim().to_string();
+    }
+    if let Some(region_value) = preset_region {
+        let trimmed = region_value.trim();
+        if !trimmed.is_empty() {
+            *region = trimmed.to_string();
+        }
+    }
+}
+
+/// 当前是否为网页/wasm 演示构建（UI 不直接写平台条件，统一从这里取）。
+pub fn cloud_sync_is_web_demo() -> bool {
+    cfg!(target_family = "wasm")
+}
+
+/// 云同步在当前界面不可用的原因；演示数据、未打开图库、外部只读/iCloud 与网页端一律禁用。
+pub fn cloud_sync_unavailable_reason(
+    is_fake: bool,
+    has_library: bool,
+    quiet_gallery: bool,
+    wasm: bool,
+) -> Option<&'static str> {
+    if wasm {
+        Some("网页演示不支持云同步")
+    } else if is_fake {
+        Some("演示数据不支持云同步")
+    } else if !has_library {
+        Some("打开本地图库后可配置云同步")
+    } else if quiet_gallery {
+        Some("外部只读图库与 iCloud 照片不能启用云同步")
+    } else {
+        None
+    }
+}
+
+#[path = "cloud_sync_state.rs"]
+mod state_impl;
+pub use state_impl::*;
+
+#[cfg(test)]
+#[path = "../../tests/unit/cloud_sync_tests.rs"]
+mod tests;

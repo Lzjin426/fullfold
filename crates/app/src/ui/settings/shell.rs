@@ -77,6 +77,11 @@ impl AppView {
                 self.quiet_bin_cache = None;
                 self.window_controls.settings_conn_manage = None;
             }
+            if tab == SettingsTab::CloudSync
+                && self.window_controls.settings_tab != Some(SettingsTab::CloudSync)
+            {
+                self.cloud_sync_enter(cx);
+            }
             if tab == SettingsTab::Extension
                 && self.window_controls.settings_tab != Some(SettingsTab::Extension)
             {
@@ -111,6 +116,13 @@ impl AppView {
             self.window_controls.settings_ext_disconnect = None;
             self.window_controls.settings_ext_update = None;
             self.window_controls.settings_conn_manage = None;
+            self.cloud_sync.confirm_action = None;
+            self.cloud_sync.confirm_disconnect = false;
+            self.cloud_sync.confirm_create = false;
+            self.cloud_sync.confirm_join = false;
+            self.cloud_sync.confirm_change_account = false;
+            self.cloud_sync.confirm_disable_secure = false;
+            self.cloud_sync.reconnect_confirm_secure = false;
             self.storage.confirm = None; self.storage.video_manager.close();
         }
         self.open_settings(tab, cx);
@@ -150,6 +162,13 @@ impl AppView {
         self.window_controls.settings_ext_disconnect = None;
         self.window_controls.settings_ext_update = None;
         self.window_controls.settings_conn_manage = None;
+        self.cloud_sync.confirm_action = None;
+        self.cloud_sync.confirm_disconnect = false;
+        self.cloud_sync.confirm_create = false;
+        self.cloud_sync.confirm_join = false;
+        self.cloud_sync.confirm_change_account = false;
+        self.cloud_sync.confirm_disable_secure = false;
+        self.cloud_sync.reconnect_confirm_secure = false;
         self.window_controls.settings_ime_esc_consumed.set(false);
         self.window_controls
             .shortcut_search
@@ -175,6 +194,7 @@ impl AppView {
                 .as_ref()
                 .is_some_and(|input| input.read(cx).is_composing())
             || self.translation_inputs_composing(cx)
+            || self.cloud_sync_inputs_composing(cx)
     }
 
     /// 设置弹窗内统一处理 Esc：供弹窗焦点链（如快捷键搜索框）与根 `handle_key` 共用。
@@ -194,6 +214,24 @@ impl AppView {
         }
         if !composing && self.storage.confirm.is_some() {
             self.cancel_storage_confirm(window, cx);
+            return;
+        }
+        let has_cloud_confirm = self.cloud_sync.confirm_action.is_some()
+            || self.cloud_sync.confirm_disconnect
+            || self.cloud_sync.confirm_create
+            || self.cloud_sync.confirm_join
+            || self.cloud_sync.confirm_change_account
+            || self.cloud_sync.confirm_disable_secure
+            || self.cloud_sync.reconnect_confirm_secure;
+        if crate::state::cloud_sync::cloud_sync_escape_cancels(composing, has_cloud_confirm) {
+            self.cloud_sync.confirm_action = None;
+            self.cloud_sync.confirm_disconnect = false;
+            self.cloud_sync.confirm_create = false;
+            self.cloud_sync.confirm_join = false;
+            self.cloud_sync.confirm_change_account = false;
+            self.cloud_sync.confirm_disable_secure = false;
+            self.cloud_sync.reconnect_confirm_secure = false;
+            cx.notify();
             return;
         }
         if !composing && self.window_controls.settings_ext_disconnect.take().is_some() {
@@ -254,6 +292,7 @@ impl AppView {
             SettingsTab::Storage => "set:tab:storage",
             SettingsTab::Migration => "set:tab:migration",
             SettingsTab::Connections => "set:tab:conn",
+            SettingsTab::CloudSync => "set:tab:cloud",
             SettingsTab::Agent => "set:tab:agent",
             SettingsTab::Advanced => "set:tab:adv",
             SettingsTab::Guide => "set:tab:guide",
@@ -428,6 +467,7 @@ impl AppView {
             SettingsTab::Storage => self.render_settings_storage(window, cx),
             SettingsTab::Migration => self.render_settings_migration(window, cx),
             SettingsTab::Connections => self.render_settings_connections(cx),
+            SettingsTab::CloudSync => self.render_settings_cloud_sync(window, cx),
             SettingsTab::Agent => self.render_settings_agent(cx),
             SettingsTab::Advanced => self.render_settings_advanced(window, cx),
             SettingsTab::Guide => self.render_settings_guide(window, cx),

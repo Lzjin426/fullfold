@@ -99,8 +99,12 @@ impl Edition {
 
 /// 合并运行期覆盖与构建期默认值。
 ///
-/// 正式版构建恒为 [`Edition::Release`]；开发版构建可用 `FULLFOLD_DEV_EDITION=0` 临时切回正式版对照验证。
+/// 正式构建固定为 Release，Windows 试用构建固定为 Dev。普通开发构建可用
+/// `FULLFOLD_DEV_EDITION=0` 临时切回正式版对照验证。
 pub fn resolve(runtime_override: Option<&str>, compiled_dev: bool) -> Edition {
+    if cfg!(fullfold_windows_trial) {
+        return Edition::Dev;
+    }
     if !compiled_dev {
         return Edition::Release;
     }
@@ -164,12 +168,30 @@ mod tests {
         assert!(!Edition::Dev.auto_update_enabled(true));
     }
 
+    #[cfg(not(fullfold_windows_trial))]
     #[test]
-    fn resolve_and_port_range_parser_work_as_specified() {
+    fn ordinary_dev_can_select_release_and_release_stays_release() {
         assert_eq!(resolve(None, true), Edition::Dev);
         assert_eq!(resolve(Some("0"), true), Edition::Release);
         assert_eq!(resolve(Some("release"), true), Edition::Release);
         assert_eq!(resolve(Some("1"), false), Edition::Release);
+    }
+
+    #[cfg(fullfold_windows_trial)]
+    #[test]
+    fn windows_trial_stays_dev_with_release_overrides() {
+        assert_eq!(resolve(Some("release"), false), Edition::Dev);
+        for runtime_override in [None, Some("0"), Some("release")] {
+            let edition = resolve(runtime_override, true);
+            assert_eq!(edition, Edition::Dev);
+            assert_eq!(edition.app_dir(), "fullfold-dev");
+            assert_eq!(edition.bridge_port_range(), (47810, 47819));
+            assert!(!edition.auto_update_enabled(true));
+        }
+    }
+
+    #[test]
+    fn parse_port_range_rejects_invalid_ranges() {
         assert_eq!(parse_port_range("47810-47819"), Some((47810, 47819)));
         assert_eq!(parse_port_range("47819-47810"), None);
         assert_eq!(parse_port_range("80-89"), None);

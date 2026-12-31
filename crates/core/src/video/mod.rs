@@ -510,6 +510,7 @@ impl Fullfold {
                     final_dir.display()
                 )));
             }
+            crate::sync::mark_dirty_id(self, &id)?;
             staged.publish(&final_dir)?;
             moved = true;
             self.db()?.upsert(&item, false, None)?;
@@ -523,6 +524,7 @@ impl Fullfold {
         }
         let _ = self.finish_mutation(was_dirty);
         result?;
+        crate::sync::record_created(self, &final_dir)?;
         Ok(VideoIntakeOutcome {
             id,
             duplicate: false,
@@ -576,9 +578,11 @@ impl Fullfold {
             item.status = crate::api::ItemStatus::Filed;
         }
         let was_dirty = self.mark_dirty()?;
+        crate::sync::mark_dirty_id(self, id)?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, located.trashed)?;
         self.finish_mutation(was_dirty)?;
+        crate::sync::record_updated(self, &located.dir)?;
         Ok(())
     }
 
@@ -711,9 +715,11 @@ impl Fullfold {
             }
             if identity_backfilled {
                 let was_dirty = self.mark_dirty()?;
+                crate::sync::mark_dirty_id(self, id)?;
                 write_item_json(&located.dir, &item)?;
                 self.db()?.update_fields(&item, false)?;
                 self.finish_mutation(was_dirty)?;
+                crate::sync::record_updated(self, &located.dir)?;
             }
             let sha256 = content_sha256;
             let (poster_rel, cover_rel) = download_poster_metadata(&located.dir, &item, &target.id);
@@ -963,9 +969,11 @@ impl Fullfold {
             {
                 item.platform = compat_platform.filter(|platform| !platform.trim().is_empty());
             }
+            crate::sync::mark_dirty_id(self, id)?;
             write_item_json(&located.dir, &item)?;
             self.db()?.update_fields(&item, false)?;
             self.finish_mutation(was_dirty)?;
+            crate::sync::record_updated(self, &located.dir)?;
             let (poster_rel, cover_rel) = download_poster_metadata(&located.dir, &item, &target.id);
 
             Ok(VideoDownloadSummary {
@@ -1190,9 +1198,11 @@ impl Fullfold {
             }
         }
 
+        crate::sync::mark_dirty_id(self, id)?;
         write_item_json(&located.dir, &item)?;
         self.db()?.update_fields(&item, located.trashed)?;
         self.finish_mutation(was_dirty)?;
+        crate::sync::record_updated(self, &located.dir)?;
         Ok(DeletedVideoFile {
             freed_bytes: freed,
             video_id: deleted_video_id,

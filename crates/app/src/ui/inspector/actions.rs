@@ -50,6 +50,7 @@ impl AppView {
             }
             _ => String::new(),
         };
+        let original_value = current.clone();
 
         if matches!(field, EditField::Note) {
             let ta = cx.new(|cx| {
@@ -71,6 +72,7 @@ impl AppView {
             self.interaction.editing = Some(Editing {
                 field,
                 input: EditInput::Multi(ta),
+                original_value,
                 target_item_id,
                 target_ids,
                 _sub: sub,
@@ -97,6 +99,7 @@ impl AppView {
             self.interaction.editing = Some(Editing {
                 field,
                 input: EditInput::Single(input),
+                original_value,
                 target_item_id,
                 target_ids,
                 _sub: sub,
@@ -128,7 +131,7 @@ impl AppView {
         if matches!(ed.field, EditField::Tag) {
             self.interaction.tag_picker_open = false;
         }
-        match edit_commit_plan(ed.field, &value, &ed.target_item_id, &ed.target_ids) {
+        match edit_commit_plan(ed.field, &value, &ed.original_value, &ed.target_item_id, &ed.target_ids) {
             EditCommit::Patch { id, patch } => {
                 self.bg.send(Job::Patch { id, patch });
             }

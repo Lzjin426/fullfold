@@ -692,7 +692,7 @@ pub enum Job {
     TranslationTest { request_id: u64, settings: fullfold_core::translate::TranslationSettings, secrets: fullfold_core::translate::TranslationSecrets },
     TranslationTitles { request_id: u64, target_lang: String, engine_key: String },
     TranslationCacheInfo { request_id: u64 },
-    TranslationCacheClear { request_id: u64 },
+    TranslationCacheClear { request_id: u64 }, CloudSync(super::protocol_cloud::CloudJob),
     Rescan,
     /// 图库迁移 / 整库导出任务（详情见 `MigrationJob`）。
     Migration(MigrationJob),

@@ -196,6 +196,7 @@ fn settings_tab_name(tab: crate::ui::settings_modal::SettingsTab) -> &'static st
         SettingsTab::Migration => "migration",
         SettingsTab::Translation => "translation",
         SettingsTab::Connections => "connections",
+        SettingsTab::CloudSync => "cloud_sync",
         SettingsTab::Agent => "agent",
         SettingsTab::Advanced => "advanced",
         SettingsTab::Guide => "guide",
@@ -754,7 +755,6 @@ pub(crate) use rects::{
 };
 use state::{first_quiet_image, write_state_at};
 pub(crate) use state::{startup_space, startup_theme};
-
 #[cfg(test)]
 mod tests {
     #[test]
