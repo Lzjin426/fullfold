@@ -35,6 +35,7 @@ pub use catalog::{
     CATALOG_PAGE_SIZE, CATALOG_RECENT_LIMIT, CatalogBlobRef, CatalogEntry, CatalogItem,
     CatalogRebuildReport, CatalogSlice,
 };
+pub(crate) use catalog::catalog_remote_counts;
 pub use catalog_read::CatalogReader;
 pub use engine::{PullReport, PushReport, SyncStatus};
 pub use protocol::{

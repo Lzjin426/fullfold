@@ -3024,26 +3024,7 @@ fn read_catalog_counts(
     storage: &dyn SyncStorage,
     expected_library_id: &str,
 ) -> Option<(usize, usize)> {
-    let bytes = storage.get("catalog/manifest.json").ok().flatten()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    if let Some(library_id) = value.get("library_id").and_then(serde_json::Value::as_str)
-        && library_id != expected_library_id
-    {
-        return None;
-    }
-    let pages = value.get("pages")?.as_array()?;
-    let mut live = 0usize;
-    let mut total = 0usize;
-    for page in pages {
-        let count = usize::try_from(page.get("count")?.as_u64()?).ok()?;
-        let live_count = usize::try_from(page.get("live_count")?.as_u64()?).ok()?;
-        if live_count > count {
-            return None;
-        }
-        total = total.saturating_add(count);
-        live = live.saturating_add(live_count);
-    }
-    Some((live, total.saturating_sub(live)))
+    crate::sync::catalog_remote_counts(storage, expected_library_id)
 }
 
 fn inspect_cloud_target(storage: &CloudSyncStorage) -> Result<CloudSyncTargetInspection> {
