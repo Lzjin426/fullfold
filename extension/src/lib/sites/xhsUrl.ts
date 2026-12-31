@@ -503,6 +503,15 @@ function skipAsciiWs(text: string, pos: number): number {
   return i;
 }
 
+function isCjkProseChar(ch: string): boolean {
+  return /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}/u.test(ch);
+}
+
+function isHostLikeSingleLabel(label: string): boolean {
+  const lower = label.toLowerCase();
+  return lower === 'localhost' || lower === 'intranet';
+}
+
 function detectUrlStart(text: string, pos: number): UrlStartKind {
   if (pos >= text.length) return 'none';
   if (text.startsWith('//', pos)) return 'scheme';
@@ -519,10 +528,13 @@ function detectUrlStart(text: string, pos: number): UrlStartKind {
   let hasNonAscii = false;
   for (;;) {
     const labelStart = i;
+    let labelHasAsciiAlnum = false;
+    let labelHasCjk = false;
     while (i < text.length) {
       const cp = text.codePointAt(i)!;
       const ch = String.fromCodePoint(cp);
       if (/^[A-Za-z0-9_-]$/.test(ch)) {
+        if (/^[A-Za-z0-9]$/.test(ch)) labelHasAsciiAlnum = true;
         i += 1;
         continue;
       }
@@ -533,13 +545,14 @@ function detectUrlStart(text: string, pos: number): UrlStartKind {
         !'。．｡'.includes(ch)
       ) {
         hasNonAscii = true;
+        if (isCjkProseChar(ch)) labelHasCjk = true;
         i += ch.length;
         continue;
       }
       break;
     }
     const len = i - labelStart;
-    if (len === 0) return 'none';
+    if (len === 0 || (labelHasCjk && labelHasAsciiAlnum)) return 'none';
     labels += 1;
     lastStart = labelStart;
     lastLen = len;
@@ -556,7 +569,7 @@ function detectUrlStart(text: string, pos: number): UrlStartKind {
     const next = text[i]!;
     if (next === '/') return 'bare';
     if (next === '?' || next === '#') {
-      if (lastLen < 4) return 'none';
+      if (!isHostLikeSingleLabel(last)) return 'none';
       return 'bare';
     }
     if (next === ':') {
@@ -698,6 +711,19 @@ function queryWsContinues(raw: string, pos: number): boolean {
   return tailStartsXsecParam(tail);
 }
 
+function suffixHasOuterAmpXsec(text: string, pos: number): boolean {
+  let i = Math.min(pos, text.length);
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (/[\t\n\v\f\r ]/.test(ch) || ['?', '#', '<', '>', '`', '|', '"', "'"].includes(ch)) {
+      return false;
+    }
+    if (ch === '&' && tailStartsXsecParam(text.slice(i + 1))) return true;
+    i += String.fromCodePoint(text.codePointAt(i)!).length;
+  }
+  return false;
+}
+
 function analyzeFullwidthPunctSuffix(
   raw: string,
   after: number,
@@ -736,7 +762,8 @@ function analyzeFullwidthPunctSuffix(
   const startPos = skipAsciiWs(startClean, 0);
   const startKind = detectUrlStart(startClean, startPos);
   const hasNewUrl =
-    startKind === 'scheme' || (startKind === 'bare' && !inAuthority);
+    (startKind === 'scheme' || (startKind === 'bare' && !inAuthority)) &&
+    !suffixHasOuterAmpXsec(startClean, startPos);
   if (hasNewUrl) {
     return {
       hasNewUrl: true,
@@ -2095,6 +2122,18 @@ function cleanParamsView(
   let pendingSep: number | null = null;
   for (let i = 0; i < text.length; ) {
     const ch = text[i]!;
+    if (
+      mode !== 'none' &&
+      i > tokenStart &&
+      (ch === 'x' || ch === 'X') &&
+      text[i - 1] !== '?' &&
+      text[i - 1] !== '#' &&
+      tailStartsXsecParam(text.slice(i))
+    ) {
+      tokens.push({ start: tokenStart, end: i, sep: pendingSep });
+      pendingSep = null;
+      tokenStart = i;
+    }
     if (ch === '&' || ch === ';') {
       if (i > tokenStart) {
         tokens.push({ start: tokenStart, end: i, sep: pendingSep });
@@ -2910,16 +2949,14 @@ function fallbackNormalizeChunk(
   return { view: current, complete: false };
 }
 
-function fallbackIncompleteChunkSuspicious(rawChunk: LayerView, norm: LayerView): boolean {
-  for (const marker of ['xiaohongshu', 'xsec_token', 'xsec_source']) {
-    if (
-      rawChunk.text.toLowerCase().includes(marker) ||
-      norm.text.toLowerCase().includes(marker)
-    ) {
-      return true;
-    }
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    i += cp > 0xffff ? 2 : 1;
   }
-  return fallbackRegionLooksXhs(rawChunk.text) || fallbackRegionLooksXhs(norm.text);
+  return bytes;
 }
 
 function fallbackNormalizeView(
@@ -2956,9 +2993,9 @@ function fallbackNormalizeView(
       text: base.text.slice(start, pos),
       map: base.map.slice(start, pos),
     };
-    const maxIters = chunk.text.length > 32768 ? 12 : 128;
+    const maxIters = utf8ByteLength(chunk.text) > 32768 ? 12 : 128;
     const result = fallbackNormalizeChunk(chunk, maxIters, budget);
-    if (!result.complete && fallbackIncompleteChunkSuspicious(chunk, result.view)) {
+    if (!result.complete) {
       const a = chunk.map[0]?.start;
       const b = chunk.map[chunk.map.length - 1]?.end;
       if (a !== undefined && b !== undefined && a < b) {
@@ -3123,15 +3160,22 @@ function decodeHtmlEntitiesCollapsed(input: string): string {
   return changed ? out : input;
 }
 
+function fallbackDecodedResidualSensitive(value: string): boolean {
+  const lower = value.toLowerCase();
+  if (lower.includes('xiaohongshu')) return true;
+  const hasKey = lower.includes('xsec_token') || lower.includes('xsec_source');
+  if (!hasKey) return false;
+  if (lower.includes('http://') || lower.includes('https://') || lower.includes('//')) {
+    return false;
+  }
+  return true;
+}
+
 function fallbackResidualLooksSensitive(residual: string): boolean {
-  const hasMarker = (value: string): boolean => {
-    const lower = value.toLowerCase();
-    return lower.includes('xsec_token') || lower.includes('xsec_source');
-  };
-  if (hasMarker(residual)) return true;
   let current = residual;
   const budget = new ScanBudget(residual.length);
   const bslash = String.fromCharCode(92);
+  let complete = false;
   for (let round = 0; round < 4096; round += 1) {
     const before = current;
     if (current.includes(bslash) || hasControlCssEscape(current)) {
@@ -3139,15 +3183,25 @@ function fallbackResidualLooksSensitive(residual: string): boolean {
       if (text !== current) current = text;
     }
     if (!isAsciiString(current)) current = mapHostUnicode(current);
-    if (hasMarker(current)) return true;
     if (current.includes('&')) current = decodeHtmlEntitiesCollapsed(current);
-    if (hasMarker(current)) return true;
     if (current.includes('%')) current = percentDecodeCollapsed(current);
-    if (hasMarker(current)) return true;
     if (!budget.charge(current.length + before.length, 1)) break;
-    if (current === before) break;
+    if (current === before) {
+      complete = true;
+      break;
+    }
   }
-  return hasMarker(current);
+  if (fallbackDecodedResidualSensitive(current)) return true;
+  if (
+    !complete &&
+    (current.includes('%') ||
+      current.includes('&') ||
+      current.includes(bslash) ||
+      !isAsciiString(current))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function rawWindowAfterSpans(
@@ -3283,7 +3337,8 @@ function scrubSensitiveTokensFallback(raw: string): string {
         (c === '.' &&
           fallbackRawSpanHasSentenceDot(raw, norm.map, j) &&
           !fallbackDotInAuthority(text, contextStart, j)) ||
-        (c === ':' && tailStartsXsecParam(text.slice(j + c.length)))
+        (c === ':' && tailStartsXsecParam(text.slice(j + c.length))) ||
+        (j > i && /^[xX]$/.test(c) && tailStartsXsecParam(text.slice(j)))
       )
         break;
       j += c.length;

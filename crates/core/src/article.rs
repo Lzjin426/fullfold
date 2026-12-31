@@ -874,6 +874,23 @@ fn skip_ascii_ws(text: &str, mut pos: usize) -> usize {
     pos
 }
 
+fn is_cjk_prose_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x2E80..=0x2FFF
+            | 0x3000..=0x30FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2FA1F
+    )
+}
+
+fn is_host_like_single_label(label: &str) -> bool {
+    label.eq_ignore_ascii_case("localhost") || label.eq_ignore_ascii_case("intranet")
+}
+
 fn detect_url_start(text: &str, pos: usize) -> UrlStartKind {
     let bytes = text.as_bytes();
     if pos >= bytes.len() {
@@ -900,9 +917,14 @@ fn detect_url_start(text: &str, pos: usize) -> UrlStartKind {
     let mut has_non_ascii = false;
     loop {
         let label_start = i;
+        let mut label_has_ascii_alnum = false;
+        let mut label_has_cjk = false;
         while i < bytes.len() {
             let ch = text[i..].chars().next().unwrap();
             if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                if ch.is_ascii_alphanumeric() {
+                    label_has_ascii_alnum = true;
+                }
                 i += 1;
                 continue;
             }
@@ -913,13 +935,16 @@ fn detect_url_start(text: &str, pos: usize) -> UrlStartKind {
                 && !matches!(ch, '。' | '．' | '｡')
             {
                 has_non_ascii = true;
+                if is_cjk_prose_char(ch) {
+                    label_has_cjk = true;
+                }
                 i += ch.len_utf8();
                 continue;
             }
             break;
         }
         let len = i.saturating_sub(label_start);
-        if len == 0 {
+        if len == 0 || (label_has_cjk && label_has_ascii_alnum) {
             return UrlStartKind::None;
         }
         labels += 1;
@@ -949,7 +974,7 @@ fn detect_url_start(text: &str, pos: usize) -> UrlStartKind {
             return UrlStartKind::BareHost;
         }
         if next == b'?' || next == b'#' {
-            if last_len < 4 {
+            if !is_host_like_single_label(last) {
                 return UrlStartKind::None;
             }
             return UrlStartKind::BareHost;
@@ -1211,6 +1236,32 @@ fn query_ws_continues(raw: &str, pos: usize) -> bool {
     tail_starts_xsec_param(tail)
 }
 
+fn suffix_has_outer_amp_xsec(text: &str, pos: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = pos.min(bytes.len());
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace()
+            || matches!(
+                b,
+                b'?' | b'#' | b'<' | b'>' | b'`' | b'|' | b'"' | b'\''
+            )
+        {
+            return false;
+        }
+        if b == b'&' && tail_starts_xsec_param(&text[i + 1..]) {
+            return true;
+        }
+        if b >= 0x80 {
+            let ch = text[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
 fn analyze_fullwidth_punct_suffix(
     raw: &str,
     after: usize,
@@ -1247,8 +1298,10 @@ fn analyze_fullwidth_punct_suffix(
     let start_pos = skip_ascii_ws(&start_clean, 0);
     let start_kind = detect_url_start(&start_clean, start_pos);
     let has_new_url = match start_kind {
-        UrlStartKind::Scheme => true,
-        UrlStartKind::BareHost => !in_authority,
+        UrlStartKind::Scheme => !suffix_has_outer_amp_xsec(&start_clean, start_pos),
+        UrlStartKind::BareHost => {
+            !in_authority && !suffix_has_outer_amp_xsec(&start_clean, start_pos)
+        }
         UrlStartKind::None => false,
     };
     if has_new_url {
@@ -3064,6 +3117,16 @@ fn clean_params_view(
     let mut i = 0usize;
     while i < bytes.len() {
         let b = bytes[i];
+        if mode != ParamDropMode::None
+            && i > token_start
+            && matches!(b, b'x' | b'X')
+            && !matches!(bytes.get(i.wrapping_sub(1)), Some(b'?' | b'#'))
+            && tail_starts_xsec_param(&text[i..])
+        {
+            tokens.push((token_start, i, pending_sep));
+            pending_sep = None;
+            token_start = i;
+        }
         if b == b'&' || b == b';' {
             if i > token_start {
                 tokens.push((token_start, i, pending_sep));
@@ -4026,17 +4089,6 @@ fn fallback_normalize_chunk(
     (current, false)
 }
 
-fn fallback_incomplete_chunk_suspicious(raw_chunk: &LayerView, norm: &LayerView) -> bool {
-    for marker in ["xiaohongshu", "xsec_token", "xsec_source"] {
-        if contains_ignore_ascii_case(&raw_chunk.text, marker)
-            || contains_ignore_ascii_case(&norm.text, marker)
-        {
-            return true;
-        }
-    }
-    fallback_region_looks_xhs(&raw_chunk.text) || fallback_region_looks_xhs(&norm.text)
-}
-
 fn fallback_normalize_view(
     raw: &str,
     budget: &mut ScanBudget,
@@ -4074,7 +4126,7 @@ fn fallback_normalize_view(
         let chunk = view_slice(&base, start, pos);
         let max_iters = if chunk.text.len() > 32768 { 12 } else { 128 };
         let (norm, complete) = fallback_normalize_chunk(&chunk, max_iters, budget);
-        if !complete && fallback_incomplete_chunk_suspicious(&chunk, &norm) {
+        if !complete {
             if let Some(span) = view_raw_span(&chunk, 0, chunk.text.len()) {
                 incomplete_spans.push(span);
             }
@@ -4262,17 +4314,27 @@ fn decode_entities_collapsed(input: &str) -> String {
     if changed { out } else { input.to_string() }
 }
 
-fn fallback_residual_looks_sensitive(residual: &str) -> bool {
-    let has_marker = |text: &str| {
-        contains_ignore_ascii_case(text, "xsec_token")
-            || contains_ignore_ascii_case(text, "xsec_source")
-    };
-    if has_marker(residual) {
+fn fallback_decoded_residual_sensitive(text: &str) -> bool {
+    if contains_ignore_ascii_case(text, "xiaohongshu") {
         return true;
     }
+    let has_key = contains_ignore_ascii_case(text, "xsec_token")
+        || contains_ignore_ascii_case(text, "xsec_source");
+    if !has_key {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("http://") || lower.contains("https://") || lower.contains("//") {
+        return false;
+    }
+    true
+}
+
+fn fallback_residual_looks_sensitive(residual: &str) -> bool {
     let mut current = residual.to_string();
     let mut budget = ScanBudget::new(residual.len().max(64));
     let bslash = 92u8 as char;
+    let mut complete = false;
     for _ in 0..4096 {
         let before = current.clone();
         if current.contains(bslash) || has_control_css_escape(&current) {
@@ -4284,14 +4346,8 @@ fn fallback_residual_looks_sensitive(residual: &str) -> bool {
         if !current.is_ascii() {
             current = map_host_unicode(&current);
         }
-        if has_marker(&current) {
-            return true;
-        }
         if current.contains('&') {
             current = decode_entities_collapsed(&current);
-        }
-        if has_marker(&current) {
-            return true;
         }
         if current.contains('%') {
             let next = percent_decode_collapsed(&current);
@@ -4299,17 +4355,26 @@ fn fallback_residual_looks_sensitive(residual: &str) -> bool {
                 current = next;
             }
         }
-        if has_marker(&current) {
-            return true;
-        }
         if !budget.charge(current.len().saturating_add(before.len()), 1) {
             break;
         }
         if current == before {
+            complete = true;
             break;
         }
     }
-    has_marker(&current)
+    if fallback_decoded_residual_sensitive(&current) {
+        return true;
+    }
+    if !complete
+        && (current.contains('%')
+            || current.contains('&')
+            || current.contains(bslash)
+            || !current.is_ascii())
+    {
+        return true;
+    }
+    false
 }
 
 fn raw_window_after_spans(
@@ -4326,7 +4391,11 @@ fn raw_window_after_spans(
         .filter_map(|&(s, e)| {
             let a = s.max(start);
             let b = e.min(end);
-            (a < b).then_some((a - start, b - start))
+            if a < b {
+                Some((a - start, b - start))
+            } else {
+                None
+            }
         })
         .collect();
     apply_raw_spans(slice, local)
@@ -4460,6 +4529,9 @@ fn scrub_sensitive_tokens_fallback(raw: &str) -> String {
                     && fallback_raw_span_has_sentence_dot(raw, &norm.map, j)
                     && !fallback_dot_in_authority(text, context_start, j))
                 || (c == ':' && tail_starts_xsec_param(&text[j + c.len_utf8()..]))
+                || (j > i
+                    && matches!(c, 'x' | 'X')
+                    && tail_starts_xsec_param(&text[j..]))
             {
                 break;
             }

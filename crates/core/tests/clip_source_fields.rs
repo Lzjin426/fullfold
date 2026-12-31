@@ -5850,6 +5850,299 @@ fn boundary_round16_public_tree_matrix_converges_deep_fallback_preserves_second_
     assert!(!search.to_lowercase().contains("secret_r16_"), "{search}");
 }
 
+
+fn r17_percent_decode_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn r17_fill_chunk(base: &str, target_bytes: usize, pad: char) -> String {
+    let mut out = base.to_string();
+    while out.len() + pad.len_utf8() <= target_bytes {
+        out.push(pad);
+    }
+    while out.len() < target_bytes {
+        out.push('a');
+    }
+    assert_eq!(out.len(), target_bytes);
+    out
+}
+
+#[test]
+fn boundary_round17_fullwidth_query_hostlike_and_fallback_residual_fail_closed() {
+    let id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{id}");
+    let deep = |value: &str, layers: usize| -> String {
+        let bytes = value.as_bytes();
+        let mut out = String::new();
+        for &b in bytes {
+            out.push('%');
+            for _ in 1..layers {
+                out.push_str("25");
+            }
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "{b:02X}");
+        }
+        out
+    };
+
+    // 阻断-2: fullwidth sentence punctuation before xsec token/source (core NFKC query view).
+    for punct in ["。", "！", "）"] {
+        for key in ["xsec_token", "xsec_source"] {
+            let direct = format!("{clean}?foo=1{punct}{key}=SECRET_R17_Q");
+            assert_eq!(fullfold_core::sanitize_public_text(&direct), format!("{clean}?foo=1{punct}"));
+            let prefixed = format!("{clean}?foo=1{punct}注意{key}=SECRET_R17_Q2");
+            assert_eq!(
+                fullfold_core::sanitize_public_text(&prefixed),
+                format!("{clean}?foo=1{punct}注意")
+            );
+            let assigned = format!("{clean}?foo=1{punct}a={key}=SECRET_R17_Q3");
+            assert_eq!(
+                fullfold_core::sanitize_public_text(&assigned),
+                format!("{clean}?foo=1{punct}a=")
+            );
+        }
+    }
+    assert_eq!(
+        fullfold_core::sanitize_public_text(&format!("{clean}?foo=1。xsec_token=SECRET_R17_Q4&bar=1")),
+        format!("{clean}?foo=1。&bar=1")
+    );
+    assert_eq!(
+        fullfold_core::sanitize_public_text(&format!("{clean}/x?foo=1。xsec_token=SECRET_R17_Q5")),
+        format!("{clean}/x?foo=1。")
+    );
+    let frag = fullfold_core::sanitize_public_text(&format!("{clean}#x?foo=1。xsec_token=SECRET_R17_Q6"));
+    assert!(!frag.contains("SECRET_R17"), "{frag}");
+    assert!(frag.contains("#x?foo=1。"), "{frag}");
+
+    // 重要-1: ordinary words / glued CJK prose are not second hosts; true hosts stay.
+    for word in ["test", "notes", "abcd", "foo1"] {
+        let input = format!("{clean}。{word}?xsec_token=SECRET_R17_W");
+        assert_eq!(fullfold_core::sanitize_public_text(&input), format!("{clean}。{word}"));
+        let q = format!("{clean}?foo=1。{word}?xsec_token=SECRET_R17_WQ");
+        assert_eq!(fullfold_core::sanitize_public_text(&q), format!("{clean}?foo=1。{word}"));
+    }
+    assert_eq!(
+        fullfold_core::sanitize_public_text(&format!("{clean}。请看example.com?xsec_token=SECRET_R17_CN")),
+        format!("{clean}。请看example.com")
+    );
+    for keep_input in [
+        format!("{clean}。localhost?xsec_token=KEEP_R17_LOCAL"),
+        format!("{clean}。intranet?xsec_token=KEEP_R17_INTRANET"),
+        format!("{clean}。例え.中国?xsec_token=KEEP_R17_IDN"),
+        format!("{clean}。foo/path?xsec_token=KEEP_R17_SLASH"),
+        format!("{clean}。https://example.com/path?xsec_token=KEEP_R17_QNX"),
+        format!("{clean}： https://example.com?xsec_token=SECRET_R17_QC7"),
+    ] {
+        assert_eq!(fullfold_core::sanitize_public_text(&keep_input), keep_input);
+    }
+    // Fallback-form punctuation/word/host handling shares the same gate.
+    let prefix = format!(
+        "https://example.com/page?{}=KEEP_R17_OVER",
+        deep("xsec_token", 3000)
+    );
+    let small_cases = [
+        format!("{clean}?foo=1。xsec_token=SECRET_R17_FB1"),
+        format!("{clean}?foo=1！xsec_token=SECRET_R17_FB2"),
+        format!("{clean}?foo=1）xsec_source=SECRET_R17_FB3"),
+        format!("{clean}。test?xsec_token=SECRET_R17_FB4"),
+        format!("{clean}?foo=1。https://example.com/path?xsec_token=KEEP_R17_FB_QNX"),
+    ];
+    let fb_line = format!("{prefix} {}", small_cases.join(" "));
+    let fb_out = fullfold_core::sanitize_public_text(&fb_line);
+    assert!(!fb_out.contains("SECRET_R17"), "{fb_out}");
+    for keep in ["KEEP_R17_OVER", "KEEP_R17_FB_QNX"] {
+        assert!(fb_out.contains(keep), "missing {keep}: {fb_out}");
+    }
+    assert!(fb_out.contains("?foo=1。") && fb_out.contains("?foo=1！") && fb_out.contains("?foo=1）"));
+
+    // 阻断-1: non-converged chunks use bounded residual fail-closed full decode.
+    let make_encoded = |name: &str, layers: usize, target: usize, pad: char| -> String {
+        let payload = format!(
+            "{clean}?foo=1&xsec_token=SECRET_R17_{name}&bar=1"
+        );
+        let enc = deep(&payload, layers);
+        r17_fill_chunk(&enc, target, pad)
+    };
+    for (name, chunk) in [
+        (
+            "B32769",
+            make_encoded("B32769", 50, 32769, 'a'),
+        ),
+        (
+            "SMALL129",
+            make_encoded("SMALL129", 129, 32000, '7'),
+        ),
+        (
+            "SMALL130",
+            make_encoded("SMALL130", 130, 32000, 'a'),
+        ),
+        (
+            "LARGE13",
+            make_encoded("LARGE13", 13, 32769, 'a'),
+        ),
+    ] {
+        let line = format!("{prefix} {chunk}");
+        let out = fullfold_core::sanitize_public_text(&line);
+        assert_eq!(out, format!("{prefix} "), "case {name} leaked or over-kept");
+        assert!(!out.contains("SECRET_R17"), "case {name}");
+    }
+    let enc_pad_chunk = {
+        let payload = format!(
+            "{clean}?foo=1&xsec_token=SECRET_R17_ENC_PAD&bar=1"
+        );
+        let mut out = deep(&payload, 50);
+        while out.len() + 3 <= 32769 {
+            out.push_str("%61");
+        }
+        while out.len() < 32769 {
+            out.push('a');
+        }
+        out
+    };
+    assert_eq!(
+        fullfold_core::sanitize_public_text(&format!("{prefix} {enc_pad_chunk}")),
+        format!("{prefix} ")
+    );
+    let lit_chunk = r17_fill_chunk(
+        &format!("{}SECRET_R17_LIT", deep(&format!("{clean}?xsec_token="), 13)),
+        32769,
+        'a',
+    );
+    assert_eq!(
+        fullfold_core::sanitize_public_text(&format!("{prefix} {lit_chunk}")),
+        format!("{prefix} ")
+    );
+    let multi_line = format!(
+        "{prefix} {} SAFE_R17_MID {} {} TAIL_R17_END",
+        make_encoded("MULTI_A", 129, 32000, 'a'),
+        make_encoded("MULTI_B", 130, 32769, '7'),
+        make_encoded("MULTI_C", 13, 33000, 'a'),
+    );
+    let multi_out = fullfold_core::sanitize_public_text(&multi_line);
+    assert!(!multi_out.contains("SECRET_R17"), "{multi_out}");
+    for keep in ["KEEP_R17_OVER", "SAFE_R17_MID", "TAIL_R17_END"] {
+        assert!(multi_out.contains(keep), "missing {keep}: {multi_out}");
+    }
+    // 32768-byte chunk with 50 layers converges normally; fullwidth padding uses UTF-8 bytes
+    // identically in core and TS and must not retain decoded secret.
+    let fw_chunk = make_encoded("FW32768", 50, 32768, '中');
+    let fw_out = fullfold_core::sanitize_public_text(&format!("{prefix} {fw_chunk}"));
+    assert!(fw_out.starts_with(&prefix), "prefix lost");
+    assert!(!fw_out.contains("SECRET_R17"), "literal secret leaked");
+    let mut peeled = fw_out.clone();
+    for _ in 0..80 {
+        let next = r17_percent_decode_once(&peeled);
+        if next == peeled {
+            break;
+        }
+        peeled = next;
+    }
+    assert!(!peeled.contains("SECRET_R17"), "decoded secret leaked");
+    // Fullwidth-equals / prose-mixed deep residual chunk.
+    let fw_eq_payload = format!("{clean}?foo=1&注意xsec_token＝SECRET_R17_MIX");
+    let fw_eq_chunk = r17_fill_chunk(&deep(&fw_eq_payload, 129), 32000, '中');
+    assert_eq!(
+        fullfold_core::sanitize_public_text(&format!("{prefix} {fw_eq_chunk}")),
+        format!("{prefix} ")
+    );
+
+    // Public tree surfaces also remain clean for literal+deep LIT fallback input.
+    let root = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open(root.path()).unwrap();
+    let keep_html = format!("{clean}?foo=1。https://example.com/path?xsec_token=KEEP_R17_TREE_QNX");
+    let body = format!("{prefix} {lit_chunk} {keep_html}");
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/rework17".to_string(),
+            title: "第十七轮边界".to_string(),
+            site: "example.com".to_string(),
+            excerpt: Some(body.clone()),
+            ..Default::default()
+        },
+        note: body.clone(),
+        article: Some(CaptureArticle {
+            markdown: body.clone(),
+            html: format!("<!doctype html><html><body><pre>{body}</pre></body></html>"),
+            text: body.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let rep = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(rep.accepted, 1);
+    let item_id = rep.items[0].clone();
+    let item_dir = item_dir_of(root.path(), &item_id);
+    let content = String::from_utf8_lossy(&std::fs::read(item_dir.join("files/content.md")).unwrap())
+        .into_owned();
+    let snapshot =
+        std::fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap_or_default();
+    let item = std::fs::read_to_string(item_dir.join("item.json")).unwrap_or_default();
+    let quiet = lib.export_quiet_markdown(&item_id, false).unwrap().markdown;
+    let article_export = lib
+        .article_markdown_for_export(&item_id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    for (label, text) in [
+        ("content", content.as_str()),
+        ("snapshot", snapshot.as_str()),
+        ("item", item.as_str()),
+        ("quiet", quiet.as_str()),
+        ("article_export", article_export.as_str()),
+    ] {
+        assert!(!text.contains("SECRET_R17"), "{label} leaked: {text}");
+        assert!(text.contains("KEEP_R17_OVER"), "{label} lost fallback keep");
+        assert!(text.contains("KEEP_R17_TREE_QNX"), "{label} lost tree keep");
+    }
+    assert_no_prefix_in_tree(root.path(), "SECRET_R17");
+    let query = format!(
+        "{:?}",
+        lib.query(
+            &fullfold_core::Filter::default(),
+            fullfold_core::Sort::AddedDesc,
+            0,
+            20
+        )
+        .unwrap()
+    );
+    let search = format!("{:?}", lib.search_groups("SECRET_R17", None, 20).unwrap());
+    assert!(!query.contains("SECRET_R17"), "{query}");
+    assert!(!search.contains("SECRET_R17"), "{search}");
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R17");
+}
+
+
 fn null_css_escaped(text: &str) -> String {
     text.replace('\0', "")
 }
