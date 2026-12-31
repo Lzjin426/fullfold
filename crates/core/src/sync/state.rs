@@ -500,11 +500,6 @@ impl SyncStore {
         set_meta_conn(&self.conn, key, value)
     }
 
-    pub(crate) fn delete_meta(&self, key: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM meta WHERE key = ?1", [key])?;
-        Ok(())
-    }
-
     fn get_meta_u64(&self, key: &str) -> Result<Option<u64>> {
         self.get_meta(key)?
             .map(|value| {
@@ -592,19 +587,6 @@ impl SyncStore {
     pub(crate) fn checkpoint(&self) -> Result<()> {
         self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
-    }
-
-    /// 本机是否有指定 ID 的待发或基线（用于合并回滚/重编号前校验）。
-    pub(crate) fn has_baseline_or_pending(&self, item_id: &str) -> Result<bool> {
-        let baseline: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT 1 FROM baseline WHERE item_id = ?1 LIMIT 1",
-                [item_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(baseline.is_some() || self.get_pending(item_id)?.is_some())
     }
 
     pub(crate) fn get_baseline(&self, item_id: &str) -> Result<Option<BaselineItem>> {
@@ -756,6 +738,47 @@ impl SyncStore {
             out.push((item_id, pending));
         }
         Ok(out)
+    }
+
+    /// 全部待发条目 ID（含被隔离项；按入队顺序，不读取大载荷）。
+    pub(crate) fn pending_item_ids(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT item_id FROM pending ORDER BY rowid")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 合并上传前把一条待发 Create 从旧 ID 原子改挂到新 ID，同步迁移合并标记并清理旧 ID 状态。
+    pub(crate) fn rekey_merge_import(
+        &self,
+        old_id: &str,
+        new_id: &str,
+        pending: &PendingChange,
+    ) -> Result<()> {
+        validate_item_id(old_id)?;
+        validate_item_id(new_id)?;
+        let body = encode_pending(pending)?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM pending WHERE item_id = ?1", params![old_id])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO pending(item_id, body) VALUES(?1, ?2)",
+            params![new_id, body],
+        )?;
+        for table in ["baseline", "blocked", "dirty", "conflict_index"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE item_id = ?1"),
+                params![old_id],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM meta WHERE key = ?1",
+            params![format!("merge_import:{old_id}")],
+        )?;
+        set_meta_conn(&tx, &format!("merge_import:{new_id}"), "1")?;
+        Self::refresh_conflict_index_tx(&tx, new_id)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// 本机协议 v2 清空：把本次精确条目 ID 集写入稳定清空操作（重试复用同一操作 ID）。

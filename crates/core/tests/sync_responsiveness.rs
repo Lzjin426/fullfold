@@ -103,6 +103,7 @@ fn article_payload(markdown: &str, seed: u8, title: &str) -> CapturePayload {
             reading_min: 1,
             template: None,
             chat: None,
+            ..Default::default()
         }),
         tags: vec!["responsiveness".to_string()],
         note: "note".to_string(),

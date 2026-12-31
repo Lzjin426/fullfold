@@ -2248,34 +2248,50 @@ pub fn classify_cloud_sync_error(error: &CoreError) -> CloudSyncErrorKind {
         return CloudSyncErrorKind::RateLimited;
     }
     let text = error.to_string();
+    if text.contains("限流")
+        || text.contains("HTTP 429")
+        || text.contains("TooManyRequests")
+        || text.contains("SlowDown")
+        || matches!(error, CoreError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
+    {
+        return CloudSyncErrorKind::RateLimited;
+    }
     if text.contains("空间不足")
         || text.contains("StorageFull")
         || text.contains("HTTP 507")
         || text.contains("配额")
         || text.contains("Quota")
+        || text.contains("InsufficientStorage")
+        || matches!(error, CoreError::Io(io) if io.kind() == std::io::ErrorKind::StorageFull)
     {
         return CloudSyncErrorKind::SpaceFull;
     }
     if text.contains("认证失败")
         || text.contains("授权失效")
-        || text.contains("AccessDenied")
+        || text.contains("凭据无效")
         || text.contains("InvalidAccessKey")
         || text.contains("SignatureDoesNotMatch")
         || text.contains("ExpiredToken")
+        || text.contains("InvalidToken")
+        || text.contains("TokenRefreshRequired")
     {
         return CloudSyncErrorKind::NeedsAuth;
     }
     if text.contains("权限不足")
         || text.contains("无权限")
+        || text.contains("无权访问")
         || text.contains("HTTP 403")
         || text.contains("Permission")
+        || text.contains("AccessDenied")
     {
         return CloudSyncErrorKind::PermissionDenied;
     }
-    if text.contains("被隔离")
+    if text.contains("隔离")
         || text.contains("超过")
         || text.contains("超限")
         || text.contains("超预算")
+        || text.contains("超出")
+        || text.contains("预算")
     {
         return CloudSyncErrorKind::Blocked;
     }
@@ -2292,9 +2308,18 @@ pub fn classify_cloud_sync_error(error: &CoreError) -> CloudSyncErrorKind {
             | std::io::ErrorKind::NetworkUnreachable
             | std::io::ErrorKind::NetworkDown => CloudSyncErrorKind::Offline,
             _ if text.contains("网络失败")
-                || text.contains("连接")
+                || text.contains("网络请求失败")
+                || text.contains("无法连接")
+                || text.contains("连接失败")
+                || text.contains("连接中断")
+                || text.contains("连接重置")
+                || text.contains("连接超时")
                 || text.contains("超时")
-                || text.contains("无法解析") => CloudSyncErrorKind::Offline,
+                || text.contains("域名解析")
+                || text.contains("无法解析")
+                || text.contains("离线")
+                || text.contains("timed out")
+                || text.contains("dns") => CloudSyncErrorKind::Offline,
             _ => CloudSyncErrorKind::Unknown,
         },
         _ => CloudSyncErrorKind::Unknown,

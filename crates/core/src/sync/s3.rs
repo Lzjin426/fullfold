@@ -620,10 +620,26 @@ pub(crate) enum S3DirectoryState {
 
 impl S3Storage {
     /// 只读检查配置前缀下是否已有对象；不会创建任何对象或桶。
+    ///
+    /// 先用 `max-keys=1` 检查 `<prefix>/` 下是否有子对象，再单独检查恰好占用前缀名
+    /// （无尾斜杠）的对象；同名前缀兄弟目录（如 `fullfolder/`）不算占用。
     pub(crate) fn inspect_prefix(&self) -> Result<S3DirectoryState> {
-        self.list_prefix("")?;
-        // 同时检查与配置前缀同名（无尾斜杠）的对象，避免把“文件占用”当成空前缀。
-        let mut params: Vec<(&str, &str)> = vec![
+        let full_prefix = format!("{}/", self.endpoint.prefix);
+        let page = self.list_objects_page("", None, Some(1))?;
+        for key in &page.keys {
+            if key == &self.endpoint.prefix {
+                return Ok(S3DirectoryState::NonEmpty);
+            }
+            if !key.starts_with(&full_prefix) {
+                return Err(CoreError::Corrupt(
+                    "S3 列举返回了配置前缀之外的对象".to_string(),
+                ));
+            }
+        }
+        if !page.keys.is_empty() {
+            return Ok(S3DirectoryState::NonEmpty);
+        }
+        let params: Vec<(&str, &str)> = vec![
             ("list-type", "2"),
             ("prefix", self.endpoint.prefix.as_str()),
             ("max-keys", "1"),
@@ -638,8 +654,6 @@ impl S3Storage {
             error_body_limit: ERROR_BODY_MAX_BYTES,
             retry_transport: true,
         })?;
-        params.clear();
-        let _ = params;
         if response.status == 404 {
             let code = error_code(&response);
             if code.is_none() || code.as_deref() == Some("NoSuchBucket") {
@@ -656,11 +670,14 @@ impl S3Storage {
             return Err(classify_response(&response).into_core());
         }
         let page = xml::parse_list_page(&response.body)?;
-        if !page.keys.is_empty() {
+        if page
+            .keys
+            .iter()
+            .any(|key| key == &self.endpoint.prefix)
+        {
             return Ok(S3DirectoryState::NonEmpty);
         }
-        // 已有 library.json 或任意子对象也说明前缀非空；上面 list_prefix 已检查子对象，
-        // 但空列表时再只读一次库头避免测试桩只支持 header 的情况。
+        // 空列表时再只读一次库头，避免测试桩/旧响应只支持 header 的情况。
         if self.get_object("library.json")?.is_some() {
             return Ok(S3DirectoryState::NonEmpty);
         }

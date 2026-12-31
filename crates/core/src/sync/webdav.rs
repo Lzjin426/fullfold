@@ -114,10 +114,15 @@ pub fn webdav_directory_endpoint(base: &str, directory: &str) -> Result<String> 
         }
     }
     {
+        let trailing_slashes = base_url.path().len()
+            - base_url.path().trim_end_matches('/').len();
         let mut segments = base_url.path_segments_mut().map_err(|_| {
             CoreError::Corrupt("WebDAV 服务地址不能作为基础路径".to_string())
         })?;
-        segments.pop_if_empty().push(&name).push("");
+        for _ in 0..trailing_slashes {
+            segments.pop_if_empty();
+        }
+        segments.push(&name).push("");
     }
     // 交给构造函数再统一校验一遍路径与编码，避免双重规则漂移。
     let text = base_url.to_string();
@@ -317,7 +322,8 @@ impl WebDavStorage {
             404 => Ok(WebDavDirectoryState::Missing),
             200 | 207 => {
                 let entries = parse_multistatus(&response.body)?;
-                let self_path = self.base_path_decoded.trim_end_matches('/').to_string();
+                let base_path = self.base_path_decoded.as_str();
+                let self_path = base_path.trim_end_matches('/');
                 let mut self_collection: Option<bool> = None;
                 let mut has_child = false;
                 for entry in &entries {
@@ -338,10 +344,11 @@ impl WebDavStorage {
                         ));
                     }
                     let decoded = percent_decode(resolved.path())?;
-                    let path = decoded.trim_end_matches('/');
-                    if path == self_path {
+                    let decoded = if decoded.is_empty() { "/".to_string() } else { decoded };
+                    let normalized = decoded.trim_end_matches('/');
+                    if normalized == self_path {
                         self_collection = Some(entry.is_collection);
-                    } else if !self_path.is_empty() && decoded.starts_with(&format!("{self_path}/")) {
+                    } else if decoded.starts_with(base_path) && normalized != self_path {
                         has_child = true;
                     }
                 }
