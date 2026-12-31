@@ -706,14 +706,16 @@ impl Fullfold {
             .map_err(|error| CoreError::Corrupt(format!("文件夹配置序列化失败：{error}")))?;
         let tag_styles = serde_json::to_value(&library.tag_styles)
             .map_err(|error| CoreError::Corrupt(format!("标签样式序列化失败：{error}")))?;
-        Ok(crate::sync::LibraryConfig {
+        let mut config = crate::sync::LibraryConfig {
             folders,
             deleted_folders: Vec::new(),
             clip_tags: library.clip_tags.clone(),
             gallery_tags: library.gallery_tags.clone(),
             tag_styles,
             tag_base: None,
-        })
+        };
+        config.normalize_tag_lists();
+        Ok(config)
     }
 
     /// 空库是否没有需要同步的图库级配置。
@@ -2769,7 +2771,7 @@ impl Backend for Fullfold {
         if self.read_only {
             return Ok(CloudSyncStatus::default());
         }
-        Ok(cloud_sync_status_from(self.sync_status()?))
+        cloud_sync_app_status(self)
     }
 
     fn cloud_sync_test(&self, target: &CloudSyncTarget) -> Result<()> {
@@ -2834,7 +2836,7 @@ impl Backend for Fullfold {
         }
         check_cloud_sync_cancel(cancel)?;
         let status = self.sync_status()?;
-        if status.pending_changes > status.blocked_changes {
+        if status.inflight_seq.is_some() || status.pending_changes > status.blocked_changes {
             return Ok(true);
         }
         let storage = build_cloud_sync_storage(target)?.for_probe(cancel.clone());
@@ -3112,6 +3114,17 @@ fn prepare_cloud_create_target(storage: &CloudSyncStorage) -> Result<()> {
     }
 }
 
+fn cloud_sync_app_status(ff: &Fullfold) -> Result<CloudSyncStatus> {
+    let mut status = ff.sync_status()?;
+    if status.enabled {
+        let store = crate::sync::open_existing_store(ff, &ff.info().id)?;
+        status.pending_changes = status
+            .pending_changes
+            .saturating_add(store.inflight_change_count()?);
+    }
+    Ok(cloud_sync_status_from(status))
+}
+
 fn read_cloud_pending_list(ff: &Fullfold, limit: usize) -> Result<CloudSyncPendingList> {
     let library_id = ff.info().id;
     if !crate::sync::enabled(ff) {
@@ -3119,6 +3132,11 @@ fn read_cloud_pending_list(ff: &Fullfold, limit: usize) -> Result<CloudSyncPendi
     }
     let store = crate::sync::open_existing_store(ff, &library_id)?;
     let status = store.status()?;
+    let inflight_changes = store
+        .get_inflight()?
+        .map(|inflight| inflight.batch.changes)
+        .unwrap_or_default();
+    let inflight_count = inflight_changes.len();
     let mut entries: Vec<CloudSyncPendingItem> = Vec::new();
     let blocked_entries = store.blocked_entries()?;
     let blocked_count = blocked_entries.len();
@@ -3142,6 +3160,21 @@ fn read_cloud_pending_list(ff: &Fullfold, limit: usize) -> Result<CloudSyncPendi
             reason: Some(reason),
         });
     }
+    // 上次上传失败保留的 inflight 批次已从 pending 表移出，仍属于未上传改动。
+    // 若同一条目在失败后再次编辑，pending 表中的新版本会继续单独列出，两者都计入总数。
+    for change in &inflight_changes {
+        if entries.len() >= limit {
+            break;
+        }
+        let (title, kind) = cloud_pending_item_label(ff, &change.item_id, &change.body);
+        entries.push(CloudSyncPendingItem {
+            item_id: change.item_id.clone(),
+            title,
+            kind,
+            state: CloudSyncPendingState::Pending,
+            reason: None,
+        });
+    }
     if entries.len() < limit {
         let remaining = limit - entries.len();
         for (item_id, change) in store.list_pending(remaining)? {
@@ -3156,7 +3189,10 @@ fn read_cloud_pending_list(ff: &Fullfold, limit: usize) -> Result<CloudSyncPendi
         }
     }
     Ok(CloudSyncPendingList {
-        total: status.pending_changes.max(blocked_count),
+        total: status
+            .pending_changes
+            .saturating_add(inflight_count)
+            .max(blocked_count),
         blocked: status.blocked_changes.max(blocked_count),
         entries,
     })
@@ -4019,8 +4055,8 @@ impl Fullfold {
         let guard = self.write_guard()?;
         self.update_library(&guard.disk, |_, next| {
             next.folders = folders;
-            next.clip_tags = clip_tags;
-            next.gallery_tags = gallery_tags;
+            next.clip_tags = normalize_tags(&clip_tags);
+            next.gallery_tags = normalize_tags(&gallery_tags);
             next.tag_styles = tag_styles;
             Ok(())
         })?;
