@@ -905,12 +905,36 @@ fn push_virtual_byte_char(
     }
 }
 
+fn virtual_nul_starts_control_css_escape(bytes: &[u8], index: usize) -> bool {
+    if bytes.get(index) != Some(&0) {
+        return false;
+    }
+    let mut digits = String::from("0");
+    let mut j = index + 1;
+    while j < bytes.len() && digits.len() < 6 && bytes[j].is_ascii_hexdigit() {
+        digits.push(bytes[j] as char);
+        j += 1;
+    }
+    if digits.len() < 2 {
+        return false;
+    }
+    u32::from_str_radix(&digits, 16)
+        .ok()
+        .and_then(char::from_u32)
+        .is_some_and(|ch| ch.is_ascii_graphic())
+}
+
 fn bytes_to_virtual_text(bytes: &[u8]) -> (String, Vec<(usize, usize)>) {
     let mut text = String::with_capacity(bytes.len());
     let mut map = Vec::with_capacity(bytes.len());
     for (index, &byte) in bytes.iter().enumerate() {
         if byte == 0 {
-            push_virtual_byte_char(&mut text, &mut map, ' ', index, index + 1);
+            let ch = if virtual_nul_starts_control_css_escape(bytes, index) {
+                '\0'
+            } else {
+                ' '
+            };
+            push_virtual_byte_char(&mut text, &mut map, ch, index, index + 1);
         } else if byte < 0x80 {
             push_virtual_byte_char(&mut text, &mut map, byte as char, index, index + 1);
         } else {

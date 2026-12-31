@@ -128,7 +128,7 @@ export function cleanXhsUrl(raw: string): string {
 }
 
 const URL_SUFFIX_CHARS = new Set(['.', ',', '!', '?', ';', ':', '_', '~', '*']);
-const CHINESE_URL_DELIMITERS = '，。、！：）】》；';
+const CHINESE_URL_DELIMITERS = '，。．、！？：）】》；';
 
 function decodeHtmlEntitiesLite(input: string): string {
   if (!input.includes('&')) return input;
@@ -367,12 +367,24 @@ function sourceHostFallbackOther(rawHost: string, trimmed: string): boolean {
   );
 }
 
+function stripHostPortForClassify(host: string): string {
+  const trimmed = host.trim();
+  const hostPort = trimmed.slice(trimmed.lastIndexOf('@') + 1).trim();
+  if (hostPort.startsWith('[')) return hostPort;
+  const colon = hostPort.lastIndexOf(':');
+  if (colon > 0) {
+    const port = hostPort.slice(colon + 1);
+    if (port === '' || /^\d+$/.test(port)) return hostPort.slice(0, colon);
+  }
+  return hostPort;
+}
+
 function longHostSuffixIsXhs(rawHost: string, budget: ScanBudget): boolean {
   const chars = Array.from(rawHost);
   const window = chars.length > 1024 ? chars.slice(-1024).join('') : rawHost;
   const mapped = decodeMatchFixpointBudgeted(window, budget);
   const value = mapped === null ? window : mapped;
-  const trimmed = value.trim().replace(/^\.+|\.+$/g, '').toLowerCase();
+  const trimmed = stripHostPortForClassify(value).trim().replace(/^\.+|\.+$/g, '').toLowerCase();
   return trimmed === 'xiaohongshu.com' || trimmed.endsWith('.xiaohongshu.com');
 }
 
@@ -384,16 +396,17 @@ function classifyHostBudgeted(rawHost: string, budget: ScanBudget): HostClass {
   const mapped = decodeMatchFixpointBudgeted(rawHost, budget);
   if (mapped === null) return 'uncertain';
   const trimmed = mapped.trim().replace(/^\.+|\.+$/g, '').toLowerCase();
+  const hostTrimmed = stripHostPortForClassify(trimmed);
   if (
-    !trimmed ||
-    /[\s\u0000-\u001f]/.test(trimmed) ||
-    /[/?#]/.test(trimmed) ||
-    trimmed.includes('..')
+    !hostTrimmed ||
+    /[\s\u0000-\u001f]/.test(hostTrimmed) ||
+    /[/?#]/.test(hostTrimmed) ||
+    hostTrimmed.includes('..')
   ) {
     return 'uncertain';
   }
   try {
-    const parsed = new URL(`http://${trimmed}/`);
+    const parsed = new URL(`http://${hostTrimmed}/`);
     const normalized = parsed.hostname.replace(/\.+$/g, '').toLowerCase();
     if (normalized === 'xiaohongshu.com' || normalized.endsWith('.xiaohongshu.com')) {
       return 'xhs';
@@ -408,7 +421,7 @@ function classifyHostBudgeted(rawHost: string, budget: ScanBudget): HostClass {
     }
     return 'other';
   } catch {
-    if (trimmed === 'xiaohongshu.com' || trimmed.endsWith('.xiaohongshu.com')) {
+    if (hostTrimmed === 'xiaohongshu.com' || hostTrimmed.endsWith('.xiaohongshu.com')) {
       return 'xhs';
     }
     if (sourceHostFallbackOther(rawHost, trimmed)) return 'other';
@@ -471,6 +484,10 @@ function isFullwidthUrlPunct(ch: string): boolean {
   return CHINESE_URL_DELIMITERS.includes(ch);
 }
 
+function isPathBoundaryPunct(ch: string): boolean {
+  return '。．！？；）】》'.includes(ch);
+}
+
 type PunctSuffixInfo = {
   hasNewUrl: boolean;
   lastTokenStart: number | null;
@@ -486,10 +503,6 @@ function skipAsciiWs(text: string, pos: number): number {
   return i;
 }
 
-function isAsciiWordChar(ch: string): boolean {
-  return /^[A-Za-z0-9_-]$/.test(ch);
-}
-
 function detectUrlStart(text: string, pos: number): UrlStartKind {
   if (pos >= text.length) return 'none';
   if (text.startsWith('//', pos)) return 'scheme';
@@ -503,9 +516,28 @@ function detectUrlStart(text: string, pos: number): UrlStartKind {
   let labels = 0;
   let lastStart = pos;
   let lastLen = 0;
+  let hasNonAscii = false;
   for (;;) {
     const labelStart = i;
-    while (i < text.length && isAsciiWordChar(text[i]!)) i += 1;
+    while (i < text.length) {
+      const cp = text.codePointAt(i)!;
+      const ch = String.fromCodePoint(cp);
+      if (/^[A-Za-z0-9_-]$/.test(ch)) {
+        i += 1;
+        continue;
+      }
+      if (
+        cp >= 0x80 &&
+        !/[\s\u0000-\u001f\u007f-\u009f]/u.test(ch) &&
+        !isFullwidthUrlPunct(ch) &&
+        !'。．｡'.includes(ch)
+      ) {
+        hasNonAscii = true;
+        i += ch.length;
+        continue;
+      }
+      break;
+    }
     const len = i - labelStart;
     if (len === 0) return 'none';
     labels += 1;
@@ -517,9 +549,23 @@ function detectUrlStart(text: string, pos: number): UrlStartKind {
     }
     break;
   }
-  if (labels < 2 || lastLen < 2) return 'none';
   const last = text.slice(lastStart, lastStart + lastLen);
-  if (!/^[A-Za-z]+$/.test(last)) return 'none';
+  if (labels < 2) {
+    if (hasNonAscii || lastLen < 2 || !/^[A-Za-z0-9-]+$/.test(last)) return 'none';
+    if (i >= text.length) return 'none';
+    const next = text[i]!;
+    if (next === '/') return 'bare';
+    if (next === '?' || next === '#') {
+      return tailStartsXsecParam(text.slice(i + 1)) ? 'none' : 'bare';
+    }
+    if (next === ':') {
+      let j = i + 1;
+      while (j < text.length && /^[0-9]$/.test(text[j]!)) j += 1;
+      if (j > i + 1) return 'bare';
+    }
+    return 'none';
+  }
+  if (lastLen < 2 || !/^[A-Za-z]+$/.test(last)) return 'none';
   if (i >= text.length) return 'bare';
   const next = text[i]!;
   if ('/?#: \t\r\n<>"\'`|'.includes(next)) return 'bare';
@@ -622,6 +668,35 @@ function punctInAuthority(raw: string, start: number, pos: number): boolean {
   return !['/', '?', '#', String.fromCharCode(92)].some((ch) => rest.includes(ch));
 }
 
+type UrlScanState = 'authority' | 'path' | 'query' | 'fragment';
+
+function scanAuthorityContentStart(raw: string, start: number): number {
+  const prefix = raw.slice(start, start + 16).toLowerCase();
+  if (prefix.startsWith('https://')) return start + 8;
+  if (prefix.startsWith('http://')) return start + 7;
+  if (prefix.startsWith('https:/')) return start + 7;
+  if (prefix.startsWith('http:/')) return start + 6;
+  if (prefix.startsWith('//')) return start + 2;
+  if (prefix.startsWith('/')) return start + 1;
+  return start;
+}
+
+function startsPercentQueryMarker(raw: string, pos: number): boolean {
+  const rest = raw.slice(pos, pos + 9);
+  if (rest.length >= 3 && rest.slice(0, 3).toLowerCase() === '%3f') return true;
+  if (rest.length >= 9 && rest.toLowerCase() === '%ef%bc%9f') return true;
+  return false;
+}
+
+function queryWsContinues(raw: string, pos: number): boolean {
+  let j = pos;
+  while (j < raw.length && (raw[j] === ' ' || raw[j] === '\t')) j += 1;
+  if (j >= raw.length) return false;
+  let tail = raw.slice(j);
+  if (tail.startsWith('&') || tail.startsWith(';')) tail = tail.slice(1);
+  return tailStartsXsecParam(tail);
+}
+
 function analyzeFullwidthPunctSuffix(
   raw: string,
   after: number,
@@ -707,19 +782,36 @@ function scanUrlEnd(
   let brace = 0;
   let punctInfo: PunctSuffixInfo | null = null;
   let crossedFullwidthPunct = false;
+  let state: UrlScanState = 'authority';
+  const authorityStart = scanAuthorityContentStart(raw, start);
   while (i < raw.length) {
     if (punctInfo && punctInfo.stopUrlStart !== null && i >= punctInfo.stopUrlStart) {
       break;
     }
     const ch = raw[i]!;
     if (/[\t\n\v\f\r ]/.test(ch)) {
-      if (!(crossedFullwidthPunct && (ch === ' ' || ch === '\t'))) break;
+      const queryWs = queryWsContinues(raw, i);
+      const lookaheadUrlPos = skipAsciiWs(raw, i);
+      const lookaheadNewUrl =
+        lookaheadUrlPos > i &&
+        lookaheadUrlPos < raw.length &&
+        detectUrlStart(raw, lookaheadUrlPos) !== 'none';
+      if (
+        (state === 'query' || state === 'fragment') &&
+        (ch === ' ' || ch === '\t') &&
+        lookaheadNewUrl
+      ) {
+        break;
+      }
+      if (!((crossedFullwidthPunct && (ch === ' ' || ch === '\t')) || queryWs)) break;
       const stop = punctInfo?.stopUrlStart ?? null;
       if (stop !== null) {
         let j = i;
         while (j < raw.length && j < stop && /[\t\n\v\f\r ]/.test(raw[j]!)) j += 1;
         if (j === stop) break;
       }
+      i += 1;
+      continue;
     } else if (['<', '>', '`', '|'].includes(ch)) break;
     if (quote) {
       if (quote.kind === 'literal' && ch === quote.ch) break;
@@ -732,6 +824,17 @@ function scanUrlEnd(
           i += 1;
           continue;
         }
+      }
+      if (state === 'query' || state === 'fragment') {
+        crossedFullwidthPunct = true;
+        if (ch === '？') state = 'query';
+        i += 1;
+        continue;
+      }
+      if (state === 'path' && ch === '：') {
+        crossedFullwidthPunct = true;
+        i += 1;
+        continue;
       }
       if (punctInfo) {
         const kind = rawSuffixStartsUrlKind(raw, i + ch.length, budget);
@@ -757,8 +860,27 @@ function scanUrlEnd(
         punctInfo.incomplete ||
         (punctInfo.lastTokenStart !== null &&
           punctInfo.lastTokenStart >= i + ch.length);
+      if (state === 'path' && ch !== '：' && isPathBoundaryPunct(ch) && !crosses) {
+        break;
+      }
       if (!crosses) break;
       crossedFullwidthPunct = true;
+      if (state === 'path' && ch === '？') state = 'query';
+      i += 1;
+      continue;
+    }
+    if (i >= authorityStart) {
+      if (ch === '/') {
+        if (state === 'authority') state = 'path';
+      } else if (ch === '?') state = 'query';
+      else if (ch === '#') state = 'fragment';
+      else if (ch === '\\') {
+        if (state === 'authority') state = 'path';
+      } else if (ch === '%') {
+        if (!(state === 'query' || state === 'fragment') && startsPercentQueryMarker(raw, i)) {
+          state = 'query';
+        }
+      }
     }
     if (ch === '(') paren += 1;
     else if (ch === ')') paren -= 1;
@@ -924,19 +1046,11 @@ function decodeEscapesWithMap(input: string): [string, ByteSpan[]] {
   let i = 0;
   while (i < input.length) {
     const ch = input[i]!;
-    const code = input.charCodeAt(i);
-    if (code >= 1 && code <= 9 && i + 1 < input.length) {
-      const low = hexNibble(input.charCodeAt(i + 1));
-      if (low !== null) {
-        const cp = (code << 4) | low;
-        if (cp >= 0x20 && cp <= 0x7e) {
-          let rawEnd = i + 2;
-          if (rawEnd < input.length && /[\t\n\v\f\r ]/.test(input[rawEnd]!)) rawEnd += 1;
-          pushChar(String.fromCharCode(cp), i, rawEnd);
-          i = rawEnd;
-          continue;
-        }
-      }
+    const control = controlCssEscapeAt(input, i);
+    if (control !== null) {
+      pushChar(control[0], i, control[1]);
+      i = control[1];
+      continue;
     }
     if (ch === '\\' && i + 1 < input.length) {
       const next = input[i + 1]!;
@@ -984,16 +1098,38 @@ function decodeEscapesWithMap(input: string): [string, ByteSpan[]] {
   return [text, map];
 }
 
+function controlCssEscapeAt(raw: string, i: number): [string, number] | null {
+  if (i >= raw.length) return null;
+  const code = raw.charCodeAt(i);
+  let digits = '';
+  if (code === 0) {
+    digits = '0';
+  } else if (code >= 1 && code <= 9) {
+    digits = String.fromCharCode(0x30 + code);
+  } else if (code >= 0x10 && code <= 0x1f) {
+    digits = code.toString(8);
+  } else {
+    return null;
+  }
+  let j = i + 1;
+  while (j < raw.length && digits.length < 6 && /^[0-9a-fA-F]$/.test(raw[j]!)) {
+    digits += raw[j]!;
+    j += 1;
+  }
+  if (digits.length < 2) return null;
+  const cp = parseInt(digits, 16);
+  if (!Number.isFinite(cp) || cp < 0x20 || cp > 0x7e) return null;
+  let end = j;
+  if (end < raw.length) {
+    if (raw[end] === '\r' && raw[end + 1] === '\n') end += 2;
+    else if (/\s/.test(raw[end]!)) end += 1;
+  }
+  return [String.fromCharCode(cp), end];
+}
+
 function hasControlCssEscape(raw: string): boolean {
-  for (let i = 0; i + 1 < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    if (code >= 1 && code <= 9) {
-      const low = hexNibble(raw.charCodeAt(i + 1));
-      if (low !== null) {
-        const cp = (code << 4) | low;
-        if (cp >= 0x20 && cp <= 0x7e) return true;
-      }
-    }
+  for (let i = 0; i < raw.length; i += 1) {
+    if (controlCssEscapeAt(raw, i) !== null) return true;
   }
   return false;
 }
@@ -1342,6 +1478,19 @@ function scrubBareXhsHostsTop(
     while (hostStart > 0) {
       const prev = scan[hostStart - 1]!;
       if (/[a-zA-Z0-9._%-]/.test(prev)) {
+        if (
+          prev === '.' &&
+          view &&
+          (() => {
+            const span = view.map[hostStart - 1];
+            return (
+              !!span &&
+              /[。．｡]/.test(raw.slice(span.start, span.end))
+            );
+          })()
+        ) {
+          break;
+        }
         hostStart -= 1;
         continue;
       }
@@ -1400,11 +1549,22 @@ function scrubBareXhsHostsTop(
       rawHostStart > 0 && /[a-zA-Z0-9._%-]/.test(raw[rawHostStart - 1]!);
     const prevSyntheticSlash =
       !!view && hostStart > 0 && !!view.map[hostStart - 1]?.syntheticSlash;
+    const prevSentenceDot =
+      hostStart > 0 &&
+      scan[hostStart - 1] === '.' &&
+      !!view &&
+      (() => {
+        const span = view.map[hostStart - 1];
+        return (
+          !!span &&
+          /[。．｡]/.test(raw.slice(span.start, span.end))
+        );
+      })();
     if (hostStart > 0) {
       const prev = scan[hostStart - 1]!;
       const blocked =
         rawPrevContinuation ||
-        /[a-zA-Z0-9._%-]/.test(prev) ||
+        (/[a-zA-Z0-9._%-]/.test(prev) && !(prev === '.' && prevSentenceDot)) ||
         (('/:').includes(prev) &&
           !rawPrevEncodedSep &&
           !allowEncodedSchemePrefix &&
@@ -1740,6 +1900,9 @@ function cleanFullyPercentEncodedCandidate(
     layers += 1;
   }
   if (layers === 0) return null;
+  // 快速路径按 UTF-16 索引 *3 回映原始 %XX；解码后含非 ASCII（如全角 host）时
+  // 一个字符会对应多个 %XX，必须退回带字节映射的常规路径，避免偏移错位。
+  if (!isAsciiString(current)) return null;
   const leaf = normalizeStructureView(rootView(current), budget);
   if (!leaf.complete || budget.isExhausted()) return '';
   const leafSpans = scanEmbeddedUrlsInView(leaf.view, depth + 1, budget);
@@ -1925,7 +2088,7 @@ function cleanParamsView(
       continue;
     }
     if (
-      (ch === ':' || ch === '：') &&
+      (ch === ':' || ch === '：' || ch === ',') &&
       tailStartsXsecParam(text.slice(i + 1))
     ) {
       if (i > tokenStart) {
@@ -1935,6 +2098,19 @@ function cleanParamsView(
       tokenStart = i + 1;
       i += 1;
       continue;
+    }
+    if (ch === ' ' || ch === '	') {
+      let j = i + 1;
+      while (j < text.length && (text[j] === ' ' || text[j] === '	')) j += 1;
+      if (j < text.length && tailStartsXsecParam(text.slice(j))) {
+        if (i > tokenStart) {
+          tokens.push({ start: tokenStart, end: i, sep: pendingSep });
+        }
+        pendingSep = null;
+        tokenStart = j;
+        i = j;
+        continue;
+      }
     }
     if (isFullwidthUrlPunct(ch)) {
       if (i > tokenStart) {
@@ -2298,6 +2474,18 @@ function textWithoutSyntheticSlash(view: LayerView, start: number, end: number):
   return out;
 }
 
+function textHasEmbeddedUrlMarker(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes('http://') ||
+    lower.includes('https://') ||
+    lower.includes('http:/') ||
+    lower.includes('https:/') ||
+    lower.includes('www.') ||
+    lower.includes('//')
+  );
+}
+
 function parseUrlView(
   view: LayerView,
   depth: number,
@@ -2359,15 +2547,22 @@ function parseUrlView(
   const pathView = viewSlice(view, authorityEnd, pathEnd);
   const isXhs = hostClass === 'xhs';
   const pathMentions =
-    !!pathView.text && textMentionsXhsUrlBudgeted(pathView.text, budget);
+    !!pathView.text &&
+    (textMentionsXhsUrlBudgeted(pathView.text, budget) ||
+      textHasEmbeddedUrlMarker(pathView.text));
   if (budget.isExhausted()) return null;
+  const queryMentions =
+    queryPos >= 0 &&
+    textHasEmbeddedUrlMarker(view.text.slice(queryPos + 1, beforeFragEnd));
   const pathMode: ParamDropMode = isXhs
     ? 'tracking'
     : hostClass === 'uncertain'
       ? 'sensitive'
       : 'none';
   const queryMode: ParamDropMode = isXhs
-    ? 'tracking'
+    ? pathMentions || queryMentions
+      ? 'sensitive'
+      : 'tracking'
     : hostClass === 'uncertain'
       ? 'sensitive'
       : pathMentions
@@ -2614,20 +2809,6 @@ function scrubXhsUrlTextDepth(
  * query 字符；仅清洗 XHS/不确定 host 的敏感参数与嵌套 URL 中的敏感参数，保留
  * 非 XHS 合法参数、Markdown 强调与句末标点。
  */
-function fallbackIsQueryDelim(ch: string): boolean {
-  return '?&;#？＆；'.includes(ch);
-}
-
-function fallbackEncodedDelim(tail: string): [string, number] | null {
-  if (tail.length < 3 || tail[0] !== '%') return null;
-  const code = tail.slice(1, 3).toUpperCase();
-  if (code === '3F') return ['?', 3];
-  if (code === '26') return ['&', 3];
-  if (code === '3B') return [';', 3];
-  if (code === '23') return ['#', 3];
-  return null;
-}
-
 function fallbackRegionLooksXhs(region: string): boolean {
   if (region.toLowerCase().includes('xiaohongshu')) return true;
   const tail = region.slice(-2048);
@@ -2676,78 +2857,229 @@ function fallbackTokenShouldDrop(token: string): boolean {
 }
 
 
+function fallbackNormalizeView(raw: string, budget: ScanBudget): LayerView {
+  let current = rootView(raw);
+  for (let round = 0; round < 12; round += 1) {
+    const before = current.text;
+    if (current.text.includes('\\') || hasControlCssEscape(current.text)) {
+      const [text, local] = decodeEscapesWithMap(current.text);
+      if (text !== current.text) {
+        current = { text, map: composeLocalMap(local, current.map) };
+      }
+    }
+    if (!isAsciiString(current.text)) {
+      current = viewNfkc(current);
+    }
+    if (current.text.includes('&')) {
+      const entity = viewEntityOnce(current);
+      if (entity) current = entity;
+    }
+    if (current.text.includes('%')) {
+      const child = viewPercentChild(current);
+      if (child) current = child;
+    }
+    if (!budget.charge(current.text.length + before.length, 1)) break;
+    if (current.text === before) break;
+  }
+  return current;
+}
+
+function fallbackIsTokenDelim(ch: string): boolean {
+  return (
+    /\s/.test(ch) ||
+    '?&;#<>`|"\'()[]{},!、，。．！？：）】》；＆＝'.includes(ch)
+  );
+}
+
+function fallbackSchemeAt(text: string, i: number): boolean {
+  if (i >= text.length) return false;
+  if (i > 0 && /[A-Za-z0-9]/.test(text[i - 1]!)) return false;
+  const rest = text.slice(i, i + 8).toLowerCase();
+  if (rest.startsWith('//')) return true;
+  if (rest.startsWith('https://')) return true;
+  if (rest.startsWith('http://')) return true;
+  return false;
+}
+
+function fallbackRawSpanIsAscii(raw: string, map: ByteSpan[], idx: number): boolean {
+  const span = map[idx];
+  if (!span) return false;
+  const value = raw.slice(span.start, span.end);
+  return /^[\x00-\x7f]*$/.test(value);
+}
+
+function fallbackRawSpanHasSentenceDot(raw: string, map: ByteSpan[], idx: number): boolean {
+  const span = map[idx];
+  if (!span) return false;
+  return /[。｡！!]/.test(raw.slice(span.start, span.end));
+}
+
+type FallbackToken = {
+  start: number;
+  end: number;
+  group: number;
+  drop: boolean;
+  sep: [number, number] | null;
+};
+
 function scrubSensitiveTokensFallback(raw: string): string {
-  const spans: [number, number][] = [];
-  let regionStart = 0;
+  const localBudget = new ScanBudget(raw.length);
+  const norm = fallbackNormalizeView(raw, localBudget);
+  const text = norm.text;
+  if (!text) return raw;
+  const tokens: FallbackToken[] = [];
+  const groups: ([number, number] | null)[] = [null];
+  let group = 0;
+  let contextStart = 0;
+  let queryActive = false;
+  let pendingSep: [number, number] | null = null;
   let i = 0;
-  while (i < raw.length) {
-    const ch = raw[i]!;
-    if (/[\s<>`|"'\\]/.test(ch)) {
-      regionStart = i + 1;
-      i += 1;
+  while (i < text.length) {
+    const ch = String.fromCodePoint(text.codePointAt(i)!);
+    const next = i + ch.length;
+    if (fallbackSchemeAt(text, i)) {
+      contextStart = i;
+      queryActive = false;
+      pendingSep = null;
+    }
+    if (ch === '.' && fallbackRawSpanHasSentenceDot(raw, norm.map, i)) {
+      contextStart = next;
+      queryActive = false;
+      pendingSep = null;
+      groups.push(null);
+      group = groups.length - 1;
+      i = next;
       continue;
     }
-    const encodedDelim = ch === '%' ? fallbackEncodedDelim(raw.slice(i)) : null;
-    if (encodedDelim !== null || fallbackIsQueryDelim(ch)) {
-      const delimStart = i;
-      const delimCh = encodedDelim ? encodedDelim[0] : ch;
-      const tokenStart = i + (encodedDelim ? encodedDelim[1] : 1);
-      let j = tokenStart;
-      while (j < raw.length) {
-        const c = raw[j]!;
-        if (
-          fallbackIsQueryDelim(c) ||
-          /[\s<>`|"'\\]/.test(c)
-        ) {
-          break;
-        }
-        j += 1;
+    if (/\s/.test(ch)) {
+      let j = next;
+      while (j < text.length) {
+        const c = String.fromCodePoint(text.codePointAt(j)!);
+        if (!/\s/.test(c)) break;
+        j += c.length;
       }
-      const token = raw.slice(tokenStart, j);
-      if (
-        token.length > 0 &&
-        fallbackRegionLooksXhs(raw.slice(regionStart, delimStart)) &&
-        fallbackTokenShouldDrop(token)
-      ) {
-        let nextDelimEnd: number | null = null;
-        if (j < raw.length && '&;＆；'.includes(raw[j]!)) nextDelimEnd = j + 1;
-        if (delimCh === '?' || delimCh === '？') {
-          if (nextDelimEnd !== null) {
-            spans.push([tokenStart, nextDelimEnd]);
-          } else {
-            spans.push([delimStart, j]);
-          }
-        } else {
-          spans.push([delimStart, j]);
-        }
+      const newline = ch === '\n' || ch === '\r';
+      const lookaheadUrl =
+        j < text.length &&
+        (fallbackSchemeAt(text, j) || detectUrlStart(text, j) !== 'none');
+      if (newline || !queryActive || lookaheadUrl) {
+        contextStart = j;
+        queryActive = false;
+        pendingSep = null;
+      } else {
+        pendingSep = null;
       }
       i = j;
       continue;
     }
-    i += 1;
-  }
-  if (!spans.length) return raw;
-  spans.sort((a, b) => a[0] - b[0]);
-  const merged: [number, number][] = [];
-  for (const [start, end] of spans) {
-    const last = merged[merged.length - 1];
-    if (last && start <= last[1]) {
-      if (end > last[1]) last[1] = end;
+    if ('<>`|"\'｜'.includes(ch)) {
+      contextStart = next;
+      queryActive = false;
+      pendingSep = null;
+      groups.push(null);
+      group = groups.length - 1;
+      i = next;
       continue;
     }
-    merged.push([start, end]);
+    if (ch === '?' || ch === '#') {
+      groups.push([i, next]);
+      group = groups.length - 1;
+      queryActive = true;
+      pendingSep = null;
+      i = next;
+      continue;
+    }
+    if (ch === '&' || ch === ';') {
+      pendingSep = fallbackRawSpanIsAscii(raw, norm.map, i) ? [i, next] : null;
+      i = next;
+      continue;
+    }
+    if (ch === ':' && tailStartsXsecParam(text.slice(next))) {
+      pendingSep = null;
+      i = next;
+      continue;
+    }
+    if (fallbackIsTokenDelim(ch)) {
+      pendingSep = null;
+      if (ch !== ':' && ch !== '=') {
+        groups.push(null);
+        group = groups.length - 1;
+      }
+      i = next;
+      continue;
+    }
+    let j = next;
+    while (j < text.length) {
+      const c = String.fromCodePoint(text.codePointAt(j)!);
+      if (
+        fallbackIsTokenDelim(c) ||
+        (c === ':' && tailStartsXsecParam(text.slice(j + c.length)))
+      )
+        break;
+      j += c.length;
+    }
+    const tokenText = text.slice(i, j);
+    const ctx = text.slice(Math.min(contextStart, i), i);
+    const looksXhs = fallbackRegionLooksXhs(ctx);
+    const drop = looksXhs && fallbackTokenShouldDrop(tokenText);
+    tokens.push({
+      start: i,
+      end: j,
+      group,
+      drop,
+      sep: pendingSep,
+    });
+    pendingSep = null;
+    i = j;
   }
-  let out = '';
-  let cursor = 0;
-  for (const [start0, end0] of merged) {
-    const start = Math.min(start0, raw.length);
-    const end = Math.min(end0, raw.length);
-    if (start < cursor) continue;
-    out += raw.slice(cursor, start);
-    cursor = end;
+  const normSpans: [number, number][] = [];
+  for (let g = 0; g < groups.length; g += 1) {
+    const startSep = groups[g] ?? null;
+    const idxs: number[] = [];
+    for (let idx = 0; idx < tokens.length; idx += 1) {
+      if (tokens[idx]!.group === g) idxs.push(idx);
+    }
+    if (!idxs.length) continue;
+    const anyKept = idxs.some((idx) => !tokens[idx]!.drop);
+    if (!anyKept) {
+      const start = startSep ? startSep[0] : tokens[idxs[0]!]!.start;
+      const end = tokens[idxs[idxs.length - 1]!]!.end;
+      if (start < end) normSpans.push([start, end]);
+      continue;
+    }
+    let pos = 0;
+    while (pos < idxs.length) {
+      if (!tokens[idxs[pos]!]!.drop) {
+        pos += 1;
+        continue;
+      }
+      const runStart = pos;
+      while (pos < idxs.length && tokens[idxs[pos]!]!.drop) pos += 1;
+      const runEnd = pos;
+      const first = tokens[idxs[runStart]!]!;
+      const last = tokens[idxs[runEnd - 1]!]!;
+      if (runStart === 0) {
+        const start = first.start;
+        let end = last.end;
+        if (runEnd < idxs.length) {
+          const nextTok = tokens[idxs[runEnd]!]!;
+          if (nextTok.sep) end = nextTok.start;
+        }
+        if (start < end) normSpans.push([start, end]);
+      } else {
+        const start = first.sep ? first.sep[0] : first.start;
+        if (start < last.end) normSpans.push([start, last.end]);
+      }
+    }
   }
-  if (cursor < raw.length) out += raw.slice(cursor);
-  return out;
+  const rawSpans: ByteSpan[] = [];
+  for (const [start, end] of normSpans) {
+    if (start >= end || end > norm.map.length) continue;
+    const a = norm.map[start]!.start;
+    const b = norm.map[end - 1]!.end;
+    if (a < b) rawSpans.push({ start: a, end: b });
+  }
+  return applyRawSpans(raw, rawSpans);
 }
 
 export function scrubXhsUrlText(raw: string): string {

@@ -5240,3 +5240,276 @@ fn boundary_round14_public_tree_matrix_scrubs_embedded_url_long_host_pct_and_bar
     }
     assert!(snapshot.contains("KEEP_R14_HTML"), "expected preserved HTML non-XHS token");
 }
+
+#[test]
+fn boundary_round15_public_tree_matrix_scrubs_embedded_context_bare_xhs_fallback_css_port_and_preserves_idn() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{id}");
+    let deep = |value: &str, layers: usize| -> String {
+        let mut out = String::new();
+        for byte in value.bytes() {
+            out.push('%');
+            for _ in 1..layers {
+                out.push_str("25");
+            }
+            out.push_str(&format!("{byte:02X}"));
+        }
+        out
+    };
+    let scrub = fullfold_core::sanitize_public_text;
+    let long_host = format!("{}%2Exiaohongshu.com%3A443", "a".repeat(2050));
+    let mut vectors: Vec<(String, String, String)> = Vec::new();
+    let mut add = |name: &str, input: String, expected: String| {
+        vectors.push((name.to_string(), input, expected));
+    };
+    add(
+        "Q_SCHEME_PATH",
+        format!("{clean}/x?foo=：https://example.com&xsec_token=SECRET_R15_QB1"),
+        format!("{clean}/x?foo=：https://example.com"),
+    );
+    add(
+        "Q_SCHEME_QUERY",
+        format!("{clean}?foo=：https://example.com&xsec_token=SECRET_R15_QB2"),
+        format!("{clean}?foo=：https://example.com"),
+    );
+    add(
+        "Q_SCHEME_BARE",
+        format!("{clean}?foo=：www.example.com&xsec_token=SECRET_R15_QB3"),
+        format!("{clean}?foo=：www.example.com"),
+    );
+    add(
+        "PATH_SCHEME",
+        format!("{clean}：https://example.com?xsec_token=SECRET_R15_QB4"),
+        format!("{clean}：https://example.com"),
+    );
+    add(
+        "PATH_SCHEME_AMP",
+        format!("{clean}：https://example.com&xsec_token=SECRET_R15_QB5"),
+        format!("{clean}：https://example.com"),
+    );
+    add(
+        "PATH_BARE",
+        format!("{clean}：www.example.com?xsec_token=SECRET_R15_QB6"),
+        format!("{clean}：www.example.com"),
+    );
+    add(
+        "PATH_FW_SCHEME",
+        format!("{clean}：ｈｔｔｐｓ：／／example.com?xsec_token=SECRET_R15_QB7"),
+        format!("{clean}：ｈｔｔｐｓ：／／example.com"),
+    );
+    add(
+        "PATH_ENT_SCHEME",
+        format!("{clean}：https&#58;//example.com?xsec_token=SECRET_R15_QB8"),
+        format!("{clean}：https&#58;//example.com"),
+    );
+    add(
+        "PATH_PCT_SCHEME",
+        format!("{clean}：https%3A%2F%2Fexample.com?xsec_token=SECRET_R15_QB9"),
+        format!("{clean}：https%3A%2F%2Fexample.com"),
+    );
+    add(
+        "Q_SCHEME_SPACE",
+        format!("{clean}?foo=：https://example.com &xsec_token=SECRET_R15_QB10"),
+        format!("{clean}?foo=：https://example.com "),
+    );
+    add(
+        "Q_SCHEME_COMMA",
+        format!("{clean}?foo=：https://example.com，xsec_token=SECRET_R15_QB11"),
+        format!("{clean}?foo=：https://example.com，"),
+    );
+    add(
+        "Q_SCHEME_HASH",
+        format!("{clean}?foo=：https://example.com#xsec_token=SECRET_R15_QB12"),
+        format!("{clean}?foo=：https://example.com"),
+    );
+    add(
+        "LONG_PCT_PORT",
+        format!("https://{long_host}/explore/{id}?xsec_token=SECRET_R15_LPP"),
+        format!("https://{long_host}/explore/{id}"),
+    );
+    add(
+        "LONG_NONXHS_PORT",
+        format!("https://{}%2Eexample.com%3A443/page?xsec_token=KEEP_R15_LONGNX", "a".repeat(2050)),
+        format!("https://{}%2Eexample.com%3A443/page?xsec_token=KEEP_R15_LONGNX", "a".repeat(2050)),
+    );
+    add(
+        "SECOND_IDN",
+        format!("{clean}。例え.com/path?xsec_token=KEEP_R15_IDN"),
+        format!("{clean}。例え.com/path?xsec_token=KEEP_R15_IDN"),
+    );
+    add(
+        "SECOND_LOCALHOST",
+        format!("{clean}。localhost/path?xsec_token=KEEP_R15_LOCAL"),
+        format!("{clean}。localhost/path?xsec_token=KEEP_R15_LOCAL"),
+    );
+    add(
+        "SECOND_CJK",
+        format!("{clean}。小红书.com/path?xsec_token=KEEP_R15_CJK"),
+        format!("{clean}。小红书.com/path?xsec_token=KEEP_R15_CJK"),
+    );
+    add(
+        "SECOND_INTRAWEB",
+        format!("{clean}。intranet/path?xsec_token=KEEP_R15_INTRANET"),
+        format!("{clean}。intranet/path?xsec_token=KEEP_R15_INTRANET"),
+    );
+    add(
+        "SECOND_BARE_XHS",
+        format!("{clean}。www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R15_QD1"),
+        format!("{clean}。www.xiaohongshu.com/explore/{id}"),
+    );
+    add(
+        "SECOND_FW_XHS",
+        format!("{clean}。ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/{id}?xsec_token=SECRET_R15_QD2"),
+        format!("{clean}。ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/{id}"),
+    );
+    let css_normal = [
+        (format!("{clean}\\3f xsec_token=SECRET_R15_C1&foo=1"), format!("{clean}\\3f foo=1")),
+        (format!("{clean}\\00003f xsec_token=SECRET_R15_C2&foo=1"), format!("{clean}\\00003f foo=1")),
+        (format!("{clean}\\00003fxsec_token=SECRET_R15_C3&foo=1"), format!("{clean}\\00003ffoo=1")),
+        (format!("{clean}\\25 3F xsec_token=SECRET_R15_C4&foo=1"), format!("{clean}\\25 3F foo=1")),
+        (
+            format!("https\\3a \\2f \\2f www.xiaohongshu.com\\2f explore\\2f {id}\\3f xsec_token=SECRET_R15_C5&foo=1"),
+            format!("https\\3a \\2f \\2f www.xiaohongshu.com\\2f explore\\2f {id}\\3f foo=1"),
+        ),
+        (format!("{clean}\\3a xsec_token=SECRET_R15_C6&foo=1"), format!("{clean}\\3a &foo=1")),
+        (format!("{clean}\\u003fxsec_token=SECRET_R15_C7&foo=1"), format!("{clean}\\u003ffoo=1")),
+        (format!("{clean}?foo=1\\u0026xsec_token=SECRET_R15_C8"), format!("{clean}?foo=1")),
+        (format!("{clean}%EF%BC%9Fxsec_token=SECRET_R15_C9&foo=1"), format!("{clean}%EF%BC%9Ffoo=1")),
+        (
+            format!("{clean}%EF%BC%9Fxsec_token%EF%BC%9DSECRET_R15_C10&foo=1"),
+            format!("{clean}%EF%BC%9Ffoo=1"),
+        ),
+        (
+            format!("background\\3a url({clean}\\3f xsec_token=SECRET_R15_C11&foo=1)"),
+            format!("background\\3a url({clean}\\3f foo=1)"),
+        ),
+    ];
+    for (input, expected) in &css_normal {
+        let out = scrub(input);
+        assert_eq!(&out, expected);
+        assert!(!out.contains("SECRET_R15_"));
+    }
+    let fallback_forms = [
+        format!("{clean}\\3f xsec_token=SECRET_R15_FB1&foo=1"),
+        format!("{clean}\\00003f xsec_token=SECRET_R15_FB2&foo=1"),
+        format!("{clean}\\00003fxsec_token=SECRET_R15_FB3&foo=1"),
+        format!("{clean}\\25 3F xsec_token=SECRET_R15_FB4&foo=1"),
+        format!("https\\3a \\2f \\2f www.xiaohongshu.com\\2f explore\\2f {id}\\3f xsec_token=SECRET_R15_FB5&foo=1"),
+        format!("{clean}\\3a xsec_token=SECRET_R15_FB6&foo=1"),
+        format!("{clean}\\u003fxsec_token=SECRET_R15_FB7&foo=1"),
+        format!("{clean}?foo=1\\u0026xsec_token=SECRET_R15_FB8"),
+        format!("{clean}%EF%BC%9Fxsec_token=SECRET_R15_FB9&foo=1"),
+        format!("{clean}%EF%BC%9Fxsec_token%EF%BC%9DSECRET_R15_FB10&foo=1"),
+        format!("background\\3a url({clean}\\3f xsec_token=SECRET_R15_FB11&foo=1)"),
+    ];
+    let fallback_line = format!(
+        "keep https://example.com/page?{}=KEEP_R15_OVER {}",
+        deep("xsec_token", 3000),
+        fallback_forms.join(" ")
+    );
+    let fallback_out = scrub(&fallback_line);
+    assert!(fallback_out.contains("KEEP_R15_OVER"), "{fallback_out}");
+    assert!(fallback_out.contains("foo=1"), "{fallback_out}");
+    assert!(!fallback_out.to_lowercase().contains("secret_r15_"));
+    assert_eq!(scrub(&fallback_out), fallback_out);
+    assert!(!scrub(&format!("{clean}\\25 3F xsec_token=SECRET_R15_ONLY")).contains("SECRET_R15_"));
+    let old_snapshot = format!("{clean}0003f xsec_token=SECRET_R15_OLDCSS");
+    let old_clean = fullfold_core::sanitize_public_snapshot_html(&old_snapshot);
+    assert!(!old_clean.contains("SECRET_R15_"), "{old_clean}");
+    assert!(old_clean.contains("0003f"));
+
+    let body: String = vectors
+        .iter()
+        .map(|(name, input, _expected)| format!("- {name}: {input}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let nul_css = format!("{clean}\0{} xsec_token=SECRET_R15_TREE_CSS\n", "0003f");
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/boundary-r15".to_string(),
+            title: "第十五轮边界".to_string(),
+            site: "example.com".to_string(),
+            excerpt: Some(body.clone()),
+            ..Default::default()
+        },
+        note: format!("{body}\n{nul_css}"),
+        article: Some(CaptureArticle {
+            markdown: format!("{body}\n{nul_css}"),
+            html: format!(
+                "<!doctype html><html><body><pre>{body}\n{}</pre><a href=\"{clean}：https://example.com?xsec_token=SECRET_R15_HTML\">a</a><a href=\"{clean}。www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R15_HTML_BARE\">b</a><a href=\"https://example.com/page?xsec_token=KEEP_R15_HTML\">c</a></body></html>",
+                null_css_escaped(&nul_css)
+            ),
+            text: body.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let item_id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &item_id);
+    let content_bytes = fs::read(item_dir.join("files/content.md")).unwrap();
+    let content_lossy = String::from_utf8_lossy(&content_bytes);
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap_or_default();
+    let item = fs::read_to_string(item_dir.join("item.json")).unwrap_or_default();
+    let quiet_md = lib.export_quiet_markdown(&item_id, false).unwrap().markdown;
+    let article_export = lib
+        .article_markdown_for_export(&item_id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    let texts: [(&str, &str); 5] = [
+        ("content", content_lossy.as_ref()),
+        ("snapshot", snapshot.as_str()),
+        ("item", item.as_str()),
+        ("quiet", quiet_md.as_str()),
+        ("article_export", article_export.as_str()),
+    ];
+    for (label, text) in texts {
+        assert!(
+            !text.to_lowercase().contains("secret_r15_"),
+            "{label} leaked: {text}"
+        );
+    }
+    assert_no_prefix_in_tree(&root, "SECRET_R15_");
+    for keep in [
+        "KEEP_R15_IDN",
+        "KEEP_R15_LOCAL",
+        "KEEP_R15_CJK",
+        "KEEP_R15_INTRANET",
+        "KEEP_R15_LONGNX",
+    ] {
+        assert!(content_lossy.contains(keep), "expected preserved {keep}");
+    }
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R15_");
+    let query = format!(
+        "{:?}",
+        lib.query(
+            &fullfold_core::Filter::default(),
+            fullfold_core::Sort::AddedDesc,
+            0,
+            20
+        )
+        .unwrap()
+    );
+    assert!(!query.to_lowercase().contains("secret_r15_"), "{query}");
+    assert!(query.contains("KEEP_R15_IDN"), "expected preserved IDN token visible in query");
+    let search = format!("{:?}", lib.search_groups("SECRET_R15_", None, 20).unwrap());
+    assert!(!search.to_lowercase().contains("secret_r15_"), "{search}");
+}
+
+fn null_css_escaped(text: &str) -> String {
+    text.replace('\0', "")
+}

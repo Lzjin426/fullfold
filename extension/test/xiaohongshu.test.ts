@@ -1750,4 +1750,91 @@ it('scrubXhsUrlText round14 嵌入链接/长 host percent/多 URL 线性/无效 
   }
 });
 
+it('scrubXhsUrlText round15 内嵌当前 URL 上下文/裸 XHS 第二 URL/CSS fallback/长 host 端口/IDN 保留 parity', () => {
+  const id = '6b2a736d000000000902d745';
+  const clean = `https://www.xiaohongshu.com/explore/${id}`;
+  const deep = (value: string, layers: number): string => {
+    let out = '';
+    for (const byte of new TextEncoder().encode(value)) {
+      out += '%';
+      for (let i = 1; i < layers; i += 1) out += '25';
+      out += byte.toString(16).toUpperCase().padStart(2, '0');
+    }
+    return out;
+  };
+  const longHost = `${'a'.repeat(2050)}%2Exiaohongshu.com%3A443`;
+  const cases: Array<[string, string]> = [
+    [`${clean}/x?foo=：https://example.com&xsec_token=SECRET_R15_QB1`, `${clean}/x?foo=：https://example.com`],
+    [`${clean}?foo=：https://example.com&xsec_token=SECRET_R15_QB2`, `${clean}?foo=：https://example.com`],
+    [`${clean}?foo=：www.example.com&xsec_token=SECRET_R15_QB3`, `${clean}?foo=：www.example.com`],
+    [`${clean}：https://example.com?xsec_token=SECRET_R15_QB4`, `${clean}：https://example.com`],
+    [`${clean}：https://example.com&xsec_token=SECRET_R15_QB5`, `${clean}：https://example.com`],
+    [`${clean}：www.example.com?xsec_token=SECRET_R15_QB6`, `${clean}：www.example.com`],
+    [`${clean}：ｈｔｔｐｓ：／／example.com?xsec_token=SECRET_R15_QB7`, `${clean}：ｈｔｔｐｓ：／／example.com`],
+    [`${clean}：https&#58;//example.com?xsec_token=SECRET_R15_QB8`, `${clean}：https&#58;//example.com`],
+    [`${clean}：https%3A%2F%2Fexample.com?xsec_token=SECRET_R15_QB9`, `${clean}：https%3A%2F%2Fexample.com`],
+    [`${clean}?foo=：https://example.com &xsec_token=SECRET_R15_QB10`, `${clean}?foo=：https://example.com `],
+    [`${clean}?foo=：https://example.com，xsec_token=SECRET_R15_QB11`, `${clean}?foo=：https://example.com，`],
+    [`${clean}?foo=：https://example.com#xsec_token=SECRET_R15_QB12`, `${clean}?foo=：https://example.com`],
+    [`https://${longHost}/explore/${id}?xsec_token=SECRET_R15_LPP`, `https://${longHost}/explore/${id}`],
+    [
+      `https://${'a'.repeat(2050)}%2Eexample.com%3A443/page?xsec_token=KEEP_R15_LONGNX`,
+      `https://${'a'.repeat(2050)}%2Eexample.com%3A443/page?xsec_token=KEEP_R15_LONGNX`,
+    ],
+    [`${clean}。例え.com/path?xsec_token=KEEP_R15_IDN`, `${clean}。例え.com/path?xsec_token=KEEP_R15_IDN`],
+    [`${clean}。localhost/path?xsec_token=KEEP_R15_LOCAL`, `${clean}。localhost/path?xsec_token=KEEP_R15_LOCAL`],
+    [`${clean}。小红书.com/path?xsec_token=KEEP_R15_CJK`, `${clean}。小红书.com/path?xsec_token=KEEP_R15_CJK`],
+    [`${clean}。intranet/path?xsec_token=KEEP_R15_INTRANET`, `${clean}。intranet/path?xsec_token=KEEP_R15_INTRANET`],
+    [
+      `${clean}。www.xiaohongshu.com/explore/${id}?xsec_token=SECRET_R15_QD1`,
+      `${clean}。www.xiaohongshu.com/explore/${id}`,
+    ],
+    [
+      `${clean}。ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/${id}?xsec_token=SECRET_R15_QD2`,
+      `${clean}。ｗｗｗ．ｘｉａｏｈｏｎｇｓｈｕ．ｃｏｍ/explore/${id}`,
+    ],
+    [`${clean}\\3f xsec_token=SECRET_R15_C1&foo=1`, `${clean}\\3f foo=1`],
+    [`${clean}\\00003f xsec_token=SECRET_R15_C2&foo=1`, `${clean}\\00003f foo=1`],
+    [`${clean}\\00003fxsec_token=SECRET_R15_C3&foo=1`, `${clean}\\00003ffoo=1`],
+    [`${clean}\\25 3F xsec_token=SECRET_R15_C4&foo=1`, `${clean}\\25 3F foo=1`],
+    [
+      `https\\3a \\2f \\2f www.xiaohongshu.com\\2f explore\\2f ${id}\\3f xsec_token=SECRET_R15_C5&foo=1`,
+      `https\\3a \\2f \\2f www.xiaohongshu.com\\2f explore\\2f ${id}\\3f foo=1`,
+    ],
+    [`${clean}\\3a xsec_token=SECRET_R15_C6&foo=1`, `${clean}\\3a &foo=1`],
+    [`${clean}\\u003fxsec_token=SECRET_R15_C7&foo=1`, `${clean}\\u003ffoo=1`],
+    [`${clean}?foo=1\\u0026xsec_token=SECRET_R15_C8`, `${clean}?foo=1`],
+    [`${clean}%EF%BC%9Fxsec_token=SECRET_R15_C9&foo=1`, `${clean}%EF%BC%9Ffoo=1`],
+    [`${clean}%EF%BC%9Fxsec_token%EF%BC%9DSECRET_R15_C10&foo=1`, `${clean}%EF%BC%9Ffoo=1`],
+    [
+      `background\\3a url(${clean}\\3f xsec_token=SECRET_R15_C11&foo=1)`,
+      `background\\3a url(${clean}\\3f foo=1)`,
+    ],
+  ];
+  for (const [input, expected] of cases) {
+    const out = scrubXhsUrlText(input);
+    expect(out, input).toBe(expected);
+    expect(out.toLowerCase(), input).not.toContain('secret_');
+    expect(scrubXhsUrlText(out), `idempotent ${out}`).toBe(out);
+  }
+  const fallbackForms = [
+    `${clean}\\3f xsec_token=SECRET_R15_FB1&foo=1`,
+    `${clean}\\00003f xsec_token=SECRET_R15_FB2&foo=1`,
+    `${clean}\\00003fxsec_token=SECRET_R15_FB3&foo=1`,
+    `${clean}\\25 3F xsec_token=SECRET_R15_FB4&foo=1`,
+    `https\\3a \\2f \\2f www.xiaohongshu.com\\2f explore\\2f ${id}\\3f xsec_token=SECRET_R15_FB5&foo=1`,
+    `${clean}\\3a xsec_token=SECRET_R15_FB6&foo=1`,
+    `${clean}\\u003fxsec_token=SECRET_R15_FB7&foo=1`,
+    `${clean}?foo=1\\u0026xsec_token=SECRET_R15_FB8`,
+    `${clean}%EF%BC%9Fxsec_token=SECRET_R15_FB9&foo=1`,
+    `${clean}%EF%BC%9Fxsec_token%EF%BC%9DSECRET_R15_FB10&foo=1`,
+    `background\\3a url(${clean}\\3f xsec_token=SECRET_R15_FB11&foo=1)`,
+  ];
+  const fallbackLine = `keep https://example.com/page?${deep('xsec_token', 3000)}=KEEP_R15_OVER ${fallbackForms.join(' ')}`;
+  const fallbackOut = scrubXhsUrlText(fallbackLine);
+  expect(fallbackOut).toContain('KEEP_R15_OVER');
+  expect(fallbackOut).toContain('foo=1');
+  expect(fallbackOut.toLowerCase()).not.toContain('secret_r15_');
+}, 20000);
+
 }, 20000);

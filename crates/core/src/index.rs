@@ -2035,14 +2035,37 @@ impl Index {
             })?;
             for row in rows {
                 let (id, title, article_text) = row?;
+                let cleaned_text = crate::article::scrub_share_token_urls_in_text(&article_text);
+                let snippet_source = if cleaned_text == article_text {
+                    article_text.as_str()
+                } else {
+                    cleaned_text.as_str()
+                };
                 body_hits.push(BodyHit {
                     id,
                     title,
-                    snippet: short_body_snippet(&article_text, &short_tokens),
+                    snippet: short_body_snippet(snippet_source, &short_tokens),
                 });
             }
         }
 
+        if !body_hits.is_empty() {
+            let token_refs: Vec<&String> = tokens.iter().collect();
+            let mut text_stmt = self
+                .conn
+                .prepare("SELECT article_text FROM items WHERE id = ?1")?;
+            for hit in &mut body_hits {
+                if let Ok(article_text) = text_stmt
+                    .query_row([&hit.id], |row| row.get::<_, String>(0))
+                {
+                    let cleaned_text =
+                        crate::article::scrub_share_token_urls_in_text(&article_text);
+                    if cleaned_text != article_text {
+                        hit.snippet = short_body_snippet(&cleaned_text, &token_refs);
+                    }
+                }
+            }
+        }
         for hit in &mut body_hits {
             scrub_public_text(&mut hit.title);
             scrub_public_text(&mut hit.snippet);
