@@ -264,7 +264,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             reset_scroll_pending: false, scroll_memory: HashMap::new(),
             pending_scroll_restore: None, layout_items: Rc::new(Vec::new()),
             space_lists: HashMap::new(), query_key: String::new(), applied_query_key: String::new(),
-            applied_query_gen: 0, scroll_restore_query_gen: None,
+            applied_query_gen: 0, scroll_restore_query_gen: None, pending_reveal: None,
             },
             chrome: state::chrome::ChromeState {
             sidebar_w,

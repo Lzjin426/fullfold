@@ -568,6 +568,12 @@ impl AppView {
                 self.devtools_hub.rects.clip_card_first.clone(),
             ));
         }
+        #[cfg(feature = "devtools")]
+        if selected {
+            card = card.child(crate::devtools::rect_probe(
+                self.devtools_hub.rects.clip_card_selected.clone(),
+            ));
+        }
         div().w_full().pb(px(CLIP_CARD_GAP)).child(card)
     }
 

@@ -367,6 +367,7 @@ impl AppView {
         let search = self.navigation.search.clone();
         search.update(cx, |state, cx| state.set_value("", window, cx));
         self.break_view_motion();
+        self.request_clip_reveal(&article_id);
         self.collection.selection = vec![article_id.clone()];
         self.clip_images.pending_reader_id = Some(article_id.clone());
         let article_id_for_focus = article_id.clone();

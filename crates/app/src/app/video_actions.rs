@@ -153,6 +153,8 @@ impl AppView {
         if self.space != AppSpace::Clips {
             self.set_space(AppSpace::Clips, window, cx);
         }
+        // 下载小球/任务卡/跨页提示属于列表外入口：到达文章后把中间列表定位到对应剪藏。
+        self.request_clip_reveal(&item_id);
         let already_loaded = self
             .clip_reader
             .as_ref()

@@ -441,14 +441,21 @@ impl AppView {
                     self.collection.anchor_ix = Some(ix);
                     self.load_selection();
                     self.open_any(ix, window, cx);
+                    if self.space == AppSpace::Clips {
+                        self.request_clip_reveal(&id);
+                    }
                     self.show_notice(crate::i18n::t("已在 Fullfold 中打开").into());
                 } else {
-                    // 当前筛选看不到该条目：回到全部视图并刷新，用户能在收件箱里找到它。
-                    self.leave_clip_images_view();
+                    // 当前筛选/导航看不到该条目：清筛选与搜索后重查，落地后按 id 选中/打开并 reveal。
+                    self.clear_filters_for_hit_jump();
                     self.navigation.nav = NavSel::All;
-                    self.navigation.search_text.clear();
+                    self.apply_inplace_search_text("", window, cx);
+                    self.navigation.pending_panel_open = Some(id.clone());
+                    if self.space == AppSpace::Clips {
+                        self.request_clip_reveal(&id);
+                    }
                     self.request_query(true);
-                    self.show_notice(crate::i18n::t("已定位到条目所在视图，请在收件箱中查看").into());
+                    self.show_notice(crate::i18n::t("已在 Fullfold 中打开").into());
                 }
                 cx.notify();
             }

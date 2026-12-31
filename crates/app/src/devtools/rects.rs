@@ -92,6 +92,8 @@ pub(crate) struct RectSlots {
 
     /// 剪藏列表第一张卡片（用于真实拖拽幽灵取证）。
     pub clip_card_first: RectSlot,
+    /// 当前高亮（选中或阅读区已打开）的剪藏卡片；目标在可视区外/未渲染时为 None。
+    pub clip_card_selected: RectSlot,
 
     /// 「导出到 Quiet」弹窗外壳与关键控件：供真实点击 E2E 使用。
     pub quiet_dialog: RectSlot,

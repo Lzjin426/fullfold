@@ -146,6 +146,26 @@ pub(crate) fn list_change(prev: &[ItemSummary], next: &[ItemSummary], space: App
     }
 }
 
+/// 列表外入口跳转到指定剪藏时挂起的一次性定位请求。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingReveal {
+    pub(crate) id: ItemId,
+    pub(crate) library_generation: u64,
+}
+
+/// 一次性 reveal 请求在当前帧的裁决结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RevealOutcome {
+    /// 没有待处理请求。
+    Idle,
+    /// 目标空间/列表/布局尚未就绪：保留请求，等待下一帧。
+    Wait,
+    /// 已就绪：消费请求并返回目标下标；调用方仅此一次滚入视口。
+    Reveal(usize),
+    /// 换库/换空间/筛选后目标已不在列表：作废旧请求。
+    Drop,
+}
+
 /// diff 合并列表：内容完全一致时复用原 `Rc`（列表对象与行都不重建）。
 pub(crate) fn diff_items_rc(
     prev: &Rc<Vec<ItemSummary>>,
@@ -261,6 +281,8 @@ pub(crate) struct CollectionState {
     pub(crate) applied_query_gen: u64,
     /// 待恢复滚动位置应等待落地的查询代际；`None` 表示不等待。
     pub(crate) scroll_restore_query_gen: Option<u64>,
+    /// 列表外入口跳转挂起的一次性 reveal；列表内选择、手动滚动、换库/离开剪藏都会作废。
+    pub(crate) pending_reveal: Option<PendingReveal>,
 }
 
 impl CollectionState {
@@ -292,6 +314,46 @@ impl CollectionState {
         self.applied_query_key.clear();
         self.applied_query_gen = 0;
         self.scroll_restore_query_gen = None;
+        self.pending_reveal = None;
+    }
+
+    /// 记录一次列表外跳转的 reveal 请求；同一目标重复请求按最新库代次覆盖。
+    pub(crate) fn request_reveal(&mut self, id: ItemId, library_generation: u64) {
+        self.pending_reveal = Some(PendingReveal {
+            id,
+            library_generation,
+        });
+    }
+
+    /// 放弃尚未落地的一次性 reveal（列表内选择、用户手动滚动、空白点击等）。
+    pub(crate) fn cancel_reveal(&mut self) {
+        self.pending_reveal = None;
+    }
+
+    /// 只裁决并消费 reveal：不在旧列表/旧库上提前滚动，不在目标已消失后继续等待。
+    pub(crate) fn resolve_reveal(
+        &mut self,
+        library_generation: u64,
+        space: AppSpace,
+        list_settled: bool,
+        list_layout_ready: bool,
+    ) -> RevealOutcome {
+        let Some(req) = self.pending_reveal.as_ref() else {
+            return RevealOutcome::Idle;
+        };
+        if req.library_generation != library_generation || space != AppSpace::Clips {
+            self.pending_reveal = None;
+            return RevealOutcome::Drop;
+        }
+        if !list_settled || !list_layout_ready {
+            return RevealOutcome::Wait;
+        }
+        let Some(ix) = self.items.iter().position(|item| item.id == req.id) else {
+            self.pending_reveal = None;
+            return RevealOutcome::Drop;
+        };
+        self.pending_reveal = None;
+        RevealOutcome::Reveal(ix)
     }
 
     /// 记下当前空间已展示的内部列表（切空间前调用；无已应用查询时不覆盖缓存）。
@@ -446,6 +508,11 @@ impl CollectionState {
             applied_query_key: String::new(),
             applied_query_gen: 0,
             scroll_restore_query_gen: None,
+            pending_reveal: None,
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/clip_reveal_tests.rs"]
+mod clip_reveal_tests;

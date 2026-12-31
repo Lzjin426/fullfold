@@ -395,6 +395,7 @@ impl AppView {
     }
 
     pub fn set_nav(&mut self, nav: NavSel, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_clip_reveal();
         self.close_apple_menus();
         // 切导航前先把未提交的标题 / 备注写回绑定条目，绝不丢字。
         self.flush_editing(cx);
@@ -502,6 +503,7 @@ impl AppView {
         let Some(snap) = self.navigation.hist.get(ix).cloned() else {
             return;
         };
+        self.cancel_clip_reveal();
         self.leave_clip_images_view();
         self.remember_current_scroll();
         self.break_view_motion();

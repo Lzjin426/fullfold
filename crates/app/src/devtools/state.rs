@@ -649,6 +649,7 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
             "quiet_next": rect_json(&rects.quiet_next),
             "quiet_info": rect_json(&rects.quiet_info),
             "clip_card_first": rect_json(&rects.clip_card_first),
+            "clip_card_selected": rect_json(&rects.clip_card_selected),
             "drag_ghost": rect_json(&drag_ghost_slot()),
 
             "quiet_dialog": rect_json(&rects.quiet_dialog),

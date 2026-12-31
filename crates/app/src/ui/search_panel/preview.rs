@@ -396,6 +396,7 @@ impl AppView {
                                         this.close_search_panel(window, cx);
                                         this.clear_filters_for_hit_jump();
                                         this.navigation.pending_panel_open = Some(rid_c.clone());
+                                        this.request_clip_reveal(&rid_c);
                                         this.set_space(AppSpace::Clips, window, cx);
                                         cx.notify();
                                     })),

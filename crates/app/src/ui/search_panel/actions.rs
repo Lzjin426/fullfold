@@ -555,6 +555,11 @@ impl AppView {
             ItemKind::Image => AppSpace::Gallery,
             _ => AppSpace::Clips,
         };
+        // 列表外搜索命中：剪藏目标挂起一次性 reveal；同空间快捷路径或换空间/筛选后的
+        // 查询落地都由统一机制在列表就绪后滚到目标（图片进图库不走剪藏列表）。
+        if target == AppSpace::Clips {
+            self.request_clip_reveal(&item.id);
+        }
         if target == self.space {
             if let Some(ix) = self.collection.items.iter().position(|i| i.id == item.id) {
                 self.collection.selection = vec![self.collection.items[ix].id.clone()];
@@ -589,6 +594,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_clip_reveal(&body.id);
         if !locate_text.is_empty() {
             self.navigation.pending_panel_find = Some(locate_text.to_string());
         }
@@ -621,6 +627,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.request_clip_reveal(&hit.item_id);
         self.navigation.pending_panel_highlight = Some(hit.highlight_id.clone());
         self.navigation.pending_panel_find = None;
         if self.space == AppSpace::Clips {
@@ -661,24 +668,6 @@ impl AppView {
         self.clear_filters_for_hit_jump();
         self.set_nav(NavSel::Folder(folder.id), window, cx);
         cx.notify();
-    }
-
-    pub(super) fn clear_filters_for_hit_jump(&mut self) {
-        self.leave_clip_images_view();
-        if matches!(
-            self.navigation.nav,
-            NavSel::Unread
-                | NavSel::Inbox
-                | NavSel::Archived
-                | NavSel::Highlighted
-                | NavSel::Uncategorized
-                | NavSel::Untagged
-                | NavSel::Tag(_)
-                | NavSel::Folder(_)
-        ) {
-            self.navigation.nav = NavSel::All;
-        }
-        self.navigation.conds.clear();
     }
 
     pub fn apply_inplace_search_text(

@@ -8,6 +8,7 @@ mod native {
         CompareOpenDecision, CompareScreen, place_compare_window,
     };
     use crate::AppView;
+    use crate::AppSpace;
     use gpui_kit::*;
 
     impl AppView {
@@ -560,6 +561,10 @@ mod native {
             cx: &mut Context<Self>,
         ) {
             self.open_clip_in_pane(id.to_string(), cx);
+            // 独立阅读窗「在主窗口定位」是列表外入口：主窗口剪藏列表滚到并高亮该条目。
+            if self.space == AppSpace::Clips {
+                self.request_clip_reveal(id);
+            }
             if prefer_snapshot
                 && let Some(clip) = &mut self.clip_reader
                 && clip.id == id

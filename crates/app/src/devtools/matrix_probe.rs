@@ -1,6 +1,7 @@
 //! 自动化交叉矩阵探针（devtools 专用）：缓存保护淘汰计数、滚动恢复偏移、
 //! 输入焦点与文本快照，供 tools/harness/matrix.py 做机器断言。
 use gpui_kit::Context;
+use gpui_kit::component::scroll::ScrollbarHandle;
 use serde_json::{json, Value};
 
 use crate::AppView;
@@ -78,8 +79,13 @@ pub(super) fn snapshot(app: &AppView, cx: &mut Context<AppView>) -> Value {
         "cache": { "image": image_cache, "reader": reader_cache },
         "scroll": {
             "list_top": list_top,
+            "list_viewport_h": list.bounds().size.height.as_f32(),
+            "list_content_h": list.content_size().height.as_f32(),
             "list_pending_restore": app.collection.pending_scroll_restore,
             "list_reset_pending": app.collection.reset_scroll_pending,
+            "pending_reveal": app.collection.pending_reveal.as_ref().map(|r| {
+                json!({ "id": r.id, "library_generation": r.library_generation })
+            }),
             "list_memory": scroll_memory,
             "quiet_top": app.quiet.scroll_top(),
             "quiet_pending_y": app.quiet.pending_scroll_y,

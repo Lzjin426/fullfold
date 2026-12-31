@@ -447,6 +447,8 @@ impl AppView {
             return self.render_detail_view(window, cx);
         }
         let toolbar = self.render_toolbar(window, cx);
+        // 列表外跳转目标在列表布局/查询都就绪后一次性滚入视口；普通列表内选择不会走到这里。
+        self.sync_pending_clip_reveal();
 
         let this = cx.entity();
         let probe_view = this.clone();
@@ -524,9 +526,17 @@ impl AppView {
             .relative()
             .flex_1()
             .min_h(px(0.))
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
+                // 用户手动滚动立刻放弃尚未落地的外部跳转定位，不在后续帧拉回。
+                if this.collection.pending_reveal.is_some() {
+                    this.cancel_clip_reveal();
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.cancel_clip_reveal();
                     this.navigation.context_menu = None;
                     if this.navigation.search_open {
                         this.dismiss_search_bar(window, cx);

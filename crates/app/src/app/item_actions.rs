@@ -470,6 +470,8 @@ impl AppView {
         if self.collection.items.is_empty() {
             return;
         }
+        // 方向键/列表交互属于列表内选择：取消尚未落地的外部跳转 reveal，不产生新请求。
+        self.cancel_clip_reveal();
         // 外部搜索结果只读：允许单选对齐主图库选中/信息栏，但绝不与内部多选混合。
         if self
             .collection
@@ -668,6 +670,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_clip_reveal();
         self.navigation.context_menu = None;
         if self.navigation.search_open {
             // 点击图片直接失焦关闭输入条，保留当前搜索词与结果！
@@ -762,6 +765,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_clip_reveal();
         self.grid_focus.focus(window, cx);
         let Some(item) = self.collection.items.get(ix) else {
             return;

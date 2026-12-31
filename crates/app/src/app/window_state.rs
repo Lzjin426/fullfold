@@ -301,6 +301,10 @@ impl AppView {
         if self.space == next {
             return;
         }
+        if self.space == AppSpace::Clips {
+            // 离开剪藏空间：旧列表的待定位请求作废，回到剪藏时不误滚。
+            self.cancel_clip_reveal();
+        }
         let from_space = self.space;
         let from_scroll_key = crate::state::navigation::nav_scroll_key(&self.navigation.nav);
         let leaving_gallery_key = if from_space == AppSpace::Gallery && !self.quiet_gallery_active() {

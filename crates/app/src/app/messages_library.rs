@@ -357,6 +357,7 @@ impl AppView {
                             self.presentation.load_error = Some(e.clone());
                             self.presentation.card_exit.clear();
                             self.collection.note_query_applied(generation);
+                            self.cancel_clip_reveal();
                             if self.collection.scroll_restore_due(generation) {
                                 self.collection.layout_sig = (255, 0, 0, 0, false);
                             }
