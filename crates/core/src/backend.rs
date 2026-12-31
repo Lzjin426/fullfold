@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::api::{
     CacheUsage, DiskSpaceReport, SafeCleanOutcome, VideoReleaseOutcome, VideoReleaseTarget,
-    AnnotationHit, ArticleDoc, Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
+    AnnotationHit, ArticleDoc, ArticleReading, Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
     Counts, DeleteOutcome, Exif, Filter, ItemOpOutcome, Folder, FolderHit, FolderId, ImportProgress, ImportReport, ImportSource, Item,
     ItemId, ItemKind, ItemStatus, ItemVideo, LibraryInfo, Page, Patch, QuietApplyOutcome,
     QuietDoc, QuietExport, QuietLinkedItem, QuietMarkdownExport, QuietNoteReport,
@@ -712,6 +712,36 @@ impl Fullfold {
 
 }
 
+
+/// 单次读取并公开投影文章的正文与快照；返回投影后的正文、通过校验的快照路径与隔离原因。
+fn project_public_article_files(
+    item_dir: &Path,
+    metadata_reason: Option<crate::article::QuarantineReason>,
+) -> Result<(String, Option<PathBuf>, Option<crate::article::QuarantineReason>)> {
+    let raw_content = fs::read_to_string(item_dir.join("files").join("content.md"))?;
+    let mut reason = metadata_reason;
+    let content = match crate::article::project_public_text(&raw_content) {
+        crate::article::PublicText::Safe(text) => text,
+        crate::article::PublicText::Quarantined(found) => {
+            reason.get_or_insert(found);
+            String::new()
+        }
+    };
+    let html = item_dir.join("files").join("snapshot.html");
+    let snapshot = if html.is_file() {
+        let raw_html = fs::read_to_string(&html)?;
+        match crate::article::project_public_snapshot_html(&raw_html) {
+            crate::article::PublicText::Safe(_) => Some(html),
+            crate::article::PublicText::Quarantined(found) => {
+                reason.get_or_insert(found);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    Ok((content, snapshot, reason))
+}
 
 /// 公开读取文章正文：有界投影；隔离时返回安全提示 Markdown 与原因，绝不返回原文。
 fn public_article_markdown(
@@ -1506,28 +1536,8 @@ impl Backend for Fullfold {
         if !markdown.is_file() {
             return Err(CoreError::Corrupt(format!("文章 {id} 缺少正文文件")));
         }
-        let html = located.dir.join("files").join("snapshot.html");
-        let raw_content = fs::read_to_string(&markdown)?;
-        let mut reason = metadata_reason;
-        let content = match crate::article::project_public_text(&raw_content) {
-            crate::article::PublicText::Safe(text) => text,
-            crate::article::PublicText::Quarantined(found) => {
-                reason.get_or_insert(found);
-                String::new()
-            }
-        };
-        let snapshot_ok = if html.is_file() {
-            let raw_html = fs::read_to_string(&html)?;
-            match crate::article::project_public_snapshot_html(&raw_html) {
-                crate::article::PublicText::Safe(_) => true,
-                crate::article::PublicText::Quarantined(found) => {
-                    reason.get_or_insert(found);
-                    false
-                }
-            }
-        } else {
-            false
-        };
+        let (content, snapshot, reason) =
+            project_public_article_files(&located.dir, metadata_reason)?;
         if let Some(found) = reason {
             return Ok(ArticleDoc {
                 markdown_path: markdown,
@@ -1540,7 +1550,7 @@ impl Backend for Fullfold {
         Ok(ArticleDoc {
             markdown_path: markdown,
             // 没有快照文件就是 None：桌面端会自动落回纯净阅读，而不是把 Markdown 当网页快照。
-            html_path: snapshot_ok.then_some(html),
+            html_path: snapshot,
             text: article::plain_text(&content),
             quarantine: None,
         })
@@ -1549,6 +1559,32 @@ impl Backend for Fullfold {
     fn article_markdown(&self, id: &ItemId) -> Result<String> {
         self.article_markdown_for_export(id, false, "")?
             .ok_or_else(|| CoreError::Unsupported(format!("条目 {id} 不是文章")))
+    }
+
+    fn article_reading(&self, id: &ItemId) -> Result<ArticleReading> {
+        let located = self.locate(id)?;
+        let (item, metadata_reason) = read_item_json_with_audit(&located.dir)?;
+        if item.kind != ItemKind::Article {
+            return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
+        }
+        let markdown = located.dir.join("files").join("content.md");
+        if !markdown.is_file() {
+            return Err(CoreError::Corrupt(format!("文章 {id} 缺少正文文件")));
+        }
+        let (content, snapshot, reason) =
+            project_public_article_files(&located.dir, metadata_reason)?;
+        if let Some(found) = reason {
+            return Ok(ArticleReading {
+                markdown: None,
+                snapshot: None,
+                quarantine: Some(found),
+            });
+        }
+        Ok(ArticleReading {
+            markdown: Some(content),
+            snapshot,
+            quarantine: None,
+        })
     }
 
     fn export_quiet(&self, id: &ItemId) -> Result<QuietExport> {

@@ -877,13 +877,12 @@ fn is_protocol_relative_boundary(prev: u8) -> bool {
 /// 在 `//` 左侧识别可选 scheme：字面 http(s):、HTML 实体 `&#58;`/`&colon;`、百分号编码 `%3A`。
 /// 返回候选 URL 的起始字节下标（scheme 起点；协议相对时为 `//` 起点）。
 fn candidate_start_before_slashes(raw: &str, slash_pos: usize) -> Option<usize> {
-    let before = &raw[..slash_pos];
-    let lower = before.to_ascii_lowercase();
+    let before = raw.get(..slash_pos)?;
     let colon_tokens = [
         "&#x3a;", "&colon;", "&#58;", "&#x3a", "&#58", "%3a", "％3a", "﹪3a", "：", "﹕", ":",
     ];
     for colon in colon_tokens {
-        if lower.ends_with(colon) {
+        if ends_with_ascii_ignore_case(before, colon) {
             let scheme_end = before.len().saturating_sub(colon.len());
             for scheme in ["https", "http"] {
                 if scheme_end >= scheme.len() {
@@ -1139,19 +1138,30 @@ fn starts_quote_entity(tail: &str) -> bool {
         || prefix.starts_with("&#39")
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum QuoteTerminator {
     Literal(char),
     Entity,
 }
 
+/// 判断 `text` 是否以 ASCII 大小写无关的 `suffix` 结尾；不分配、不扫描整个前缀。
+fn ends_with_ascii_ignore_case(text: &str, suffix: &str) -> bool {
+    text.len() >= suffix.len()
+        && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
+/// 判断 `text` 是否以 ASCII 大小写无关的 `prefix` 开头；不分配。
+fn starts_with_ascii_ignore_case(text: &str, prefix: &str) -> bool {
+    text.len() >= prefix.len()
+        && text.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
 fn quote_terminator_before(raw: &str, start: usize) -> Option<QuoteTerminator> {
-    let before = &raw[..start];
-    let lower = before.to_ascii_lowercase();
-    if lower.ends_with("&quot;")
-        || lower.ends_with("&#34;")
-        || lower.ends_with("&apos;")
-        || lower.ends_with("&#39;")
+    let before = raw.get(..start)?;
+    if ends_with_ascii_ignore_case(before, "&quot;")
+        || ends_with_ascii_ignore_case(before, "&#34;")
+        || ends_with_ascii_ignore_case(before, "&apos;")
+        || ends_with_ascii_ignore_case(before, "&#39;")
     {
         return Some(QuoteTerminator::Entity);
     }
@@ -1484,27 +1494,26 @@ fn raw_suffix_starts_url_kind(
 
 fn punct_in_authority(raw: &str, start: usize, pos: usize) -> bool {
     let before = &raw[start.min(raw.len())..pos.min(raw.len())];
-    let lower = before.to_ascii_lowercase();
-    let rest_start = if lower.starts_with("https://") {
+    let rest_start = if starts_with_ascii_ignore_case(before, "https://") {
         8
-    } else if lower.starts_with("http://") {
+    } else if starts_with_ascii_ignore_case(before, "http://") {
         7
-    } else if lower.starts_with("https:/") {
+    } else if starts_with_ascii_ignore_case(before, "https:/") {
         7
-    } else if lower.starts_with("http:/") {
+    } else if starts_with_ascii_ignore_case(before, "http:/") {
         6
     } else if before.starts_with("//") {
         2
     } else if before.starts_with('/') {
         1
-    } else if let Some(idx) = lower.find("://") {
-        if idx > 0 && valid_structural_scheme(&lower[..idx]) {
+    } else if let Some(idx) = before.find("://") {
+        if idx > 0 && valid_structural_scheme(&before[..idx]) {
             idx + 3
         } else {
             0
         }
-    } else if let Some(idx) = lower.find(":/") {
-        if idx > 0 && valid_structural_scheme(&lower[..idx]) {
+    } else if let Some(idx) = before.find(":/") {
+        if idx > 0 && valid_structural_scheme(&before[..idx]) {
             idx + 2
         } else {
             0
@@ -9211,4 +9220,60 @@ mod tests {
         assert!(deep_q_out.is_empty() || deep_q_out == format!("{clean}/%3Ffoo=1"));
     }
 
+    #[test]
+    fn quote_terminator_before_matches_literal_and_entity_suffixes() {
+        for (raw, expected) in [
+            ("abc\"http://example.com", Some(QuoteTerminator::Literal('"'))),
+            ("abc'http://example.com", Some(QuoteTerminator::Literal('\''))),
+            ("abc&quot;http://example.com", Some(QuoteTerminator::Entity)),
+            ("abc&#34;http://example.com", Some(QuoteTerminator::Entity)),
+            ("abc&apos;http://example.com", Some(QuoteTerminator::Entity)),
+            ("abc&#39;http://example.com", Some(QuoteTerminator::Entity)),
+            ("abc http://example.com", None),
+        ] {
+            let start = raw.find("http").unwrap();
+            let actual = quote_terminator_before(raw, start);
+            match (actual, expected) {
+                (Some(QuoteTerminator::Literal(a)), Some(QuoteTerminator::Literal(b))) => {
+                    assert_eq!(a, b, "raw={raw}")
+                }
+                (Some(QuoteTerminator::Entity), Some(QuoteTerminator::Entity)) => {}
+                (None, None) => {}
+                _ => panic!("raw={raw} actual={actual:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn quote_terminator_before_does_not_rescan_large_prefix_per_url() {
+        let prefix = "a".repeat(256 * 1024);
+        let raw = format!("{prefix}\"https://example.com/path");
+        let start = prefix.len() + 1;
+        let started = std::time::Instant::now();
+        for _ in 0..20_000 {
+            assert!(matches!(
+                quote_terminator_before(&raw, start),
+                Some(QuoteTerminator::Literal('"'))
+            ));
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "quote_terminator_before 必须为常数时间后缀判断，禁止按前缀长度重复扫描"
+        );
+    }
+
+    #[test]
+    fn candidate_start_before_slashes_does_not_rescan_large_prefix_per_url() {
+        let prefix = " ".repeat(256 * 1024);
+        let raw = format!("{prefix}//example.com/path");
+        let slash = prefix.len();
+        let started = std::time::Instant::now();
+        for _ in 0..20_000 {
+            assert_eq!(candidate_start_before_slashes(&raw, slash), Some(slash));
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "candidate_start_before_slashes 必须只检查末尾少数字节，禁止重复扫描整个前缀"
+        );
+    }
 }
