@@ -528,6 +528,11 @@ impl WindowsWindowInner {
         button: MouseButton,
         lparam: LPARAM,
     ) -> Option<isize> {
+        // Return OS keyboard focus to the main GPUI window for every press
+        // delivered to it. If GPUI then routes the press to a windowless native
+        // surface (e.g. WebView2 composition), that surface takes focus back via
+        // MoveFocus; presses handled by base/overlay controls keep focus here.
+        unsafe { let _ = SetFocus(Some(handle)); }
         unsafe { SetCapture(handle) };
 
         let Some(mut func) = self.state.callbacks.input.take() else {
@@ -1177,6 +1182,7 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        unsafe { let _ = SetFocus(Some(handle)); }
         if let Some(mut func) = self.state.callbacks.input.take() {
             let scale_factor = self.state.scale_factor.get();
             let mut cursor_point = POINT {
