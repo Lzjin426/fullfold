@@ -190,8 +190,60 @@ impl AppView {
         self.save_preferences();
     }
 
+    /// 当前阅读页头像路径（主头像 + 引用头像），仅限头像文件且有界。
+    pub(crate) fn collect_reader_avatar_paths(&self) -> Vec<PathBuf> {
+        let clip = self.clip_reader.as_ref();
+        crate::ui::reader_pane::social::avatar_cache_paths(
+            clip.and_then(|clip| clip.item.as_ref()),
+            clip.and_then(|clip| clip.dir.as_deref()),
+            clip.and_then(|clip| clip.markdown.as_deref()),
+        )
+    }
+
+    /// 立即释放当前阅读页头像在阅读器缓存中的条目（重抓覆盖同路径后调用），
+    /// 不触碰正文其它图片或全局缓存；返回实际命中的释放数。
+    pub(crate) fn release_reader_avatar_cache(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let paths = self.collect_reader_avatar_paths();
+        if paths.is_empty() {
+            return 0;
+        }
+        let cache = self.library.reader_image_cache.clone();
+        let mut released = 0;
+        cache.update(cx, |cache, cx| {
+            for path in paths {
+                if cache.release(&Resource::Path(path.into()), window, cx) {
+                    released += 1;
+                }
+            }
+        });
+        released
+    }
+
+    /// 强制重抓覆盖成功后刷新当前窗口：头像同路径内容已变，先定向失效再重拉正文。
+    pub(crate) fn refresh_recaptured_reader(
+        &mut self,
+        item_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.clip_reader.as_ref().map(|clip| clip.id.as_str()) != Some(item_id) {
+            return false;
+        }
+        self.release_reader_avatar_cache(window, cx);
+        self.bg.send(Job::ArticleFull(item_id.to_string()));
+        true
+    }
+
     /// 收集当前阅读页的正文首帧与大图路径（不改队列）。
     pub(crate) fn collect_reader_image_release_paths(&mut self) -> Vec<PathBuf> {
+        self.collect_reader_image_release_paths_with_avatars(true)
+    }
+
+    fn collect_reader_image_release_paths_with_avatars(&mut self, include_avatars: bool) -> Vec<PathBuf> {
         let old_item = self.clip_reader.as_ref().and_then(|c| c.item.clone());
         let mut paths: Vec<PathBuf> = self
             .clip_reader
@@ -209,13 +261,25 @@ impl AppView {
                 paths.push(path);
             }
         }
+        if include_avatars {
+            paths.extend(self.collect_reader_avatar_paths());
+        }
         paths
     }
 
     /// 把当前阅读页的正文首帧与大图登记为待释放，切文章/离开剪藏/关闭阅读时调用。
     /// 与 Gallery 网格共享的 512 缩略图路径绝不强制释放，交给缓存 LRU 自然回收。
     pub(crate) fn queue_reader_image_releases(&mut self) {
-        for path in self.collect_reader_image_release_paths() {
+        self.queue_reader_image_releases_with_avatars(true);
+    }
+
+    /// 同一篇正文刷新（重抓已经即时失效头像）时保留头像，避免迟到释放把新图清掉。
+    pub(crate) fn queue_reader_image_releases_without_avatars(&mut self) {
+        self.queue_reader_image_releases_with_avatars(false);
+    }
+
+    fn queue_reader_image_releases_with_avatars(&mut self, include_avatars: bool) {
+        for path in self.collect_reader_image_release_paths_with_avatars(include_avatars) {
             if self.is_gallery_shared_thumb_path(&path) {
                 continue;
             }

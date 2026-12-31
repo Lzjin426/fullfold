@@ -136,7 +136,7 @@ pub(crate) fn detect_social_kind(item: &Item) -> Option<SocialKind> {
 }
 
 pub(crate) use self::dedup::{
-    format_social_timestamp, resolve_social_avatar_path, split_social_author,
+    avatar_cache_paths, format_social_timestamp, resolve_social_avatar_path, split_social_author,
 };
 
 /// 社交短帖是否隐藏顶部大标题：

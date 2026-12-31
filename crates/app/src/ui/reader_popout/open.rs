@@ -372,7 +372,7 @@ mod native {
         pub(crate) fn apply_reader_sync_event(
             &mut self,
             event: ReaderSyncEvent,
-            _window: &mut Window,
+            window: &mut Window,
             cx: &mut Context<Self>,
         ) {
             let Some(clip) = self.clip_reader.as_ref() else {
@@ -464,6 +464,10 @@ mod native {
                         self.translation.sync_echo = true;
                         self.translation_prepare_for_article(&clip_id, &markdown, cx);
                     }
+                    cx.notify();
+                }
+                SyncEffect::Recaptured => {
+                    self.refresh_recaptured_reader(&clip_id, window, cx);
                     cx.notify();
                 }
             }

@@ -850,3 +850,54 @@ fn marked_x_status_article_keeps_images_in_the_body() {
         ));
     }
 }
+
+#[::core::prelude::v1::test]
+fn avatar_cache_paths_targets_main_and_quote_avatars_only() {
+    let mut item = sample_item("tweet", Some("https://x.com/alice/status/123"));
+    item.author_avatar = Some("files/avatar.png".to_string());
+    let base = std::env::temp_dir().join(format!(
+        "fullfold_avatar_cache_paths_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let md = concat!(
+        "正文
+
+",
+        "> **引用 Bob** <!--fullfold-quote-avatar:files/quote-avatar-1.png-->
+",
+        "> **引用 Carol** <!--fullfold-quote-avatar:files/quote-avatar-1.png-->
+",
+        "> **引用 Dave** <!--fullfold-quote-avatar:files/quote-avatar-2.png-->
+",
+        "<!--fullfold-quote-avatar:files/avatar.png-->
+",
+        "<!--fullfold-quote-avatar:../escape.png-->
+",
+        "<!--fullfold-quote-avatar:files/inline/not-avatar.jpg-->
+",
+        "<!--fullfold-quote-avatar:files/quote-avatar-x.png-->
+"
+    );
+    let paths = avatar_cache_paths(Some(&item), Some(&base), Some(md));
+    let want_main = base.join("files/avatar.png");
+    let want_q1 = base.join("files/quote-avatar-1.png");
+    let want_q2 = base.join("files/quote-avatar-2.png");
+    assert!(paths.contains(&want_main), "必须包含主头像路径：{paths:?}");
+    assert_eq!(
+        paths.iter().filter(|path| **path == want_q1).count(),
+        1,
+        "同一引用头像标记只登记一次"
+    );
+    assert!(paths.contains(&want_q2));
+    assert!(
+        paths.iter().all(|path| {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            name == "avatar.png" || name.starts_with("quote-avatar-")
+        }),
+        "只能失效头像相关文件：{paths:?}"
+    );
+    assert!(avatar_cache_paths(None, None, Some(md)).is_empty());
+    assert_eq!(avatar_cache_paths(None, Some(&base), None).len(), 1);
+    let _ = std::fs::remove_dir_all(&base);
+}

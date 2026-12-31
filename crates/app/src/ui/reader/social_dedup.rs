@@ -93,6 +93,70 @@ pub(crate) fn should_hide_social_body_image(clip: &ClipReaderState, start_offset
     hidden_social_body_image_offsets(display_md, &slots).contains(&start_offset)
 }
 
+fn is_quote_avatar_dest(dest: &str) -> bool {
+    let Some(rest) = dest.strip_prefix("files/quote-avatar-") else {
+        return false;
+    };
+    let Some(index) = rest.strip_suffix(".png") else {
+        return false;
+    };
+    !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn push_safe_avatar_path(
+    out: &mut Vec<std::path::PathBuf>,
+    dir: &std::path::Path,
+    rel: &str,
+) {
+    // 主头像渲染用 safe_local_join 的非规范键；引用头像在 x_post 用 canonicalize 后的键。
+    // 两个键都登记（去重），保证同路径覆盖后对应缓存条目都能精确释放。
+    for path in [
+        crate::reader_frames::safe_local_join(dir, rel),
+        crate::reader_frames::safe_local_asset_path(dir, rel),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+}
+
+/// 收集当前条目会渲染出的头像缓存路径（主头像 + 引用头像标记，限定头像文件且有界）。
+/// 用于重抓覆盖或切走条目时定向失效阅读器头像缓存，不触碰正文其它图片。
+pub(crate) fn avatar_cache_paths(
+    item: Option<&crate::api::Item>,
+    dir: Option<&std::path::Path>,
+    markdown: Option<&str>,
+) -> Vec<std::path::PathBuf> {
+    let Some(dir) = dir else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    push_safe_avatar_path(&mut out, dir, "files/avatar.png");
+    if let Some(rel) = item
+        .and_then(|item| item.author_avatar.as_deref())
+        .map(str::trim)
+        .filter(|rel| !rel.is_empty())
+    {
+        push_safe_avatar_path(&mut out, dir, rel);
+    }
+    if let Some(markdown) = markdown {
+        let mut rest = markdown;
+        while let Some((_, after)) = rest.split_once("<!--fullfold-quote-avatar:") {
+            let Some((dest, tail)) = after.split_once("-->") else {
+                break;
+            };
+            if is_quote_avatar_dest(dest) {
+                push_safe_avatar_path(&mut out, dir, dest);
+            }
+            rest = tail;
+        }
+    }
+    out
+}
+
 /// 解析社交条目的本地作者头像路径（必须在条目目录内、文件存在且为安全静态图）。
 pub(crate) fn resolve_social_avatar_path(
     item: &crate::api::Item,

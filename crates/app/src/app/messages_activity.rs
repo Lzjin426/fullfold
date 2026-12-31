@@ -230,6 +230,8 @@ impl AppView {
                 accepted,
                 duplicates,
                 kind,
+                items,
+                refresh,
                 videos,
             } => {
                 if self.lib.as_ref().map(crate::bg::library_stamp) != Some(library_stamp) {
@@ -251,6 +253,18 @@ impl AppView {
                 self.request_query(false);
                 self.refresh_clip_images_if_active(cx);
                 self.auto_download_captured_videos(videos, cx);
+                if refresh && duplicates > 0 {
+                    // 重抓直落覆盖兜底（如预览预演失败绕过确认弹窗）：同样定向失效并刷新各窗口。
+                    for id in &items {
+                        self.evict_item_thumbnails(id, cx);
+                        self.refresh_recaptured_reader(id, window, cx);
+                        self.broadcast_reader_event(
+                            ui::reader_popout::ReaderSyncEvent::Recaptured(id.clone()),
+                            None,
+                            cx,
+                        );
+                    }
+                }
             }
             Msg::RecapturePrompt {
                 library_stamp,
@@ -285,6 +299,7 @@ impl AppView {
                     item_id,
                     choice,
                     result,
+                    window,
                     cx,
                 );
             }

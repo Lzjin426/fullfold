@@ -517,6 +517,10 @@ pub enum Msg {
         accepted: usize,
         duplicates: usize,
         kind: CaptureKind,
+        /// 本次落库涉及的条目 ID（含强制重抓直落覆盖的旧条目）。
+        items: Vec<ItemId>,
+        /// 原始载荷带有强制重抓标记；重复命中时可能是原地覆盖。
+        refresh: bool,
         /// 新落库条目中尚未就绪的视频槽位（用于开启「剪藏时自动离线下载」后按需触发）。
         videos: Vec<(ItemId, Vec<String>)>,
     },

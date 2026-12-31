@@ -200,6 +200,8 @@ pub(crate) enum ReaderSyncEvent {
     Restored(ItemId),
     /// 同伴窗口更新了该剪藏的译文缓存：本窗需从缓存重载翻译显示。
     TranslationUpdated(ItemId),
+    /// 强制重抓覆盖落盘：头像同路径内容已变，需定向失效并重载本窗正文。
+    Recaptured(ItemId),
 }
 
 /// 事件套用到某条会话后的效果。
@@ -215,6 +217,8 @@ pub(crate) enum SyncEffect {
     Reload,
     /// 同伴窗口翻译已更新：从同一后端缓存重载译文显示（抑制回环广播）。
     TranslationReload,
+    /// 强制重抓覆盖：立即失效本窗口头像缓存并重拉条目正文/引用头像标记。
+    Recaptured,
 }
 
 /// 把广播事件套用到一条阅读会话（纯状态迁移，绝不写库、绝不 panic）。
@@ -264,6 +268,12 @@ pub(crate) fn apply_sync_event(
                 return SyncEffect::None;
             }
             SyncEffect::TranslationReload
+        }
+        ReaderSyncEvent::Recaptured(id) => {
+            if id != &doc.id || doc.safe != PopoutSafeState::Alive {
+                return SyncEffect::None;
+            }
+            SyncEffect::Recaptured
         }
     }
 }
@@ -325,7 +335,8 @@ pub(crate) fn apply_reader_sync_for_state(
         }
         ReaderSyncEvent::Trashed(id)
         | ReaderSyncEvent::Purged(id)
-        | ReaderSyncEvent::Restored(id) => {
+        | ReaderSyncEvent::Restored(id)
+        | ReaderSyncEvent::Recaptured(id) => {
             if id != clip_id {
                 return (
                     ReaderSyncApply { effect: SyncEffect::None, safe: doc.safe, pending: false },

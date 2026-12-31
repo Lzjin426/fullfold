@@ -146,6 +146,21 @@ pub(super) fn apply_reader_command(
             true
         }
         "translation" => apply_translation(app, value, window, cx),
+        "recapture" => {
+            if app.modal.recapture_queue.is_empty() {
+                app.devtools_hub.action_error = Some("recapture-prompt-not-open".into());
+                return false;
+            }
+            let choice = match value.trim().to_ascii_lowercase().as_str() {
+                "new" | "create-new" | "createnew" => {
+                    fullfold_core::recapture::RecaptureChoice::CreateNew
+                }
+                _ => fullfold_core::recapture::RecaptureChoice::Overwrite,
+            };
+            app.submit_recapture_choice(choice, cx);
+            cx.notify();
+            true
+        }
         _ => false,
     }
 }

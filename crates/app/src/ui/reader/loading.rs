@@ -148,7 +148,16 @@ impl AppView {
         let default_snapshot = is_article
             && self.settings.reader_default_mode == "snapshot"
             && snapshot.is_some();
-        self.queue_reader_image_releases();
+        let same_item_refresh = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.item.as_ref())
+            .is_some_and(|old| old.id == id);
+        if same_item_refresh {
+            self.queue_reader_image_releases_without_avatars();
+        } else {
+            self.queue_reader_image_releases();
+        }
         self.video.deactivate_video();
         let Some(clip) = self.clip_reader.as_mut() else {
             return false;
