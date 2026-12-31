@@ -339,10 +339,12 @@ impl AppView {
                                         }))
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, window, cx| {
-                                                this.cloud_sync.endpoint = url_owned.clone();
-                                                this.cloud_sync_invalidate_form_checks();
-                                                this.sync_cloud_sync_inputs(window, cx);
-                                                cx.notify();
+                                                this.cloud_sync_apply_provider_preset(
+                                                    &url_owned,
+                                                    None,
+                                                    window,
+                                                    cx,
+                                                );
                                             },
                                         )),
                                 ),
@@ -393,11 +395,12 @@ impl AppView {
                                         }))
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, window, cx| {
-                                                this.cloud_sync.endpoint = endpoint_owned.clone();
-                                                this.cloud_sync.region = region_owned.clone();
-                                                this.cloud_sync_invalidate_form_checks();
-                                                this.sync_cloud_sync_inputs(window, cx);
-                                                cx.notify();
+                                                this.cloud_sync_apply_provider_preset(
+                                                    &endpoint_owned,
+                                                    Some(&region_owned),
+                                                    window,
+                                                    cx,
+                                                );
                                             },
                                         )),
                                 ),

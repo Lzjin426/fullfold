@@ -211,7 +211,7 @@ impl AppView {
                                     cx,
                                 )
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.cloud_sync_cancel_confirm(cx);
+                                    this.cloud_sync_cancel_change_account(cx);
                                 })),
                             )
                             .child(
@@ -225,8 +225,7 @@ impl AppView {
                                 )
                                 .on_click(cx.listener(
                                     |this, _: &ClickEvent, window, cx| {
-                                        this.cloud_sync_disconnect_from_panel(window, cx);
-                                        this.cloud_sync_choose_other_connection(window, cx);
+                                        this.cloud_sync_change_account_confirm(window, cx);
                                     },
                                 )),
                             ),
@@ -573,13 +572,7 @@ impl AppView {
                                     cx,
                                 )
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.cloud_sync.confirm_disable_secure = false;
-                                    if let Some(info) =
-                                        this.lib.clone().filter(|_| !this.is_fake)
-                                    {
-                                        this.cloud_sync_disable_secure_store_now(info, cx);
-                                    }
-                                    cx.notify();
+                                    this.cloud_sync_disable_secure_store_now(cx);
                                 })),
                             ),
                     ),

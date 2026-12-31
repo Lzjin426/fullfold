@@ -1,6 +1,7 @@
 //! 设置 → 云同步：选择云端图库（加入已有 / 这台电脑新建）。
 
 use fullfold_core::{CloudSyncDirectoryState, CloudSyncProvider};
+use crate::state::cloud_sync::CloudSyncErrorCategory;
 
 use super::cloud_sync::*;
 use super::rows::*;
@@ -221,7 +222,15 @@ impl AppView {
         if confirm_create {
             let cancel_id = "set:conn:cloud:create-cancel";
             let confirm_id = "set:conn:cloud:create-confirm";
-            let body = if summary.active_items > 0 {
+            let interrupted = self
+                .cloud_sync
+                .profile
+                .as_ref()
+                .and_then(|profile| profile.last_error)
+                == Some(CloudSyncErrorCategory::CreateInterrupted);
+            let body = if interrupted {
+                ct("网络中断，云端可能留有空目录。重试会复用空目录，不重复创建、不覆盖，也不会自动删除。")
+            } else if summary.active_items > 0 {
                 ctf(
                     "将以「{}」创建独立的云端图库。首次同步将上传本机 {} 条内容，视频原件留在本机。",
                     &[
@@ -235,9 +244,13 @@ impl AppView {
                     &[("0", lib_name.clone())],
                 )
             };
+            let confirm_label = if interrupted { ct("重新创建") } else { ct("确认新建") };
             root = root.child(
                 cloud_confirm_card(s)
-                    .child(cloud_strong(s, ct("新建云端图库？")))
+                    .child(cloud_strong(
+                        s,
+                        if interrupted { ct("创建中断，重新创建？") } else { ct("新建云端图库？") },
+                    ))
                     .child(cloud_note(s, body))
                     .child(cloud_note(s, ct("已有云端图库保持不变。")))
                     .child(
@@ -263,7 +276,7 @@ impl AppView {
                                     s,
                                     confirm_id,
                                     SettingsButtonKind::Primary,
-                                    ct("确认新建"),
+                                    confirm_label,
                                     !run_pending,
                                     cx,
                                 )
