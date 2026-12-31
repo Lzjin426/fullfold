@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use std::path::PathBuf;
 
-use fullfold_core::sync::webdav::{validate_webdav_directory, webdav_directory_endpoint};
-use fullfold_core::sync::LocalDirStorage;
+use fullfold_core::sync::webdav::{
+    WebDavStorage, validate_webdav_directory, webdav_directory_endpoint,
+};
+use fullfold_core::sync::{LocalDirStorage, SyncStorage};
 use fullfold_core::{
     classify_cloud_sync_error, Backend, CaptureArticle, CaptureKind, CapturePayload,
     CaptureSource, CloudSyncAction, CloudSyncDirectoryState, CloudSyncErrorKind,
@@ -296,7 +298,7 @@ fn webdav_inspect_reports_states_and_errors_without_writing() {
             .body(propfind_collection(&[("/dav/empty/", true)])),
         ("PROPFIND", "/dav/nonempty/") => MockResponse::new(207).body(propfind_collection(&[
             ("/dav/nonempty/", true),
-            ("/dav/nonempty/item.json", false),
+            ("/dav/nonempty/%E7%BB%84%201.json", false),
         ])),
         ("PROPFIND", "/dav/file/") => MockResponse::new(207)
             .body(propfind_collection(&[("/dav/file/", false)])),
@@ -430,7 +432,7 @@ fn webdav_create_confirm_mkcol_semantics_and_join_never_mkcol() {
             ("PROPFIND", "/dav/createok/") => {
                 if dir_created {
                     MockResponse::new(207)
-                        .body(propfind_collection(&[("/dav/createok/", true)]))
+                        .body(propfind_collection(&[("/dav/createok", true)]))
                 } else {
                     MockResponse::new(404)
                 }
@@ -527,6 +529,11 @@ fn webdav_create_confirm_mkcol_semantics_and_join_never_mkcol() {
         .position(|r| r.method == "PUT" && r.path == "/dav/createok/library.json")
         .expect("应条件写 library.json");
     assert!(mkcol < put, "确认后才能创建目录并写库头");
+    assert!(created_requests[mkcol + 1..put].iter().any(|request| {
+        request.method == "PROPFIND"
+            && request.path == "/dav/createok/"
+            && request.headers.get("depth").is_some_and(|depth| depth == "1")
+    }));
     let put_request = &created_requests[put];
     assert_eq!(
         put_request.headers.get("if-none-match").map(String::as_str),
@@ -556,6 +563,63 @@ fn webdav_create_confirm_mkcol_semantics_and_join_never_mkcol() {
     assert!(join_requests
         .iter()
         .all(|r| r.path.starts_with("/dav/joinok/")));
+}
+
+#[test]
+fn webdav_propfind_accepts_collection_without_trailing_slash_at_both_depths() {
+    let server = MockServer::start(|request| {
+        let depth = request.headers.get("depth").map(String::as_str);
+        match (request.method.as_str(), request.path.as_str(), depth) {
+            ("PROPFIND", "/dav/test/", Some("0")) => {
+                MockResponse::new(207).body(propfind_collection(&[("/dav/test", true)]))
+            }
+            ("PROPFIND", "/dav/test/", Some("1")) => MockResponse::new(207)
+                .body(propfind_collection(&[("/dav/test", true), ("/dav/test/nested", true)])),
+            ("PROPFIND", "/dav/test/nested/", Some("1")) => MockResponse::new(207).body(
+                propfind_collection(&[("/dav/test/nested/", true), ("item%5F1.json", false)]),
+            ),
+            ("PROPFIND", "/dav/test/foreign/", Some("1")) => {
+                MockResponse::new(207).body(propfind_collection(&[("item%201.json", false)]))
+            }
+            ("GET", "/dav/test/nested/item_1.json", None) => MockResponse::new(200).body(b"{}"),
+            _ => MockResponse::new(404),
+        }
+    });
+    let storage = WebDavStorage::new(&server.endpoint("/dav/test/"), "", "").unwrap();
+    storage.test_connection().unwrap();
+    assert_eq!(storage.list("").unwrap(), ["nested/item_1.json"]);
+    assert_eq!(
+        storage.get("nested/item_1.json").unwrap().as_deref(),
+        Some(&b"{}"[..])
+    );
+    let error = storage.list("foreign/").unwrap_err();
+    assert!(error.to_string().contains("远端对象键"), "{error}");
+    assert!(server.requests().iter().all(|request| {
+        matches!(request.method.as_str(), "GET" | "PROPFIND")
+    }));
+}
+
+#[test]
+fn webdav_propfind_rejects_out_of_scope_hrefs_for_every_reader() {
+    let server = MockServer::start(|request| match request.method.as_str() {
+        "PROPFIND" => {
+            MockResponse::new(207).body(propfind_collection(&[("/dav/test-evil", true)]))
+        }
+        _ => MockResponse::new(404),
+    });
+    let root = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open(root.path().join("lib")).unwrap();
+    let storage = WebDavStorage::new(&server.endpoint("/dav/test/"), "", "").unwrap();
+    let errors = [
+        storage.test_connection().unwrap_err(),
+        lib.cloud_sync_inspect(&webdav_target(&server, "test"))
+            .unwrap_err(),
+        storage.list("").unwrap_err(),
+    ];
+    assert!(
+        errors.iter().all(|error| error.to_string().contains("越界")),
+        "{errors:?}"
+    );
 }
 
 

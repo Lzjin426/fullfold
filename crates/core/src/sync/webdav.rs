@@ -26,6 +26,9 @@ use crate::sync::storage::{
 use crate::translate::redact_text;
 use crate::util::hex_lower;
 
+#[cfg(test)]
+mod href_tests;
+
 const DEFAULT_MAX_RETRIES: u32 = 3;
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(100);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -295,7 +298,9 @@ impl WebDavStorage {
         )?;
         match response.status {
             200 | 207 => {
-                let _ = parse_multistatus(&response.body)?;
+                for entry in parse_multistatus(&response.body)? {
+                    self.href_to_relative_path(&self.base_url, &entry.href)?;
+                }
                 Ok(())
             }
             404 => Err(CoreError::Io(std::io::Error::other(
@@ -321,35 +326,12 @@ impl WebDavStorage {
         match response.status {
             404 => Ok(WebDavDirectoryState::Missing),
             200 | 207 => {
-                let entries = parse_multistatus(&response.body)?;
-                let base_path = self.base_path_decoded.as_str();
-                let self_path = base_path.trim_end_matches('/');
                 let mut self_collection: Option<bool> = None;
                 let mut has_child = false;
-                for entry in &entries {
-                    let resolved = if entry.href.starts_with("http://")
-                        || entry.href.starts_with("https://")
-                    {
-                        Url::parse(entry.href.trim()).map_err(|error| {
-                            CoreError::Corrupt(format!("PROPFIND href 非法：{error}"))
-                        })?
-                    } else {
-                        self.base_url.join(entry.href.trim()).map_err(|error| {
-                            CoreError::Corrupt(format!("PROPFIND href 非法：{error}"))
-                        })?
-                    };
-                    if resolved.origin() != self.base_url.origin() {
-                        return Err(CoreError::Corrupt(
-                            "PROPFIND 返回跨源 href，已拒绝".to_string(),
-                        ));
-                    }
-                    let decoded = percent_decode(resolved.path())?;
-                    let decoded = if decoded.is_empty() { "/".to_string() } else { decoded };
-                    let normalized = decoded.trim_end_matches('/');
-                    if normalized == self_path {
-                        self_collection = Some(entry.is_collection);
-                    } else if decoded.starts_with(base_path) && normalized != self_path {
-                        has_child = true;
+                for entry in parse_multistatus(&response.body)? {
+                    match self.href_to_relative_path(&self.base_url, &entry.href)? {
+                        None => self_collection = Some(entry.is_collection),
+                        Some(_) => has_child = true,
                     }
                 }
                 if self_collection == Some(false) {
@@ -765,40 +747,50 @@ impl WebDavStorage {
         }
     }
 
-    fn parse_propfind(&self, xml: &[u8]) -> Result<Vec<DavEntry>> {
-        parse_multistatus(xml)
-    }
-
-    fn href_to_key(&self, href: &str) -> Result<Option<String>> {
-        let href = href.trim();
-        if href.is_empty() {
-            return Ok(None);
+    fn href_to_relative_path(&self, request_url: &Url, href: &str) -> Result<Option<String>> {
+        let href = href.trim_matches(' ');
+        // URL 解析会折叠点段、移除控制字符并把反斜杠当成分隔符，须先检查原始引用。
+        let reference = percent_decode(href)?;
+        if href.is_empty()
+            || reference.chars().any(|ch| ch.is_control() || ch == '\\')
+            || reference
+                .split('/')
+                .any(|segment| matches!(segment, "." | ".."))
+            || href
+                .as_bytes()
+                .windows(3)
+                .any(|escape| escape.eq_ignore_ascii_case(b"%2f"))
+        {
+            return Err(CoreError::Corrupt("PROPFIND href 路径非法".to_string()));
         }
-        let resolved = if href.starts_with("http://") || href.starts_with("https://") {
-            Url::parse(href)
-                .map_err(|error| CoreError::Corrupt(format!("PROPFIND href 非法：{error}")))?
-        } else {
-            self.base_url
-                .join(href)
-                .map_err(|error| CoreError::Corrupt(format!("PROPFIND href 非法：{error}")))?
-        };
+        let resolved = request_url
+            .join(href)
+            .map_err(|error| CoreError::Corrupt(format!("PROPFIND href 非法：{error}")))?;
         if resolved.origin() != self.base_url.origin() {
             return Err(CoreError::Corrupt(
                 "PROPFIND 返回跨源 href，已拒绝".to_string(),
             ));
         }
+        if resolved.query().is_some()
+            || resolved.fragment().is_some()
+            || !resolved.username().is_empty()
+            || resolved.password().is_some()
+        {
+            return Err(CoreError::Corrupt(
+                "PROPFIND href 含查询、片段或凭据".to_string(),
+            ));
+        }
         let decoded = percent_decode(resolved.path())?;
+        if decoded.trim_end_matches('/') == self.base_path_decoded.trim_end_matches('/') {
+            return Ok(None);
+        }
+        // 基础路径含尾斜杠，确保只有真正的子项能通过前缀检查。
         let Some(relative) = decoded.strip_prefix(&self.base_path_decoded) else {
             return Err(CoreError::Corrupt(
                 "PROPFIND 返回越界 href，已拒绝".to_string(),
             ));
         };
-        let key = relative.trim_end_matches('/');
-        if key.is_empty() {
-            return Ok(None);
-        }
-        validate_key(key)?;
-        Ok(Some(key.to_string()))
+        Ok(Some(relative.trim_end_matches('/').to_string()))
     }
 
     fn list_recursive(&self, prefix: &str) -> Result<Vec<String>> {
@@ -837,11 +829,13 @@ impl WebDavStorage {
                 207 | 200 => {}
                 status => return Err(self.status_error("列举", status)),
             }
-            let entries = self.parse_propfind(&response.body)?;
-            for entry in entries {
-                let Some(key) = self.href_to_key(&entry.href)? else {
+            let request_url = Url::parse(&url)
+                .map_err(|error| CoreError::Corrupt(format!("PROPFIND 请求地址非法：{error}")))?;
+            for entry in parse_multistatus(&response.body)? {
+                let Some(key) = self.href_to_relative_path(&request_url, &entry.href)? else {
                     continue;
                 };
+                validate_key(&key)?;
                 if entry.is_collection {
                     if !visited.contains(&key) {
                         queue.push_back(key);
@@ -1402,7 +1396,6 @@ fn normalize_lock_token(raw: &str) -> Option<String> {
 
 fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
     let mut reader = Reader::from_reader(xml);
-    reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
     let mut entries = Vec::new();
     let mut current: Option<DavEntry> = None;
@@ -1462,9 +1455,10 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
             }
             Ok(Event::CData(cdata)) if in_href => {
                 if let Some(entry) = current.as_mut() {
-                    entry
-                        .href
-                        .push_str(&String::from_utf8_lossy(&cdata.into_inner()));
+                    let decoded = std::str::from_utf8(&cdata).map_err(|error| {
+                        CoreError::Corrupt(format!("WebDAV 多状态文本非法：{error}"))
+                    })?;
+                    entry.href.push_str(decoded);
                 }
             }
             Ok(Event::End(element)) => {
@@ -1473,7 +1467,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
                     b"href" => in_href = false,
                     b"response" => {
                         if let Some(entry) = current.take() {
-                            if !entry.href.trim().is_empty() {
+                            if !entry.href.is_empty() {
                                 entries.push(entry);
                             }
                         }
