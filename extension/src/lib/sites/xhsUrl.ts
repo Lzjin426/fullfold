@@ -128,7 +128,7 @@ export function cleanXhsUrl(raw: string): string {
 }
 
 const URL_SUFFIX_CHARS = new Set(['.', ',', '!', '?', ';', ':', '_', '~', '*']);
-const CHINESE_URL_DELIMITERS = '，。、！：）】》';
+const CHINESE_URL_DELIMITERS = '，。、！：）】》；';
 
 function decodeHtmlEntitiesLite(input: string): string {
   if (!input.includes('&')) return input;
@@ -354,10 +354,31 @@ function extractHostRaw(authority: string): string {
   return hostPort;
 }
 
+function sourceHostFallbackOther(rawHost: string, trimmed: string): boolean {
+  return (
+    trimmed.length > 0 &&
+    !trimmed.startsWith('.') &&
+    !trimmed.endsWith('.') &&
+    (rawHost.length > 2048 ||
+      Array.from(trimmed).length > 1024 ||
+      trimmed.includes(',') ||
+      /[^\x00-\x7f]/.test(rawHost) ||
+      /[^\x00-\x7f]/.test(trimmed))
+  );
+}
+
+function longHostSuffixIsXhs(rawHost: string, budget: ScanBudget): boolean {
+  const chars = Array.from(rawHost);
+  const window = chars.length > 1024 ? chars.slice(-1024).join('') : rawHost;
+  const mapped = decodeMatchFixpointBudgeted(window, budget);
+  const value = mapped === null ? window : mapped;
+  const trimmed = value.trim().replace(/^\.+|\.+$/g, '').toLowerCase();
+  return trimmed === 'xiaohongshu.com' || trimmed.endsWith('.xiaohongshu.com');
+}
+
 function classifyHostBudgeted(rawHost: string, budget: ScanBudget): HostClass {
   if (Array.from(rawHost).length > 2048) {
-    const lower = rawHost.trim().replace(/^\.+|\.+$/g, '').toLowerCase();
-    if (lower === 'xiaohongshu.com' || lower.endsWith('.xiaohongshu.com')) return 'xhs';
+    if (longHostSuffixIsXhs(rawHost, budget)) return 'xhs';
     return 'other';
   }
   const mapped = decodeMatchFixpointBudgeted(rawHost, budget);
@@ -382,6 +403,7 @@ function classifyHostBudgeted(rawHost: string, budget: ScanBudget): HostClass {
       normalized.includes('..') ||
       normalized.startsWith('.')
     ) {
+      if (sourceHostFallbackOther(rawHost, trimmed)) return 'other';
       return 'uncertain';
     }
     return 'other';
@@ -389,15 +411,7 @@ function classifyHostBudgeted(rawHost: string, budget: ScanBudget): HostClass {
     if (trimmed === 'xiaohongshu.com' || trimmed.endsWith('.xiaohongshu.com')) {
       return 'xhs';
     }
-    if (
-      /^[a-z0-9._\-[\]:]+$/.test(trimmed) &&
-      trimmed.includes('.') &&
-      !trimmed.startsWith('.') &&
-      !trimmed.endsWith('.') &&
-      (rawHost.length > 2048 || trimmed.length > 2048)
-    ) {
-      return 'other';
-    }
+    if (sourceHostFallbackOther(rawHost, trimmed)) return 'other';
     return 'uncertain';
   }
 }
@@ -435,6 +449,24 @@ function quoteTerminatorBefore(raw: string, start: number): QuoteTerminator | nu
 }
 
 /** 扫描 URL 候选终点：保留 query 中合法引号/花括号/不平衡括号/反斜杠并保留后缀。 */
+function tailStartsXsecParam(tail: string): boolean {
+  const prefix = tail.slice(0, 16).toLowerCase();
+  for (const name of ['xsec_token', 'xsec_source']) {
+    if (prefix.startsWith(name)) {
+      const rest = prefix.slice(name.length);
+      if (
+        rest.length === 0 ||
+        rest.startsWith('=') ||
+        rest.startsWith('&') ||
+        rest.startsWith(';')
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function isFullwidthUrlPunct(ch: string): boolean {
   return CHINESE_URL_DELIMITERS.includes(ch);
 }
@@ -446,22 +478,127 @@ type PunctSuffixInfo = {
   incomplete: boolean;
 };
 
+type UrlStartKind = 'none' | 'scheme' | 'bare';
+
+function skipAsciiWs(text: string, pos: number): number {
+  let i = pos;
+  while (i < text.length && /[\t\n\v\f\r ]/.test(text[i]!)) i += 1;
+  return i;
+}
+
+function isAsciiWordChar(ch: string): boolean {
+  return /^[A-Za-z0-9_-]$/.test(ch);
+}
+
+function detectUrlStart(text: string, pos: number): UrlStartKind {
+  if (pos >= text.length) return 'none';
+  if (text.startsWith('//', pos)) return 'scheme';
+  let i = pos;
+  if (/^[A-Za-z]$/.test(text[i]!)) {
+    i += 1;
+    while (i < text.length && /^[A-Za-z0-9+.-]$/.test(text[i]!)) i += 1;
+    if (i + 2 < text.length && text.startsWith('://', i)) return 'scheme';
+  }
+  i = pos;
+  let labels = 0;
+  let lastStart = pos;
+  let lastLen = 0;
+  for (;;) {
+    const labelStart = i;
+    while (i < text.length && isAsciiWordChar(text[i]!)) i += 1;
+    const len = i - labelStart;
+    if (len === 0) return 'none';
+    labels += 1;
+    lastStart = labelStart;
+    lastLen = len;
+    if (i < text.length && text[i] === '.') {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  if (labels < 2 || lastLen < 2) return 'none';
+  const last = text.slice(lastStart, lastStart + lastLen);
+  if (!/^[A-Za-z]+$/.test(last)) return 'none';
+  if (i >= text.length) return 'bare';
+  const next = text[i]!;
+  if ('/?#: \t\r\n<>"\'`|'.includes(next)) return 'bare';
+  return 'none';
+}
+
+function lookaheadStartsUrl(raw: string, pos: number, budget: ScanBudget): boolean {
+  const j = skipAsciiWs(raw, pos);
+  if (j >= raw.length) return false;
+  if (detectUrlStart(raw, j) !== 'none') return true;
+  let end = j;
+  while (end < raw.length && end < j + 256) {
+    const ch = raw[end]!;
+    if (/[\t\n\v\f\r ]/.test(ch) || ['<', '>', '`', '|'].includes(ch)) break;
+    end += ch.length;
+  }
+  if (end <= j) return false;
+  const token = raw.slice(j, end);
+  if (/[^\x00-\x7f]/.test(token)) {
+    if (!budget.charge(token.length * 2, 1)) return false;
+    const normalized = normalizeDetectionView(rootView(token), budget);
+    if (normalized.complete) {
+      const cleaned = textWithoutSyntheticSlash(normalized.view, 0, normalized.view.text.length);
+      const start = skipAsciiWs(cleaned, 0);
+      if (detectUrlStart(cleaned, start) !== 'none') return true;
+    }
+  }
+  return false;
+}
+
 function findScanHardEnd(
   raw: string,
   from: number,
   quote: QuoteTerminator | null,
-): number {
+  budget: ScanBudget,
+): [number, number | null] {
   let i = Math.min(from, raw.length);
   while (i < raw.length) {
     const ch = raw[i]!;
-    if (/[\n\r]/.test(ch) || ['<', '>', '`', '|'].includes(ch)) break;
+    if (/[\n\r<>`|]/.test(ch)) break;
     if (quote) {
       if (quote.kind === 'literal' && ch === quote.ch) break;
       if (quote.kind === 'entity' && ch === '&' && startsQuoteEntity(raw.slice(i))) break;
     }
+    if (/[\t\n\v\f\r ]/.test(ch)) {
+      if (i > from && lookaheadStartsUrl(raw, i, budget)) return [i, i];
+      if (skipAsciiWs(raw, i) >= raw.length) break;
+      i += 1;
+      continue;
+    }
     i += 1;
   }
-  return i;
+  return [i, null];
+}
+
+function rawSuffixStartsUrlKind(
+  raw: string,
+  after: number,
+  budget: ScanBudget,
+): UrlStartKind {
+  const j = skipAsciiWs(raw, after);
+  if (j >= raw.length) return 'none';
+  const quickKind = detectUrlStart(raw, j);
+  if (quickKind !== 'none') return quickKind;
+  if (raw.charCodeAt(j) < 0x80) return 'none';
+  let end = j;
+  while (end < raw.length && end < j + 256) {
+    const ch = raw[end]!;
+    if (/[\t\n\v\f\r ]/.test(ch) || ['<', '>', '`', '|'].includes(ch)) break;
+    if (isFullwidthUrlPunct(ch)) return 'none';
+    end += ch.length;
+  }
+  if (end <= j) return 'none';
+  if (!budget.charge((end - j) * 2, 1)) return 'none';
+  const normalized = normalizeDetectionView(rootView(raw.slice(j, end)), budget);
+  if (!normalized.complete) return 'none';
+  const cleaned = textWithoutSyntheticSlash(normalized.view, 0, normalized.view.text.length);
+  const start = skipAsciiWs(cleaned, 0);
+  return detectUrlStart(cleaned, start);
 }
 
 function punctInAuthority(raw: string, start: number, pos: number): boolean {
@@ -492,7 +629,7 @@ function analyzeFullwidthPunctSuffix(
   budget: ScanBudget,
   inAuthority: boolean,
 ): PunctSuffixInfo {
-  const hardEnd = findScanHardEnd(raw, after, quote);
+  const [hardEnd, boundary] = findScanHardEnd(raw, after, quote, budget);
   if (after >= hardEnd) {
     return {
       hasNewUrl: false,
@@ -515,20 +652,30 @@ function analyzeFullwidthPunctSuffix(
       incomplete: true,
     };
   }
+  const startClean = textWithoutSyntheticSlash(
+    normalized.view,
+    0,
+    normalized.view.text.length,
+  );
+  const startPos = skipAsciiWs(startClean, 0);
+  const startKind = detectUrlStart(startClean, startPos);
+  const hasNewUrl =
+    startKind === 'scheme' || (startKind === 'bare' && !inAuthority);
+  if (hasNewUrl) {
+    return {
+      hasNewUrl: true,
+      lastTokenStart: null,
+      stopUrlStart: null,
+      incomplete: false,
+    };
+  }
   const text = normalized.view.text;
   const lower = text.toLowerCase();
-  const rawEmbedded = findEmbeddedUrlStartForView(normalized.view, 0);
-  const embedded =
-    rawEmbedded && !(inAuthority && rawEmbedded[1] && rawEmbedded[0] === 0)
-      ? rawEmbedded
-      : null;
-  const tokenSearchEnd =
-    embedded === null ? lower.length : Math.min(embedded[0], lower.length);
   let lastNorm: number | null = null;
   for (const needle of ['xsec_token', 'xsec_source']) {
     let pos = 0;
-    while (pos < tokenSearchEnd) {
-      const rel = lower.slice(pos, tokenSearchEnd).indexOf(needle);
+    while (pos < lower.length) {
+      const rel = lower.slice(pos).indexOf(needle);
       if (rel < 0) break;
       const idx = pos + rel;
       if (idx < normalized.view.map.length) {
@@ -537,18 +684,13 @@ function analyzeFullwidthPunctSuffix(
       pos = idx + needle.length;
     }
   }
-  const hasNewUrl = embedded !== null && lastNorm === null;
-  const stopUrlStart =
-    embedded === null
-      ? null
-      : after + (normalized.view.map[embedded[0]]?.start ?? 0);
   return {
-    hasNewUrl,
+    hasNewUrl: false,
     lastTokenStart:
       lastNorm === null
         ? null
         : after + (normalized.view.map[lastNorm]?.start ?? 0),
-    stopUrlStart,
+    stopUrlStart: boundary,
     incomplete: false,
   };
 }
@@ -584,6 +726,22 @@ function scanUrlEnd(
       if (quote.kind === 'entity' && ch === '&' && startsQuoteEntity(raw.slice(i))) break;
     }
     if (isFullwidthUrlPunct(ch)) {
+      if (ch === '：') {
+        const tail = raw.slice(i + ch.length);
+        if (tail.startsWith('/') || tail.startsWith('／')) {
+          i += 1;
+          continue;
+        }
+      }
+      if (punctInfo) {
+        const kind = rawSuffixStartsUrlKind(raw, i + ch.length, budget);
+        if (
+          kind === 'scheme' ||
+          (kind === 'bare' && !punctInAuthority(raw, start, i))
+        ) {
+          break;
+        }
+      }
       if (!punctInfo) {
         const inAuthority = punctInAuthority(raw, start, i);
         punctInfo = analyzeFullwidthPunctSuffix(
@@ -594,10 +752,10 @@ function scanUrlEnd(
           inAuthority,
         );
       }
+      if (punctInfo.hasNewUrl) break;
       const crosses =
         punctInfo.incomplete ||
-        (!punctInfo.hasNewUrl &&
-          punctInfo.lastTokenStart !== null &&
+        (punctInfo.lastTokenStart !== null &&
           punctInfo.lastTokenStart >= i + ch.length);
       if (!crosses) break;
       crossedFullwidthPunct = true;
@@ -1754,15 +1912,40 @@ function cleanParamsView(
   const tokens: { start: number; end: number; sep: number | null }[] = [];
   let tokenStart = 0;
   let pendingSep: number | null = null;
-  for (let i = 0; i < text.length; i += 1) {
-    if (text[i] === '&' || text[i] === ';') {
+  for (let i = 0; i < text.length; ) {
+    const ch = text[i]!;
+    if (ch === '&' || ch === ';') {
       if (i > tokenStart) {
         tokens.push({ start: tokenStart, end: i, sep: pendingSep });
         pendingSep = null;
       }
       pendingSep = i;
       tokenStart = i + 1;
+      i += 1;
+      continue;
     }
+    if (
+      (ch === ':' || ch === '：') &&
+      tailStartsXsecParam(text.slice(i + 1))
+    ) {
+      if (i > tokenStart) {
+        tokens.push({ start: tokenStart, end: i, sep: pendingSep });
+      }
+      pendingSep = null;
+      tokenStart = i + 1;
+      i += 1;
+      continue;
+    }
+    if (isFullwidthUrlPunct(ch)) {
+      if (i > tokenStart) {
+        tokens.push({ start: tokenStart, end: i, sep: pendingSep });
+      }
+      pendingSep = null;
+      tokenStart = i + 1;
+      i += 1;
+      continue;
+    }
+    i += 1;
   }
   if (tokenStart < text.length) {
     tokens.push({ start: tokenStart, end: text.length, sep: pendingSep });
@@ -2431,6 +2614,142 @@ function scrubXhsUrlTextDepth(
  * query 字符；仅清洗 XHS/不确定 host 的敏感参数与嵌套 URL 中的敏感参数，保留
  * 非 XHS 合法参数、Markdown 强调与句末标点。
  */
+function fallbackIsQueryDelim(ch: string): boolean {
+  return '?&;#？＆；'.includes(ch);
+}
+
+function fallbackEncodedDelim(tail: string): [string, number] | null {
+  if (tail.length < 3 || tail[0] !== '%') return null;
+  const code = tail.slice(1, 3).toUpperCase();
+  if (code === '3F') return ['?', 3];
+  if (code === '26') return ['&', 3];
+  if (code === '3B') return [';', 3];
+  if (code === '23') return ['#', 3];
+  return null;
+}
+
+function fallbackRegionLooksXhs(region: string): boolean {
+  if (region.toLowerCase().includes('xiaohongshu')) return true;
+  const tail = region.slice(-2048);
+  if (!tail) return false;
+  const decoded = decodeMatchFixpointBudgeted(
+    tail,
+    new ScanBudget(Math.max(tail.length, 64)),
+  );
+  return decoded !== null && decoded.toLowerCase().includes('xiaohongshu');
+}
+
+function fallbackDecodeKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (trimmed.length > 512) return trimmed;
+  const decoded = decodeKeyForMatchBudgeted(
+    trimmed,
+    new ScanBudget(Math.max(trimmed.length * 4, 64)),
+  );
+  return decoded ?? trimmed;
+}
+
+function fallbackTokenShouldDrop(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed) return false;
+  let eqIdx = -1;
+  for (const marker of ['=', '＝', '%3D', '%3d']) {
+    const pos = trimmed.indexOf(marker);
+    if (pos >= 0 && (eqIdx < 0 || pos < eqIdx)) eqIdx = pos;
+  }
+  const rawKey = eqIdx >= 0 ? trimmed.slice(0, eqIdx) : trimmed;
+  const hasEq = eqIdx >= 0;
+  if (rawKey.length > 512) {
+    const nested = rawKey.split('%25').length - 1 >= 8;
+    let pct = 0;
+    for (let k = 0; k < rawKey.length; k += 1) {
+      if (rawKey[k] === '%') pct += 1;
+    }
+    const percentHeavy = pct > rawKey.length / 2;
+    return hasEq && (nested || percentHeavy);
+  }
+  const key = fallbackDecodeKey(rawKey);
+  return (
+    isSensitiveXsecParam(key) ||
+    shouldDropParamKey(key, 'tracking')
+  );
+}
+
+
+function scrubSensitiveTokensFallback(raw: string): string {
+  const spans: [number, number][] = [];
+  let regionStart = 0;
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i]!;
+    if (/[\s<>`|"'\\]/.test(ch)) {
+      regionStart = i + 1;
+      i += 1;
+      continue;
+    }
+    const encodedDelim = ch === '%' ? fallbackEncodedDelim(raw.slice(i)) : null;
+    if (encodedDelim !== null || fallbackIsQueryDelim(ch)) {
+      const delimStart = i;
+      const delimCh = encodedDelim ? encodedDelim[0] : ch;
+      const tokenStart = i + (encodedDelim ? encodedDelim[1] : 1);
+      let j = tokenStart;
+      while (j < raw.length) {
+        const c = raw[j]!;
+        if (
+          fallbackIsQueryDelim(c) ||
+          /[\s<>`|"'\\]/.test(c)
+        ) {
+          break;
+        }
+        j += 1;
+      }
+      const token = raw.slice(tokenStart, j);
+      if (
+        token.length > 0 &&
+        fallbackRegionLooksXhs(raw.slice(regionStart, delimStart)) &&
+        fallbackTokenShouldDrop(token)
+      ) {
+        let nextDelimEnd: number | null = null;
+        if (j < raw.length && '&;＆；'.includes(raw[j]!)) nextDelimEnd = j + 1;
+        if (delimCh === '?' || delimCh === '？') {
+          if (nextDelimEnd !== null) {
+            spans.push([tokenStart, nextDelimEnd]);
+          } else {
+            spans.push([delimStart, j]);
+          }
+        } else {
+          spans.push([delimStart, j]);
+        }
+      }
+      i = j;
+      continue;
+    }
+    i += 1;
+  }
+  if (!spans.length) return raw;
+  spans.sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const [start, end] of spans) {
+    const last = merged[merged.length - 1];
+    if (last && start <= last[1]) {
+      if (end > last[1]) last[1] = end;
+      continue;
+    }
+    merged.push([start, end]);
+  }
+  let out = '';
+  let cursor = 0;
+  for (const [start0, end0] of merged) {
+    const start = Math.min(start0, raw.length);
+    const end = Math.min(end0, raw.length);
+    if (start < cursor) continue;
+    out += raw.slice(cursor, start);
+    cursor = end;
+  }
+  if (cursor < raw.length) out += raw.slice(cursor);
+  return out;
+}
+
 export function scrubXhsUrlText(raw: string): string {
   const budget = new ScanBudget(raw.length);
   let cleaned = raw;
@@ -2443,6 +2762,7 @@ export function scrubXhsUrlText(raw: string): string {
   if (cleaned.includes('\\') || hasControlCssEscape(cleaned)) {
     cleaned = scrubEscapedUrls(cleaned, 0, budget);
   }
+  if (budget.isExhausted()) return scrubSensitiveTokensFallback(raw);
   return cleaned;
 }
 
