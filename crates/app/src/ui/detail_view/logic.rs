@@ -349,6 +349,10 @@ pub(crate) fn filmstrip_scroll_step(
             state.latched = true;
             Some(direction)
         }
+        ScrollDelta::Pages(d) => {
+            let delta = if d.x.abs() >= d.y.abs() { d.x } else { d.y };
+            (delta.abs() > 0.01).then_some(if delta > 0.0 { 1 } else { -1 })
+        }
     }
 }
 

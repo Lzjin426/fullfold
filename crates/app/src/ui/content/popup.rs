@@ -357,10 +357,6 @@ impl AppView {
                         hover,
                         cx,
                     )
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.set_hover_target("pop:import:migrate", if *h { 1. } else { 0. });
-                        cx.notify();
-                    }))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.close_popup();
                         this.open_migration_modal(

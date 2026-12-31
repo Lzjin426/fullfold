@@ -75,19 +75,23 @@ impl AppView {
         let quick_jump = self.render_quick_jump(window, cx);
         let dialog = self.render_dialog(window, cx);
         let notice_layers = self.render_notice_layers(window, cx);
+        let notice_layers: Vec<AnyElement> = notice_layers
+            .into_iter()
+            .map(|e| self.compose_overlay(e))
+            .collect();
         root.child(pane)
-            .children(annotation_margin)
-            .children(annotation_peek)
-            .children(annotation_hand)
-            .children(sel_popover)
-            .children(translate_bubble)
-            .children(root_popup)
-            .children(dialog)
-            .children(settings_dlg)
-            .children(quiet_dlg)
-            .children(quiet_versions_dlg)
-            .children(search_panel)
-            .children(quick_jump)
+            .children(self.compose_overlay_opt(annotation_margin))
+            .children(self.compose_overlay_opt(annotation_peek))
+            .children(self.compose_overlay_opt(annotation_hand))
+            .children(self.compose_overlay_opt(sel_popover))
+            .children(self.compose_overlay_opt(translate_bubble))
+            .children(self.compose_overlay_opt(root_popup))
+            .children(self.compose_overlay_opt(dialog))
+            .children(self.compose_overlay_opt(settings_dlg))
+            .children(self.compose_overlay_opt(quiet_dlg))
+            .children(self.compose_overlay_opt(quiet_versions_dlg))
+            .children(self.compose_overlay_opt(search_panel))
+            .children(self.compose_overlay_opt(quick_jump))
             .children(notice_layers)
     }
 

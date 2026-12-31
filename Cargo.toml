@@ -49,3 +49,11 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 debug = false
+
+# 事项 297：vendored 修补 gpui-fast 0.1.23（FrameRequest 首帧唤醒、composition 显式
+# DirectComposition commit/指针捕获越界保护）。版本号保持一致，仅在本仓内打补丁；
+# 各 crate 仅改动了根因修复与回归测试，详见 docs/ 或提交说明。
+[patch.crates-io]
+gpui-fast = { path = "patches/gpui-fast" }
+gpui-fast-windows = { path = "patches/gpui-fast-windows" }
+gpui-fast-d3d11 = { path = "patches/gpui-fast-d3d11" }

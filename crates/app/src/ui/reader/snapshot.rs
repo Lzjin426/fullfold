@@ -219,30 +219,7 @@ impl AppView {
         host = host.child(probe);
 
         let host = match &state {
-            crate::snapshot_webview::SnapshotState::Ready => {
-                match self.snapshot_webview.frozen_backdrop() {
-                    crate::snapshot_webview::FrozenBackdrop::None => host,
-                    crate::snapshot_webview::FrozenBackdrop::Image {
-                        image,
-                        size: (w, h),
-                    } => host.child(img(image).absolute().top_0().left_0().w(px(w)).h(px(h))),
-                    crate::snapshot_webview::FrozenBackdrop::Fallback => host.child(
-                        v_flex()
-                            .absolute()
-                            .inset_0()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.))
-                            .child(icon_el(IconName::Globe, 24., p.text_tertiary))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(p.text_tertiary)
-                                    .child(crate::i18n::t("浮层展开中，关闭后恢复网页快照")),
-                            ),
-                    ),
-                }
-            }
+            crate::snapshot_webview::SnapshotState::Ready => host,
             crate::snapshot_webview::SnapshotState::Creating => host.child(
                 div()
                     .absolute()
@@ -311,33 +288,6 @@ impl AppView {
         };
 
         outer.child(host)
-    }
-
-    /// 快照模式查找条打开时，从原生 WebView 裁剪区扣除悬浮查找条矩形；
-    /// 查找条仍是普通 GPUI 浮层，原生子窗口挖洞后既露出查找条也保留页面原位内容。
-    pub(crate) fn snapshot_find_clip_rects(
-        &self,
-        host: (f32, f32, f32, f32),
-    ) -> Option<Vec<(f64, f64, f64, f64)>> {
-        let find_open = self.clip_reader.as_ref().is_some_and(|c| c.find.open);
-        let hole = super::snapshot_find_clip_excludes(host, find_open);
-        if hole.is_empty() {
-            return None;
-        }
-        let (x, y, w, h) = host;
-        let keep = crate::snapshot_webview::LogicalRect::new(x, y, w, h);
-        let excludes: Vec<_> = hole
-            .into_iter()
-            .map(|(ex, ey, ew, eh)| {
-                crate::snapshot_webview::LogicalRect::new(ex as f32, ey as f32, ew as f32, eh as f32)
-            })
-            .collect();
-        Some(
-            crate::snapshot_webview::subtract_logical_rects(keep, &excludes)
-                .into_iter()
-                .map(|r| (r.x as f64, r.y as f64, r.w as f64, r.h as f64))
-                .collect(),
-        )
     }
 
     /// 「在浏览器打开离线快照」按钮（初始化失败/平台不支持时的温和降级）。

@@ -245,9 +245,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use crate::platform::webview::{
-        FreezeOutcome, NativeWebView, VideoIpcEvent, VideoPage,
-    };
+    use crate::platform::webview::{NativeWebView, VideoIpcEvent, VideoPage};
 
     #[derive(Clone, Default)]
     struct MockLog {
@@ -264,7 +262,7 @@ mod tests {
         fn set_rect(&self, _: (f64, f64), _: (f64, f64), _: f32) -> Result<(), String> {
             Ok(())
         }
-        fn set_clip_rects(&self, _: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String> {
+        fn set_page_geometry(&self, _: Option<crate::platform::webview::PageGeometry>) -> Result<(), String> {
             Ok(())
         }
         fn set_visible(&self, _: bool) -> Result<(), String> {
@@ -285,14 +283,7 @@ mod tests {
             self.log.evals.borrow_mut().push(js.to_string());
             Ok(())
         }
-        fn capture_snapshot(
-            &self,
-        ) -> Option<(
-            async_channel::Sender<FreezeOutcome>,
-            async_channel::Receiver<FreezeOutcome>,
-        )> {
-            None
-        }
+        fn commit(&self) {}
     }
 
     fn ready_host(log: MockLog) -> SnapshotHost {

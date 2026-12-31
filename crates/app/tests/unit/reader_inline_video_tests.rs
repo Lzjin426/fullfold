@@ -301,7 +301,7 @@ fn viewport_guard_keeps_playing_and_clips_instead_of_unloading_on_scroll() {
         InlineVideoGuard::Visible
     );
     assert_eq!(
-        crate::platform::webview::inline_video_clip_rect(visible, scroll).map(|r| {
+        crate::platform::webview::inline_video_visible_rect(visible, scroll).map(|r| {
             (r.x, r.y, r.w, r.h)
         }),
         Some((360.0, 150.0, 660.0, 360.0))
@@ -315,7 +315,7 @@ fn viewport_guard_keeps_playing_and_clips_instead_of_unloading_on_scroll() {
         evaluate_inline_video_guard(clipped_top, scroll, 10, 13),
         InlineVideoGuard::Visible
     );
-    let clipped = crate::platform::webview::inline_video_clip_rect(clipped_top, scroll)
+    let clipped = crate::platform::webview::inline_video_visible_rect(clipped_top, scroll)
         .expect("部分露出仍应有裁剪交集");
     assert_eq!((clipped.x, clipped.y), (360.0, 110.0));
     assert_eq!((clipped.w, clipped.h), (660.0, 355.0));
@@ -339,7 +339,7 @@ fn viewport_guard_keeps_playing_and_clips_instead_of_unloading_on_scroll() {
         evaluate_inline_video_guard(scrolled_away, scroll, 10, 13),
         InlineVideoGuard::Offscreen
     );
-    assert!(crate::platform::webview::inline_video_clip_rect(scrolled_away, scroll).is_none());
+    assert!(crate::platform::webview::inline_video_visible_rect(scrolled_away, scroll).is_none());
     // 本帧未绘制（scroll.paint_gen > video.paint_gen，已滚出虚拟列表）：仅离屏隐藏。
     let scrolled_out = VideoViewportProbe {
         paint_gen: 11,
@@ -544,22 +544,11 @@ fn video_poster_sniff_fallback_chain_and_multi_video_isolation() {
 }
 
 #[::core::prelude::v1::test]
-fn b1_selection_popover_does_not_occlude_without_pending_selection() {
-    use crate::ui::reader_pane::ReaderViewMode;
-    // 无选区时即便刚发生 mouse_up，也绝不能判定为遮挡而秒杀原位视频。
-    assert!(!crate::AppView::selection_popover_occludes(
-        ReaderViewMode::Clean,
-        false
-    ));
-    // 只有真实存在划词选区（pending_sel.is_some()）时才触发遮挡。
-    assert!(crate::AppView::selection_popover_occludes(
-        ReaderViewMode::Clean,
-        true
-    ));
-    assert!(!crate::AppView::selection_popover_occludes(
-        ReaderViewMode::Snapshot,
-        true
-    ));
+fn b1_selection_overlay_does_not_teardown_inline_video() {
+    // 划词工具条/批注浮层都在 overlay 表面，原位视频保持播放，仅切条目/平台不支持才卸载。
+    assert!(!crate::AppView::inline_video_should_teardown(true, true));
+    assert!(crate::AppView::inline_video_should_teardown(false, true));
+    assert!(crate::AppView::inline_video_should_teardown(true, false));
 }
 
 #[::core::prelude::v1::test]
@@ -1287,12 +1276,12 @@ fn legacy_multi_video_prefix_hides_successors_and_groups_as_one_run() {
 
 
 #[::core::prelude::v1::test]
-fn logical_rect_clip_helpers_subtract_overlays_and_keep_partial_video_visible() {
+fn native_bounds_use_visible_intersection_and_shift_full_player_page() {
     use crate::platform::webview::{
-        LogicalRect, inline_video_clip_rect, intersect_logical_rects, subtract_logical_rects,
+        LogicalRect, inline_video_visible_rect, intersect_logical_rects, physical_rect,
     };
 
-    let clip = inline_video_clip_rect(
+    let visible = inline_video_visible_rect(
         VideoViewportProbe {
             origin: (100.0, 40.0),
             size: (640.0, 360.0),
@@ -1307,9 +1296,26 @@ fn logical_rect_clip_helpers_subtract_overlays_and_keep_partial_video_visible() 
         },
     )
     .expect("部分露出的视频必须与滚动视口有交集");
-    assert_eq!(clip, LogicalRect::new(100.0, 100.0, 640.0, 300.0));
+    assert_eq!(visible, LogicalRect::new(100.0, 100.0, 640.0, 300.0));
+    // native surface 只覆盖可见交集；播放页按完整块尺寸排布并上移 hidden_top。
+    let video = LogicalRect::new(100.0, 40.0, 640.0, 360.0);
+    let hidden_top = (visible.y - video.y).max(0.0);
+    assert_eq!(hidden_top, 60.0);
+    assert_eq!(visible.y + visible.h, 400.0);
+    assert_eq!(
+        physical_rect(
+            (
+                visible.x as f64,
+                visible.y as f64,
+                visible.w as f64,
+                visible.h as f64,
+            ),
+            2.0,
+        ),
+        (200, 200, 1280, 600)
+    );
 
-    let gone = inline_video_clip_rect(
+    let gone = inline_video_visible_rect(
         VideoViewportProbe {
             origin: (100.0, 0.0),
             size: (640.0, 360.0),
@@ -1323,22 +1329,7 @@ fn logical_rect_clip_helpers_subtract_overlays_and_keep_partial_video_visible() 
             paint_gen: 1,
         },
     );
-    assert_eq!(gone, None, "完全滚出滚动视口时没有可裁出的交集");
-
-    let keep = LogicalRect::new(0.0, 0.0, 800.0, 600.0);
-    let pieces = subtract_logical_rects(keep, &[LogicalRect::new(500.0, 100.0, 200.0, 400.0)]);
-    assert_eq!(pieces.len(), 4, "内嵌遮挡矩形需切成互不重叠的上下左右四块可见区域");
-    assert_eq!(pieces[0], LogicalRect::new(0.0, 0.0, 800.0, 100.0));
-    assert_eq!(pieces[1], LogicalRect::new(0.0, 500.0, 800.0, 100.0));
-    assert_eq!(pieces[2], LogicalRect::new(0.0, 100.0, 500.0, 400.0));
-    assert_eq!(pieces[3], LogicalRect::new(700.0, 100.0, 100.0, 400.0));
-    let area: f32 = pieces.iter().map(|r| r.w * r.h).sum();
-    assert!((area - (800.0 * 600.0 - 200.0 * 400.0)).abs() < 0.01);
-    assert_eq!(
-        subtract_logical_rects(LogicalRect::new(0.0, 0.0, 100.0, 100.0), &[keep]),
-        Vec::new(),
-        "被完全遮挡时返回空列表"
-    );
+    assert_eq!(gone, None, "完全滚出滚动视口时隐藏 native surface");
     assert_eq!(
         intersect_logical_rects(
             LogicalRect::new(0.0, 0.0, 10.0, 10.0),
@@ -1350,174 +1341,41 @@ fn logical_rect_clip_helpers_subtract_overlays_and_keep_partial_video_visible() 
 }
 
 #[::core::prelude::v1::test]
-fn multi_rect_clip_union_and_macos_hit_region_keep_two_to_four_blocks() {
-    use crate::platform::webview::{
-        LogicalRect, hit_region_contains, local_hit_rects, merge_clip_rects,
-        subtract_logical_rects,
+fn player_page_geometry_script_is_embedded_and_native_surface_is_no_hole() {
+    use crate::platform::webview::{PageGeometry, player_html, video_load_url, VideoPage};
+    let page = VideoPage {
+        video_id: "v1".into(),
+        file: "original.mp4".into(),
+        poster: None,
+        title: "t".into(),
+        autoplay: false,
+        resume_ms: None,
+        is_gif: false,
+        native_controls: false,
     };
-
-    let area = |rects: &[(i32, i32, u32, u32)]| -> u64 {
-        rects.iter().map(|&(_, _, w, h)| u64::from(w) * u64::from(h)).sum()
-    };
-    let covers = |rects: &[(i32, i32, u32, u32)], x: i32, y: i32| -> bool {
-        rects.iter().any(|&(rx, ry, w, h)| {
-            x >= rx && x < rx.saturating_add(w as i32) && y >= ry && y < ry.saturating_add(h as i32)
-        })
-    };
-
-    // 2 块分离裁剪：并集两块都保留。
-    let two = [(0, 0, 100, 100), (200, 0, 100, 100)];
-    let merged = merge_clip_rects(&two);
-    assert_eq!(area(&merged), 20_000);
-    assert!(covers(&merged, 50, 50) && covers(&merged, 250, 50));
-    assert!(!covers(&merged, 150, 50));
-
-    // 3 块部分重叠：不得丢块，也不得重复覆盖（面积精确等于并集）。
-    let three = [(0, 0, 20, 10), (10, 0, 20, 10), (0, 10, 30, 5)];
-    let merged = merge_clip_rects(&three);
-    assert_eq!(area(&merged), 450, "重叠区域只能计一次且三块并集完整");
-    assert!(covers(&merged, 5, 5) && covers(&merged, 25, 5) && covers(&merged, 15, 12));
-
-    // 4 块（标注面板扣除后的上下左右四块）：与 subtract_logical_rects 可视化裁剪一致。
-    let keep = LogicalRect::new(0.0, 0.0, 800.0, 600.0);
-    let pieces = subtract_logical_rects(keep, &[LogicalRect::new(500.0, 100.0, 200.0, 400.0)]);
-    let physical: Vec<(i32, i32, u32, u32)> = pieces
-        .iter()
-        .map(|r| (r.x as i32, r.y as i32, r.w as u32, r.h as u32))
-        .collect();
-    assert_eq!(physical.len(), 4);
-    let merged = merge_clip_rects(&physical);
-    assert_eq!(area(&merged), 800 * 600 - 200 * 400);
-    assert!(covers(&merged, 20, 50) && covers(&merged, 20, 550));
-    assert!(covers(&merged, 20, 300) && covers(&merged, 750, 300));
-    assert!(!covers(&merged, 550, 300), "被标注面板遮住的中心孔洞必须仍被裁掉");
-    assert!(merge_clip_rects(&[]).is_empty());
-
-    // macOS 命中区与视觉裁剪同源：物理像素按 scale 换算，裁掉区域不命中。
-    let hit = local_hit_rects(&[(100, 100, 200, 200), (400, 50, 100, 100)], 2.0);
-    assert_eq!(hit[0], LogicalRect::new(50.0, 50.0, 100.0, 100.0));
-    assert_eq!(hit[1], LogicalRect::new(200.0, 25.0, 50.0, 50.0));
-    assert!(hit_region_contains(&hit, (60.0, 60.0)));
-    assert!(hit_region_contains(&hit, (220.0, 40.0)));
-    assert!(!hit_region_contains(&hit, (180.0, 60.0)), "被裁区域必须穿透给 GPUI");
-    assert!(!hit_region_contains(&[], (10.0, 10.0)), "Some(&[]) 应完全不可命中");
-}
-
-#[::core::prelude::v1::test]
-fn macos_native_frame_and_mask_conversion_keep_top_bar_and_bottom_edge_flush() {
-    use crate::platform::webview::{
-        inline_video_clip_rect, layer_mask_piece_frame, local_clip_rects, parent_frame_origin_y,
-        physical_rect, LogicalRect, ScrollViewportProbe, VideoViewportProbe,
-    };
-
-    // 父视图坐标换算：GPUIView（未翻转）与翻转宿主都要把 top-left 逻辑点放到正确位置。
-    assert_eq!(parent_frame_origin_y(100.0, 50.0, 800.0, true), 100.0);
-    assert_eq!(parent_frame_origin_y(100.0, 50.0, 800.0, false), 650.0);
-
-    // 纯几何两分支：true 保持顶部原点（y 原样），false 按 bottom-up 翻转。
-    // 注意 macOS 真窗实测：mask 子层始终按 bottom-up 解释（宿主视图 isFlipped 与
-    // layer.isGeometryFlipped 即使为 true 也一样），所以 macos.rs 固定传 false。
-    assert_eq!(
-        layer_mask_piece_frame((0, 0, 1360, 765), 2.0, 382.5, true),
-        (0.0, 0.0, 680.0, 382.5)
-    );
-    let top_cut_flipped = layer_mask_piece_frame((0, 80, 1360, 685), 2.0, 382.5, true);
-    assert_eq!(top_cut_flipped, (0.0, 40.0, 680.0, 342.5));
-    assert_eq!(top_cut_flipped.1 + top_cut_flipped.3, 382.5, "顶部滚动裁剪后底边仍与 frame 底边齐平");
-    assert_eq!(
-        layer_mask_piece_frame((0, 80, 1360, 685), 2.0, 382.5, false),
-        (0.0, 0.0, 680.0, 342.5),
-        "bottom-up 翻转后顶部裁剪带落到底部"
-    );
-    assert_eq!(
-        layer_mask_piece_frame((0, 0, 1360, 400), 2.0, 382.5, true),
-        (0.0, 0.0, 680.0, 200.0)
-    );
-    assert_eq!(
-        layer_mask_piece_frame((0, 0, 1360, 400), 2.0, 382.5, false),
-        (0.0, 182.5, 680.0, 200.0)
-    );
-    // 真窗菜单挖洞：物理 (403,0,496,380) 在 scale=2、宿主高 382.5 时按 bottom-up
-    // 落到 y=192.5（而非 y=0），即窗口顶部菜单区域，不再镜像到底部。
-    assert_eq!(
-        layer_mask_piece_frame((403, 0, 496, 380), 2.0, 382.5, false),
-        (201.5, 192.5, 248.0, 190.0)
-    );
-
-    // 正文上滚越过顶栏：裁剪交集顶边 = 滚动视口顶栏下沿 52，绝不把 mask 伸进顶部栏。
-    let scroll = ScrollViewportProbe {
-        origin: (320.0, 52.0),
-        size: (740.0, 600.0),
+    let html = player_html(&page);
+    assert!(html.contains("window.__ffSetGeometry"), "播放页必须提供滚动几何入口");
+    assert!(html.contains("wrap.style.top=(-hidden)+'px'"), "完整播放页按 hidden_top 上移");
+    assert!(html.contains("wrap.style.width=fw+'px'"), "播放页按完整逻辑宽度排布");
+    let geometry = PageGeometry {
+        full_w: 640.0,
+        full_h: 360.0,
+        hidden_top: 60.0,
         scale: 2.0,
-        paint_gen: 12,
     };
-    let scrolled = VideoViewportProbe {
-        origin: (360.0, -68.0),
-        size: (660.0, 382.5),
-        scale: 2.0,
-        paint_gen: 12,
-    };
-    let clip = inline_video_clip_rect(scrolled, scroll).expect("部分露出应保留交集");
-    assert_eq!(clip, LogicalRect::new(360.0, 52.0, 660.0, 262.5));
-    let physical = physical_rect(
-        (
-            scrolled.origin.0 as f64,
-            scrolled.origin.1 as f64,
-            scrolled.size.0 as f64,
-            scrolled.size.1 as f64,
-        ),
-        2.0,
-    );
-    assert_eq!(physical, (720, -136, 1320, 765));
-    let local = local_clip_rects(
-        physical,
-        &[(clip.x as f64, clip.y as f64, clip.w as f64, clip.h as f64)],
-        2.0,
-    )
-    .expect("部分可见必须下发裁剪");
-    assert_eq!(local, vec![(0, 240, 1320, 525)]);
-    let host_h = physical.3 as f64 / 2.0;
-    // 两分支纯几何：true 贴近顶部（旧假设），false 贴近底部（macOS 实际路径）。
-    let flipped = layer_mask_piece_frame(local[0], 2.0, host_h, true);
-    assert_eq!(flipped, (0.0, 120.0, 660.0, 262.5));
-    assert_eq!(
-        flipped.1 + flipped.3,
-        host_h,
-        "true 分支底边与 frame 底边重合"
-    );
-    let unflipped = layer_mask_piece_frame(local[0], 2.0, host_h, false);
-    assert_eq!(unflipped, (0.0, 0.0, 660.0, 262.5));
-
-    // 完整落在滚动视口内：裁剪等于整个 frame 时不下发 mask（无半像素/边缘误差）。
-    let visible = VideoViewportProbe {
-        origin: (360.0, 150.0),
-        size: (660.0, 382.5),
-        scale: 2.0,
-        paint_gen: 12,
-    };
-    let full_clip = inline_video_clip_rect(visible, scroll).unwrap();
-    let full_physical = physical_rect(
-        (
-            visible.origin.0 as f64,
-            visible.origin.1 as f64,
-            visible.size.0 as f64,
-            visible.size.1 as f64,
-        ),
-        2.0,
-    );
-    assert_eq!(
-        local_clip_rects(
-            full_physical,
-            &[(
-                full_clip.x as f64,
-                full_clip.y as f64,
-                full_clip.w as f64,
-                full_clip.h as f64,
-            )],
-            2.0,
-        ),
-        None
-    );
+    assert_eq!(geometry.full_h - geometry.hidden_top, 300.0);
+    assert!(video_load_url("cap_1", "v1", 3).contains("g=3"));
+    // 原生层裁剪已由 native surface bounds 承担，不再生成 `SetWindowRgn`/clip_rects 源。
+    let product = [
+        include_str!("../../src/app/layout.rs"),
+        include_str!("../../src/app/standalone_video.rs"),
+        include_str!("../../src/platform/webview/windows.rs"),
+        include_str!("../../src/platform/webview/macos.rs"),
+    ];
+    for source in product {
+        assert!(!source.contains("SetWindowRgn"), "不得保留 SetWindowRgn 矩形挖洞");
+        assert!(!source.contains("clip_rects"), "不得保留 clip_rects 避让路径");
+    }
 }
 
 #[::core::prelude::v1::test]

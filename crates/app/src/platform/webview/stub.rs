@@ -3,15 +3,9 @@
 //! 在 `#[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]` 下始终参与编译，
 //! 并实现与真后端完全一致的 `NativeWebView` trait，从编译期永久杜绝跨端契约漂移断编。
 
-use super::freeze::FreezeOutcome;
-use super::{CreateJob, NativeWebView};
+use super::{CreateJob, NativeWebView, PageGeometry};
 
-#[allow(dead_code)]
-pub(super) fn capture_freeze_supported() -> bool {
-    false
-}
-
-/// 空桩实例：不创建原生子窗口，阅读区自动退回「在系统浏览器打开离线快照」。
+/// 空桩实例：不创建原生表面，阅读区自动退回「在系统浏览器打开离线快照」。
 #[allow(dead_code)]
 pub(crate) struct Live;
 
@@ -25,7 +19,7 @@ impl NativeWebView for Live {
         Ok(())
     }
 
-    fn set_clip_rects(&self, _rects: Option<&[(i32, i32, u32, u32)]>) -> Result<(), String> {
+    fn set_page_geometry(&self, _geometry: Option<PageGeometry>) -> Result<(), String> {
         Ok(())
     }
 
@@ -49,14 +43,7 @@ impl NativeWebView for Live {
         Ok(())
     }
 
-    fn capture_snapshot(
-        &self,
-    ) -> Option<(
-        async_channel::Sender<FreezeOutcome>,
-        async_channel::Receiver<FreezeOutcome>,
-    )> {
-        None
-    }
+    fn commit(&self) {}
 }
 
 #[allow(dead_code)]

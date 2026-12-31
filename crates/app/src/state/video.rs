@@ -90,7 +90,6 @@ pub(crate) struct VideoState {
     /// 当前活跃原位视频块的最新几何探针。
     pub video_rect_probe: Rc<Cell<VideoViewportProbe>>,
     /// InlineVideo 菜单根容器最新实测逻辑矩形（原生 WebView 裁剪排除优先于计划估算）。
-    pub inline_video_menu_bounds: Rc<Cell<Option<ViewerRect>>>,
     /// 阅读正文滚动容器的最新几何探针。
     pub scroll_rect_probe: Rc<Cell<ScrollViewportProbe>>,
     /// 右下角 38px 磨砂安静进度小球 & 跨页完成轻提示状态机。
@@ -149,7 +148,6 @@ impl Default for VideoState {
             resume_sec: HashMap::new(),
             paint_gen: 0,
             video_rect_probe: Rc::new(Cell::new(VideoViewportProbe::default())),
-            inline_video_menu_bounds: Rc::new(Cell::new(None)),
             scroll_rect_probe: Rc::new(Cell::new(ScrollViewportProbe::default())),
             orb: crate::ui::video::DownloadOrbState::default(),
             close_guard_open: false,
@@ -198,7 +196,6 @@ impl VideoState {
         self.lightbox = None;
         self.probed_dims.clear();
         self.pending_jump_play = None;
-        self.inline_video_menu_bounds.set(None);
         self.standalone = None;
         self.standalone_resume.clear();
         self.stopped.clear();

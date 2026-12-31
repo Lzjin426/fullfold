@@ -196,7 +196,10 @@ impl AppView {
         if tags_expanded && hidden > 0 && tag_input.is_none()
             && let Some(layer) = popup("rp:btag-more")
         {
-            bar = bar.child(layer.child(overflow.max_h(px(220.)).overflow_y_scrollbar().id("rp:more-tags")));
+            let popup_el = layer
+                .child(overflow.max_h(px(220.)).overflow_y_scrollbar().id("rp:more-tags"))
+                .into_any_element();
+            bar = bar.child(self.compose_overlay(popup_el));
         }
         if folder_open && let Some(layer) = popup("rp:folder-btn") {
             let item_folders = item.folders.clone();
@@ -344,7 +347,8 @@ impl AppView {
             } else {
                 pop.into_any_element()
             };
-            bar = bar.child(layer.child(body));
+            let popup_el = layer.child(body).into_any_element();
+            bar = bar.child(self.compose_overlay(popup_el));
         }
 
         bar

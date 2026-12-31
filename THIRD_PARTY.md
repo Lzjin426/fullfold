@@ -4,7 +4,7 @@
 
 ## Rust 依赖
 
-共 954 个 crate（`cargo metadata --locked`，包含构建期依赖）。
+共 953 个 crate（`cargo metadata --locked`，包含构建期依赖）。
 
 | 组件 | 版本 | 许可证 | 来源 |
 |---|---|---|---|
@@ -801,7 +801,6 @@
 | `wasm-bindgen-macro-support` | 0.2.130 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support |
 | `wasm-bindgen-shared` | 0.2.130 | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared |
 | `wasm-streams` | 0.4.2 | MIT OR Apache-2.0 | https://github.com/MattiasBuelens/wasm-streams/ |
-| `wasm_thread` | 0.3.3 | Apache-2.0 OR MIT | https://github.com/chemicstry/wasm_thread |
 | `wayland-backend` | 0.3.17 | MIT | https://github.com/smithay/wayland-rs |
 | `wayland-client` | 0.31.15 | MIT | https://github.com/smithay/wayland-rs |
 | `wayland-cursor` | 0.31.14 | MIT | https://github.com/smithay/wayland-rs |

@@ -1117,17 +1117,18 @@ fn occlusion_toggle_keeps_video_page_mount_key_and_progress_syncs_resume_sec() {
     let pages: Vec<_> = [false, true, false]
         .into_iter()
         .map(|occluded| {
-            crate::app::standalone_video_page(&standalone, occluded, true, true)
+            let _ = occluded;
+            crate::app::standalone_video_page(&standalone, true, true)
                 .expect("探针就绪应生成播放页")
         })
         .collect();
-    assert_eq!(pages[0], pages[1], "进入遮挡不得改变 VideoPage");
-    assert_eq!(pages[1], pages[2], "解除遮挡不得改变 VideoPage");
-    assert!(pages[0].autoplay, "遮挡态不得关闭 autoplay");
+    assert_eq!(pages[0], pages[1], "浮层覆盖不得改变 VideoPage");
+    assert_eq!(pages[1], pages[2], "浮层关闭不得改变 VideoPage");
+    assert!(pages[0].autoplay, "浮层覆盖不得关闭 autoplay");
     assert_eq!(pages[0].resume_ms, Some(4500));
     assert!(pages[0].native_controls, "遮挡回归默认保留原生控件");
     let mount_id = standalone.mount_id.as_str();
-    let host_page = crate::app::standalone_video_page(&standalone, false, true, false).unwrap();
+    let host_page = crate::app::standalone_video_page(&standalone, true, false).unwrap();
     assert!(!host_page.native_controls, "宿主时间轴分支透传 native_controls=false");
     assert!(
         crate::snapshot_webview::video_mount_changed(
@@ -1163,7 +1164,6 @@ fn occlusion_toggle_keeps_video_page_mount_key_and_progress_syncs_resume_sec() {
     assert_eq!(video.standalone_resume.get("gallery:item-occ"), Some(&18.75));
     let page_after = crate::app::standalone_video_page(
         video.standalone.as_ref().unwrap(),
-        true,
         true,
         true,
     )
