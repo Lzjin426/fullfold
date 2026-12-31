@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::*;
-use crate::ui::metrics::{SPACE_12, SPACE_6};
+use crate::ui::metrics::{SPACE_12, SPACE_24, SPACE_6};
 
 /// 左缘刻度条占位宽度与少标题时的最小悬停热区高度（避免 2 条标题只剩 28×20 透明区）。
 pub(crate) const TOC_RAIL_W: f32 = 28.0;
@@ -43,9 +43,9 @@ pub(crate) fn toc_rail_hit_height(count: usize, max_rail_h: f32) -> f32 {
         .max(TOC_RAIL_MIN_HIT_H)
 }
 
-/// 收起态刻度条几何：以工具栏下方可见阅读区的垂直中心为基线；标准间距居中，
-/// 居中会压到首屏头部（长标题/作者区）时先在保持中心的前提下收紧间距；
-/// 收到合理下限仍冲突才整体下移到头部下方，并始终保留上下留白。
+/// 收起态刻度条几何：刻度间距/整组高度沿用可见区预算，纵向锚点采用最终 F 规则。
+/// 锚点全部使用阅读视口（body）坐标系：body 顶边即阅读顶栏底（窗口 y≈52），
+/// `C_top = margin` 对应窗口顶栏下约 64px。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TocRailLayout {
     pub slot: f32,
@@ -55,56 +55,67 @@ pub(crate) struct TocRailLayout {
     pub top: f32,
 }
 
-pub(crate) fn toc_rail_layout(count: usize, body_h: f32, head_h: f32) -> TocRailLayout {
+/// 最终纵向锚点（F）：
+/// 1. 上方锚点 `B_top = margin + usable_h * 0.25`，顶栏留白锚点 `C_top = margin`；
+/// 2. `D_top = B_top - (B_top - C_top) * 0.25`；若 B 位于首屏头部下方（短标题），
+///    D 至少保留 `head_bottom + SPACE_24` 的头部呼吸间距；
+/// 3. 步长 `step = floor((B_top - C_top) / 8)`，最终 `top = D_top - 2*step`。
+pub(crate) fn toc_rail_anchor_top(body_h: f32, head_h: f32) -> f32 {
     let body_h = body_h.max(0.0);
+    let margin = TOC_VIEW_MARGIN.min(body_h * 0.5);
+    let usable_h = (body_h - margin * 2.0).max(0.0);
+    let head_bottom = head_h.max(0.0).min(body_h);
+    let b_top = margin + usable_h * 0.25;
+    let c_top = margin;
+    let d_raw = b_top - (b_top - c_top) * 0.25;
+    let d_top = if head_bottom > 0.0 && b_top >= head_bottom {
+        d_raw.max(head_bottom + SPACE_24)
+    } else {
+        d_raw
+    };
+    let step = ((b_top - c_top) / 8.0).floor().max(0.0);
+    d_top - step * 2.0
+}
+
+/// 刻度间距与整组高度：沿用可见区居中预算；头部冲突时先收紧间距，
+/// 收到合理下限仍冲突时再按头部以下空间收紧，保证整组绝不溢出阅读区。
+fn toc_rail_spacing(count: usize, body_h: f32, head_h: f32) -> (f32, f32) {
     let margin = TOC_VIEW_MARGIN.min(body_h * 0.5);
     let usable_h = (body_h - margin * 2.0).max(0.0);
     let count = count.max(1) as f32;
     let head_bottom = head_h.max(0.0).min(body_h);
-    let has_head = head_bottom > 0.0;
-    let clear_top = if has_head {
+    let clear_top = if head_bottom > 0.0 {
         (head_bottom + TOC_HEAD_GAP).min((body_h - margin).max(margin))
     } else {
         margin
     };
     let below_head_h = (body_h - margin - clear_top).max(0.0);
-
-    // 1) 标准间距（≤10px）在整区垂直居中；标题极多时先按整区高度收紧，绝不过界。
     let standard_slot = (usable_h / count).min(TOC_TICK_MAX_SLOT);
-    let mut slot = standard_slot;
-    let mut visual_h = standard_slot * count;
-    let mut top = margin + (usable_h - visual_h).max(0.0) * 0.5;
-
-    if has_head && top < clear_top {
-        // 2) 保持垂直中心，先收紧间距把整组高度收到刚好避开头部（不低于合理下限）。
+    let standard_h = standard_slot * count;
+    let centered_top = margin + (usable_h - standard_h).max(0.0) * 0.5;
+    if head_bottom > 0.0 && centered_top < clear_top {
         let centered_fit_h = (body_h - 2.0 * clear_top).max(0.0);
         let fit_slot = (centered_fit_h / count).min(standard_slot);
         let min_slot = TOC_TICK_MIN_SLOT.min(standard_slot);
         if fit_slot >= min_slot {
-            slot = fit_slot;
-            visual_h = slot * count;
-            top = margin + (usable_h - visual_h).max(0.0) * 0.5;
-        } else {
-            // 3) 收紧到下限仍与头部冲突（头部越过阅读区中心 / 短窗长标题）：整体下移。
-            slot = min_slot;
-            visual_h = slot * count;
-            if visual_h <= below_head_h {
-                top = clear_top;
-            } else if below_head_h > 0.0 {
-                // 头部以下空间不足以容纳最小间距时，优先保证不遮头部且底缘仍留白。
-                slot = below_head_h / count;
-                visual_h = slot * count;
-                top = clear_top;
-            } else {
-                // 头部几乎占满可见区：退回整区居中，随后仍夹在上下留白内。
-                top = margin + (usable_h - visual_h).max(0.0) * 0.5;
-            }
+            return (fit_slot, fit_slot * count);
         }
+        let min_h = min_slot * count;
+        if min_h > below_head_h && below_head_h > 0.0 {
+            let slot = below_head_h / count;
+            return (slot, slot * count);
+        }
+        return (min_slot, min_h);
     }
+    (standard_slot, standard_h)
+}
 
-    // 4) 任何情况下整组刻度都留在可见阅读区上下留白内。
+pub(crate) fn toc_rail_layout(count: usize, body_h: f32, head_h: f32) -> TocRailLayout {
+    let body_h = body_h.max(0.0);
+    let margin = TOC_VIEW_MARGIN.min(body_h * 0.5);
+    let (slot, visual_h) = toc_rail_spacing(count, body_h, head_h);
     let max_top = (body_h - margin - visual_h).max(margin);
-    top = top.clamp(margin, max_top);
+    let top = toc_rail_anchor_top(body_h, head_h).clamp(margin, max_top);
     let bottom_room = (body_h - margin - top).max(visual_h);
     let hit_h = visual_h
         .max(TOC_RAIL_MIN_HIT_H)

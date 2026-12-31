@@ -771,94 +771,133 @@ fn toc_hover_stays_hovered_through_rapid_reentry_and_closes_only_after_final_lea
 }
 
 #[::core::prelude::v1::test]
-fn toc_rail_group_is_vertically_centered_below_toolbar_when_head_does_not_conflict() {
-    let body_h = 750.0;
-    let layout = super::toc::toc_layout(17, body_h, 0.0, 240.0, false);
-    let tol = 0.01;
-    let top = layout.rail.top;
-    let bottom_gap = body_h - (top + layout.rail.visual_h);
-    assert!((top - bottom_gap).abs() <= tol, "收起整组刻度应在可见阅读区垂直居中 top={top} bottom_gap={bottom_gap}");
-    assert!((top + layout.rail.visual_h * 0.5 - body_h * 0.5).abs() <= tol);
-    assert!((top - 12.0).abs() > 50.0, "不再贴在工具栏下方 12px");
-    // 收起态只占刻度条宽度，不把目录卡宽度常驻盖在正文上。
-    assert_eq!(layout.zone_w, super::toc::TOC_RAIL_W);
+fn toc_f_anchor_matches_selected_final_positions_for_three_windows() {
+    // 真实 Windows 隔离窗（scale=1.0）的 body/头部布局高度：常规窗 body=750、
+    // 长标题头 213 / 短标题头 141；短窗 body=570、长标题头 249。
+    // 状态探针坐标为窗口逻辑坐标（含阅读顶栏 52px），取整后即 156/306/456 等目标。
+    let header = super::header_layout::READER_HEADER_H;
+    for (name, count, body_h, head_h, visual_h, anchor, top, center, bottom) in [
+        ("常规长标题", 41usize, 750.0_f32, 213.0_f32, 300.0_f32, 104.125_f32, 156.0_f32, 306.0_f32, 456.0_f32),
+        ("常规短标题", 4, 750.0, 141.0, 40.0, 121.0, 173.0, 193.0, 213.0),
+        ("短窗长标题", 41, 570.0, 249.0, 246.0, 80.375, 132.0, 255.0, 378.0),
+    ] {
+        let anchor_value = super::toc::toc_rail_anchor_top(body_h, head_h);
+        assert!((anchor_value - anchor).abs() < 0.01, "{name} anchor={anchor_value}");
+        let rail = super::toc::toc_rail_layout(count, body_h, head_h);
+        assert!((rail.visual_h - visual_h).abs() < 0.01, "{name} visual_h={}", rail.visual_h);
+        assert!((rail.top - anchor).abs() < 0.01, "{name} top={}", rail.top);
+        let window_top = rail.top + header;
+        let window_center = window_top + rail.visual_h * 0.5;
+        let window_bottom = window_top + rail.visual_h;
+        assert!((window_top - top).abs() <= 0.5, "{name} window top={window_top}");
+        assert!((window_center - center).abs() <= 0.5, "{name} window center={window_center}");
+        assert!((window_bottom - bottom).abs() <= 0.5, "{name} window bottom={window_bottom}");
+        assert!(window_top > 64.0, "{name} 仍应明显高于工具栏下 64px 参考");
+    }
 }
 
 #[::core::prelude::v1::test]
-fn toc_normal_long_head_tightens_around_center_instead_of_pinning_low() {
-    // 常规窗长标题：头部高度 213，整组标准间距居中会压到头部；先保持中心收紧间距即可避让。
-    let body_h = 750.0;
-    let head_h = 213.0;
-    let layout = super::toc::toc_layout(41, body_h, head_h, 240.0, false);
-    let tol = 0.01;
-    let rail = layout.rail;
-    assert!(rail.top >= head_h + super::toc::TOC_HEAD_GAP - tol, "不得压到首屏标题/作者区 top={}", rail.top);
-    assert!(
-        rail.slot < super::toc::TOC_TICK_MAX_SLOT - tol
-            && rail.slot >= super::toc::TOC_TICK_MIN_SLOT - tol,
-        "先收紧间距但不得低于下限 slot={}",
-        rail.slot
-    );
-    assert!(
-        (rail.top - super::toc::TOC_VIEW_MARGIN - (body_h - super::toc::TOC_VIEW_MARGIN - (rail.top + rail.visual_h))).abs() <= tol,
-        "收紧后仍围绕可见阅读区中心上下对称留白"
-    );
-    assert!(
-        (rail.top + rail.visual_h * 0.5 - body_h * 0.5).abs() <= tol,
-        "正常长标题首屏保持垂直中心而非被钉在头部下方 top={} h={}",
-        rail.top,
-        rail.visual_h
-    );
+fn toc_f_short_title_keeps_breath_anchor_before_two_steps() {
+    let body_h = 750.0_f32;
+    let head_h = 141.0_f32;
+    let margin = super::toc::TOC_VIEW_MARGIN;
+    let breath = crate::ui::metrics::SPACE_24;
+    let usable_h = body_h - margin * 2.0;
+    let b_top = margin + usable_h * 0.25;
+    let d_raw = b_top - (b_top - margin) * 0.25;
+    let step = ((b_top - margin) / 8.0).floor();
+    let d_top = d_raw.max(head_h + breath);
+    let expected_top = d_top - step * 2.0;
+    assert!((step - 22.0).abs() < 0.01, "常规窗步长应为 floor(181.5/8)=22，实际 {step}");
+    assert!(d_top > d_raw, "短标题 D 基准必须被头部 24px 呼吸间距托住");
+    assert!((expected_top - 121.0).abs() < 0.01, "expected={expected_top}");
+    let rail = super::toc::toc_rail_layout(4, body_h, head_h);
+    assert!((rail.top - 121.0).abs() < 0.01);
+    assert_eq!(rail.slot, super::toc::TOC_TICK_MAX_SLOT);
+    assert!((rail.visual_h - 40.0).abs() < 0.01);
+    assert_eq!(rail.hit_h, super::toc::TOC_RAIL_MIN_HIT_H);
+    let header = super::header_layout::READER_HEADER_H;
+    assert!(((rail.top + header) - 173.0).abs() < 0.01);
+    assert!(((rail.top + rail.visual_h * 0.5 + header) - 193.0).abs() < 0.01);
+    assert!(((rail.top + rail.visual_h + header) - 213.0).abs() < 0.01);
 }
 
 #[::core::prelude::v1::test]
-fn toc_short_window_long_head_uses_min_spacing_and_keeps_bottom_margin() {
-    // 短窗长标题：头部底越过阅读区中心，收到最小间距仍撞头部，才整体下移到头部下方。
-    let body_h = 570.0;
-    let head_h = 249.0;
+fn toc_f_short_window_long_title_uses_min_spacing_and_scaled_step() {
+    let body_h = 570.0_f32;
+    let head_h = 249.0_f32;
+    let margin = super::toc::TOC_VIEW_MARGIN;
+    let b_top = margin + (body_h - margin * 2.0) * 0.25;
+    let step = ((b_top - margin) / 8.0).floor();
+    assert!((step - 17.0).abs() < 0.01, "短窗步长应为 floor(136.5/8)=17，实际 {step}");
+    let d_top = b_top - (b_top - margin) * 0.25;
+    let expected_top = d_top - step * 2.0;
+    assert!((expected_top - 80.375).abs() < 0.01, "expected={expected_top}");
     let rail = super::toc::toc_rail_layout(41, body_h, head_h);
-    let tol = 0.01;
     assert_eq!(rail.slot, super::toc::TOC_TICK_MIN_SLOT);
-    assert!(rail.top >= head_h + super::toc::TOC_HEAD_GAP - tol);
-    assert!(rail.top + rail.visual_h <= body_h - super::toc::TOC_VIEW_MARGIN + tol);
-    let bottom_gap = body_h - (rail.top + rail.visual_h);
-    assert!(
-        bottom_gap > super::toc::TOC_VIEW_MARGIN + 1.0,
-        "收紧后下移不应把底缘无谓压到最底 bottom_gap={bottom_gap}"
-    );
-    // 4 条短标题时即使长头部，短组居中本身就低于头部，无需下移，仍居中。
-    let short = super::toc::toc_rail_layout(4, 570.0, head_h);
-    assert!((short.top + short.visual_h * 0.5 - body_h * 0.5).abs() <= tol);
-    assert!(short.top >= head_h + super::toc::TOC_HEAD_GAP - tol);
+    assert!((rail.visual_h - 246.0).abs() < 0.01);
+    assert!((rail.top - 80.375).abs() < 0.01);
+    assert!(rail.top + rail.visual_h <= body_h - margin + 0.01);
+    let header = super::header_layout::READER_HEADER_H;
+    assert!(((rail.top + header) - 132.0).abs() <= 0.5);
+    assert!(((rail.top + rail.visual_h * 0.5 + header) - 255.0).abs() <= 0.5);
+    assert!(((rail.top + rail.visual_h + header) - 378.0).abs() <= 0.5);
 }
 
 #[::core::prelude::v1::test]
-fn toc_long_head_tightens_spacing_first_then_shifts_down_without_overlap() {
-    let body_h = 750.0;
-    // 常规头部：空间足够，保持居中且不碰头部。
-    let normal = super::toc::toc_layout(17, body_h, 190.0, 240.0, false);
-    assert!(normal.rail.top >= 190.0 + super::toc::TOC_HEAD_GAP - 0.01);
-    assert!((normal.rail.slot - super::toc::TOC_TICK_MAX_SLOT).abs() < 0.01);
-    // 很长的标题/作者区：整组先收紧间距，再整体下移；底缘仍在上下留白内。
-    let long_head = 390.0;
-    let shifted = super::toc::toc_layout(34, body_h, long_head, 240.0, false);
-    assert!(shifted.rail.top >= long_head + super::toc::TOC_HEAD_GAP - 0.01);
-    assert!(shifted.rail.slot < super::toc::TOC_TICK_MAX_SLOT, "头部以下空间不足时先收紧间距 slot={}", shifted.rail.slot);
-    assert!(shifted.rail.top + shifted.rail.visual_h <= body_h - super::toc::TOC_VIEW_MARGIN + 0.01);
-    // 矮窗口 + 大量章节：始终留在可见阅读区内并保留上下留白。
-    for (count, head) in [(17usize, 0.0), (17, 260.0), (60, 320.0), (200, 450.0)] {
-        let l = super::toc::toc_layout(count, 560.0, head, 240.0, false);
-        assert!(l.rail.top >= super::toc::TOC_VIEW_MARGIN - 0.01, "count={count} head={head} top={}", l.rail.top);
-        assert!(
-            l.rail.top + l.rail.visual_h <= 560.0 - super::toc::TOC_VIEW_MARGIN + 0.01,
-            "count={count} head={head} top={} visual={}",
-            l.rail.top,
-            l.rail.visual_h
-        );
-        if head > 0.0 && head + 12.0 + l.rail.hit_h <= 560.0 - 12.0 + 0.01 {
-            assert!(l.rail.top >= head + super::toc::TOC_HEAD_GAP - 0.01, "count={count} head={head}");
+fn toc_f_anchor_clamps_inside_visible_reading_area_on_tight_windows() {
+    let margin_token = super::toc::TOC_VIEW_MARGIN;
+    for body_h in [0.0_f32, 10.0, 40.0, 120.0, 200.0, 320.0, 570.0, 750.0] {
+        let margin = margin_token.min(body_h * 0.5);
+        for head_h in [0.0_f32, 20.0, 100.0, 200.0, 400.0, 2000.0] {
+            for count in [0usize, 1, 4, 41, 200, 2000] {
+                let rail = super::toc::toc_rail_layout(count, body_h, head_h);
+                assert!(rail.top.is_finite() && rail.visual_h.is_finite() && rail.hit_h.is_finite());
+                assert!(rail.top >= margin - 0.01, "body={body_h} head={head_h} count={count} top={}", rail.top);
+                assert!(
+                    rail.top + rail.visual_h <= body_h - margin + 0.01,
+                    "body={body_h} head={head_h} count={count} top={} visual={}",
+                    rail.top,
+                    rail.visual_h
+                );
+                let expected_visual = rail.slot * count.max(1) as f32;
+                assert!((rail.visual_h - expected_visual).abs() < 0.01);
+                assert!(rail.hit_h >= 0.0 && rail.hit_h <= body_h + 0.01, "hit_h={}", rail.hit_h);
+            }
         }
     }
+}
+
+#[::core::prelude::v1::test]
+fn toc_f_anchor_handles_no_head_empty_toc_zero_height_and_panel_open() {
+    // 无头部时不触发短标题呼吸钳制；长标题常规窗 B 在头部上方同样不触发钳制。
+    let no_head = super::toc::toc_rail_layout(4, 750.0, 0.0);
+    let long_head = super::toc::toc_rail_layout(41, 750.0, 213.0);
+    assert!((no_head.top - long_head.top).abs() < 0.01, "锚点只由阅读区高度（及头部钳制条件）决定");
+    assert!(((no_head.top + super::header_layout::READER_HEADER_H) - 156.125).abs() < 0.01);
+
+    // 空目录按 1 条计算，不除零、不产生 NaN。
+    let empty = super::toc::toc_rail_layout(0, 750.0, 0.0);
+    let one = super::toc::toc_rail_layout(1, 750.0, 0.0);
+    assert_eq!(empty, one);
+    assert!((empty.visual_h - 10.0).abs() < 0.01);
+    assert_eq!(empty.hit_h, super::toc::TOC_RAIL_MIN_HIT_H);
+
+    // 视觉高度为 0 / 退化高度：仍返回有限且落在边界内的几何。
+    let zero = super::toc::toc_rail_layout(41, 0.0, 0.0);
+    assert_eq!(zero.visual_h, 0.0);
+    assert_eq!(zero.top, 0.0);
+    assert_eq!(zero.hit_h, 0.0);
+    let negative = super::toc::toc_rail_layout(4, -50.0, -10.0);
+    assert_eq!(negative.visual_h, 0.0);
+    assert_eq!(negative.top, 0.0);
+    assert_eq!(negative.hit_h, 0.0);
+
+    // 展开面板/面板内滚动不改变刻度锚点，锚点纯几何计算。
+    let collapsed = super::toc::toc_layout(41, 750.0, 213.0, 240.0, false);
+    let expanded = super::toc::toc_layout(41, 750.0, 213.0, 240.0, true);
+    assert_eq!(collapsed.rail, expanded.rail);
+    assert_eq!(super::toc::toc_rail_layout(41, 750.0, 213.0), collapsed.rail);
 }
 
 #[::core::prelude::v1::test]

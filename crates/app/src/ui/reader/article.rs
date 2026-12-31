@@ -239,7 +239,7 @@ impl AppView {
             .w_full()
             .items_center()
             .overflow_hidden();
-        // 目录按工具栏下方真实可见阅读区测量居中，不用示意图像素硬猜。
+        // 目录按工具栏下方真实可见阅读区测量定位，不用示意图像素硬猜。
         if let Some(slot) = self.clip_reader.as_ref().map(|clip| clip.toc_body_h.clone()) {
             body = body.child(super::toc::toc_height_probe(slot, cx.weak_entity()));
         }
