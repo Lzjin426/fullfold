@@ -109,7 +109,7 @@ fn propfind_xml_keeps_href_controls_visible_to_validation() {
         );
     }
     let invalid_utf8 =
-        b"<multistatus><response><href><![CDATA[/dav/test/\xff]]></href></response></multistatus>";
+        b"<multistatus xmlns=\"DAV:\"><response><href><![CDATA[/dav/test/\xff]]></href></response></multistatus>";
     assert!(parse_multistatus(invalid_utf8).is_err());
 }
 
@@ -154,7 +154,9 @@ fn propfind_xml_reads_standard_collection_types_per_response() {
     let entries = parse_multistatus(br#"
         <D:multistatus xmlns:D="DAV:">
           <D:response><D:href>/dav/a</D:href>
-            <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
+            <D:propstat><D:prop><D:resourcetype>
+              <D:collection xmlns:D="urn:example:types"/><D:collection/>
+            </D:resourcetype></D:prop></D:propstat>
           </D:response>
           <D:response><D:href>/dav/file</D:href>
             <D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat>
@@ -168,4 +170,43 @@ fn propfind_xml_reads_standard_collection_types_per_response() {
     assert!(entries[0].is_collection);
     assert!(!entries[1].is_collection);
     assert!(entries[2].is_collection);
+}
+
+#[test]
+fn propfind_xml_requires_dav_namespaces_for_document_and_addresses() {
+    let xml = |root, response, href| {
+        format!(
+            r#"<{root} xmlns="DAV:" xmlns:x="urn:example:types"><{response}><{href}>/dav/test</{href}></{response}></{root}>"#
+        )
+    };
+    for (root, response, href) in [
+        ("x:multistatus", "response", "href"),
+        ("multistatus", "response", "x:href"),
+    ] {
+        assert!(matches!(
+            parse_multistatus(xml(root, response, href).as_bytes()),
+            Err(CoreError::Corrupt(_))
+        ));
+    }
+    let xml = xml("multistatus", "x:response", "href");
+    assert!(parse_multistatus(xml.as_bytes()).unwrap().is_empty());
+}
+
+#[test]
+fn propfind_xml_requires_dav_namespaces_throughout_the_collection_path() {
+    for properties in [
+        "<x:propstat><prop><resourcetype><collection/></resourcetype></prop></x:propstat>",
+        "<propstat><x:prop><resourcetype><collection/></resourcetype></x:prop></propstat>",
+        "<propstat><prop><x:resourcetype><collection/></x:resourcetype></prop></propstat>",
+        "<propstat><prop><resourcetype><x:collection/></resourcetype></prop></propstat>",
+        r#"<propstat><prop><resourcetype><collection xmlns=""/></resourcetype></prop></propstat>"#,
+        r#"<propstat><prop><resourcetype><D:collection xmlns:D="urn:example:types"/></resourcetype></prop></propstat>"#,
+    ] {
+        let xml = format!(
+            r#"<multistatus xmlns="DAV:" xmlns:D="DAV:" xmlns:x="urn:example:types"><response><href>/dav/test</href>{properties}</response></multistatus>"#
+        );
+        let entries = parse_multistatus(xml.as_bytes()).unwrap();
+        assert_eq!(entries.len(), 1, "{xml}");
+        assert!(!entries[0].is_collection, "{xml}");
+    }
 }

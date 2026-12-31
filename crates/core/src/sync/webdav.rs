@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use quick_xml::Reader;
 use quick_xml::events::Event;
+use quick_xml::name::{Namespace, ResolveResult};
+use quick_xml::{NsReader, Reader};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
@@ -1393,8 +1394,9 @@ fn normalize_lock_token(raw: &str) -> Option<String> {
 }
 
 fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
-    let mut reader = Reader::from_reader(xml);
+    let mut reader = NsReader::from_reader(xml);
     reader.config_mut().expand_empty_elements = true;
+    let dav_namespace = ResolveResult::Bound(Namespace(b"DAV:"));
     let missing_href = || CoreError::Corrupt("WebDAV 多状态响应的 href 缺失或为空".to_string());
     let mut entries = Vec::new();
     let mut current: Option<DavEntry> = None;
@@ -1403,9 +1405,12 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
     let mut collection_path_depth = 0;
     let mut closed_root = false;
     loop {
-        match reader.read_event() {
-            Ok(Event::Start(element)) => {
+        match reader.read_resolved_event() {
+            Ok((namespace, Event::Start(element))) => {
                 depth += 1;
+                if namespace != dav_namespace {
+                    continue;
+                }
                 match (element.local_name().as_ref(), depth, current.as_mut()) {
                     (b"multistatus", 1, _) => collection_path_depth = depth,
                     (b"response", 2, None) if collection_path_depth == 1 => {
@@ -1436,7 +1441,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
                     _ => {}
                 }
             }
-            Ok(Event::Text(text)) if in_href && depth == 3 => {
+            Ok((_, Event::Text(text))) if in_href && depth == 3 => {
                 let decoded = text.unescape().map_err(|error| {
                     CoreError::Corrupt(format!("WebDAV 多状态文本非法：{error}"))
                 })?;
@@ -1444,7 +1449,7 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
                     entry.href.push_str(&decoded);
                 }
             }
-            Ok(Event::CData(cdata)) if in_href && depth == 3 => {
+            Ok((_, Event::CData(cdata))) if in_href && depth == 3 => {
                 if let Some(entry) = current.as_mut() {
                     let decoded = std::str::from_utf8(&cdata).map_err(|error| {
                         CoreError::Corrupt(format!("WebDAV 多状态文本非法：{error}"))
@@ -1452,10 +1457,10 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
                     entry.href.push_str(decoded);
                 }
             }
-            Ok(Event::End(element)) => {
+            Ok((namespace, Event::End(element))) => {
                 let name = element.local_name();
-                match name.as_ref() {
-                    b"href" if in_href && depth == 3 => {
+                match (namespace == dav_namespace, name.as_ref()) {
+                    (true, b"href") if in_href && depth == 3 => {
                         in_href = false;
                         if current
                             .as_ref()
@@ -1464,20 +1469,20 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
                             return Err(missing_href());
                         }
                     }
-                    b"response" => {
+                    (true, b"response") => {
                         let entry = current.take().ok_or_else(&missing_href)?;
                         if entry.href.is_empty() {
                             return Err(missing_href());
                         }
                         entries.push(entry);
                     }
-                    b"multistatus" if depth == 1 => closed_root = true,
+                    (true, b"multistatus") if depth == 1 => closed_root = true,
                     _ => {}
                 }
                 depth -= 1;
                 collection_path_depth = collection_path_depth.min(depth);
             }
-            Ok(Event::Eof) => break,
+            Ok((_, Event::Eof)) => break,
             Err(error) => {
                 return Err(CoreError::Corrupt(format!(
                     "WebDAV 多状态 XML 损坏：{error}"
