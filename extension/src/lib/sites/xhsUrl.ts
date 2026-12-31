@@ -2956,7 +2956,7 @@ function fallbackNormalizeView(
       text: base.text.slice(start, pos),
       map: base.map.slice(start, pos),
     };
-    const maxIters = chunk.text.length > 32768 ? 12 : 512;
+    const maxIters = chunk.text.length > 32768 ? 12 : 128;
     const result = fallbackNormalizeChunk(chunk, maxIters, budget);
     if (!result.complete && fallbackIncompleteChunkSuspicious(chunk, result.view)) {
       const a = chunk.map[0]?.start;
@@ -3046,6 +3046,83 @@ function fallbackSuffixSensitiveBeforeBoundary(text: string, from: number): bool
   return segment.includes('xsec_token') || segment.includes('xsec_source');
 }
 
+function percentDecodeCollapsed(input: string): string {
+  if (!input.includes('%')) return input;
+  const bytes = new TextEncoder().encode(input);
+  const out: number[] = [];
+  let i = 0;
+  while (i < bytes.length) {
+    if (bytes[i] === 0x25) {
+      let j = i + 1;
+      let folded = false;
+      while (j + 1 < bytes.length && bytes[j] === 0x32 && bytes[j + 1] === 0x35) {
+        j += 2;
+        folded = true;
+      }
+      if (j + 1 < bytes.length) {
+        const high = hexNibble(bytes[j]!);
+        const low = hexNibble(bytes[j + 1]!);
+        if (high !== null && low !== null) {
+          out.push((high << 4) | low);
+          i = j + 2;
+          continue;
+        }
+      }
+      if (folded) {
+        out.push(0x25);
+        i = j;
+        continue;
+      }
+    }
+    out.push(bytes[i]!);
+    i += 1;
+  }
+  return new TextDecoder('utf-8').decode(new Uint8Array(out));
+}
+
+function decodeHtmlEntitiesCollapsed(input: string): string {
+  if (!input.includes('&')) return input;
+  let out = '';
+  let i = 0;
+  let changed = false;
+  while (i < input.length) {
+    if (input[i] === '&') {
+      let j = i + 1;
+      let folded = false;
+      while (input.startsWith('amp;', j)) {
+        j += 4;
+        folded = true;
+      }
+      if (folded) {
+        const synthetic = `&${input.slice(j, Math.min(input.length, j + 64))}`;
+        const entity = htmlEntityAt(synthetic, 0);
+        if (entity) {
+          out += entity[0];
+          i = j + (entity[1] - 1);
+          changed = true;
+          continue;
+        }
+        out += '&';
+        i = j;
+        changed = true;
+        continue;
+      }
+      const entity = htmlEntityAt(input, i);
+      if (entity) {
+        out += entity[0];
+        i += entity[1];
+        changed = true;
+        continue;
+      }
+    }
+    const code = input.codePointAt(i)!;
+    const ch = String.fromCodePoint(code);
+    out += ch;
+    i += ch.length;
+  }
+  return changed ? out : input;
+}
+
 function fallbackResidualLooksSensitive(residual: string): boolean {
   const hasMarker = (value: string): boolean => {
     const lower = value.toLowerCase();
@@ -3063,9 +3140,9 @@ function fallbackResidualLooksSensitive(residual: string): boolean {
     }
     if (!isAsciiString(current)) current = mapHostUnicode(current);
     if (hasMarker(current)) return true;
-    if (current.includes('&')) current = decodeHtmlEntitiesLite(current);
+    if (current.includes('&')) current = decodeHtmlEntitiesCollapsed(current);
     if (hasMarker(current)) return true;
-    if (current.includes('%')) current = percentDecodeOnce(current);
+    if (current.includes('%')) current = percentDecodeCollapsed(current);
     if (hasMarker(current)) return true;
     if (!budget.charge(current.length + before.length, 1)) break;
     if (current === before) break;

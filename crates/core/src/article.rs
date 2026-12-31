@@ -4072,7 +4072,7 @@ fn fallback_normalize_view(
             pos += c.len_utf8();
         }
         let chunk = view_slice(&base, start, pos);
-        let max_iters = if chunk.text.len() > 32768 { 12 } else { 512 };
+        let max_iters = if chunk.text.len() > 32768 { 12 } else { 128 };
         let (norm, complete) = fallback_normalize_chunk(&chunk, max_iters, budget);
         if !complete && fallback_incomplete_chunk_suspicious(&chunk, &norm) {
             if let Some(span) = view_raw_span(&chunk, 0, chunk.text.len()) {
@@ -4185,6 +4185,83 @@ fn fallback_suffix_sensitive_before_boundary(text: &str, from: usize) -> bool {
         || contains_ignore_ascii_case(segment, "xsec_source")
 }
 
+fn percent_decode_collapsed(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let mut j = i + 1;
+            let mut folded = false;
+            while j + 1 < bytes.len() && bytes[j] == b'2' && bytes[j + 1] == b'5' {
+                j += 2;
+                folded = true;
+            }
+            if j + 1 < bytes.len()
+                && let (Some(high), Some(low)) = (hex_nibble(bytes[j]), hex_nibble(bytes[j + 1]))
+            {
+                out.push((high << 4) | low);
+                i = j + 2;
+                continue;
+            }
+            if folded {
+                out.push(b'%');
+                i = j;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_entities_collapsed(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    let mut changed = false;
+    while i < input.len() {
+        if input.as_bytes()[i] == b'&' {
+            let mut j = i + 1;
+            let mut folded = false;
+            while input[j..].starts_with("amp;") {
+                j += 4;
+                folded = true;
+            }
+            if folded {
+                let tail_end = input.len().min(j.saturating_add(64));
+                let tail = &input[j..tail_end];
+                let mut synthetic = String::with_capacity(1 + tail.len());
+                synthetic.push('&');
+                synthetic.push_str(tail);
+                if let Some((ch, consumed)) = html_entity_at(&synthetic, 0) {
+                    out.push(ch);
+                    i = j + (consumed - 1);
+                    changed = true;
+                    continue;
+                }
+                out.push('&');
+                i = j;
+                changed = true;
+                continue;
+            }
+            if let Some((ch, consumed)) = html_entity_at(input, i) {
+                out.push(ch);
+                i += consumed;
+                changed = true;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    if changed { out } else { input.to_string() }
+}
+
 fn fallback_residual_looks_sensitive(residual: &str) -> bool {
     let has_marker = |text: &str| {
         contains_ignore_ascii_case(text, "xsec_token")
@@ -4211,31 +4288,13 @@ fn fallback_residual_looks_sensitive(residual: &str) -> bool {
             return true;
         }
         if current.contains('&') {
-            let mut out = String::with_capacity(current.len());
-            let mut i = 0usize;
-            let mut changed = false;
-            while i < current.len() {
-                if current.as_bytes()[i] == b'&'
-                    && let Some((ch, len)) = html_entity_at(&current, i)
-                {
-                    out.push(ch);
-                    i += len;
-                    changed = true;
-                    continue;
-                }
-                let ch = current[i..].chars().next().unwrap();
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-            if changed {
-                current = out;
-            }
+            current = decode_entities_collapsed(&current);
         }
         if has_marker(&current) {
             return true;
         }
         if current.contains('%') {
-            let next = percent_decode_once(&current);
+            let next = percent_decode_collapsed(&current);
             if next != current {
                 current = next;
             }
