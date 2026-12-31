@@ -753,3 +753,35 @@ fn settings_cloud_sync_tab_is_adjacent_to_connections_and_has_aliases() {
     let devtools = include_str!("../../src/devtools.rs");
     assert!(devtools.contains("SettingsTab::CloudSync => \"cloud_sync\""));
 }
+
+#[test]
+fn cloud_sync_ui_copy_has_english_dictionary_entries() {
+    for source in [
+        include_str!("../../src/ui/settings/cloud_sync.rs"),
+        include_str!("../../src/ui/settings/cloud_sync_onboarding.rs"),
+        include_str!("../../src/ui/settings/cloud_sync_choose.rs"),
+        include_str!("../../src/ui/settings/cloud_sync_library.rs"),
+        include_str!("../../src/ui/settings/cloud_sync_merge.rs"),
+        include_str!("../../src/ui/settings/cloud_sync_connected.rs"),
+        include_str!("../../src/ui/settings/cloud_sync_status.rs"),
+        include_str!("../../src/ui/settings/cloud_sync_conflicts.rs"),
+    ] {
+        for marker in ["ct(\"", "ctf(\"", "crate::i18n::t(\"", "crate::i18n::tf(\""] {
+            let mut rest = source;
+            while let Some(pos) = rest.find(marker) {
+                let prev = rest[..pos].chars().next_back();
+                rest = &rest[pos + marker.len()..];
+                if matches!(prev, Some(ch) if ch.is_alphanumeric() || ch == '_') {
+                    continue;
+                }
+                let Some(end) = rest.find('"') else { break };
+                let key = &rest[..end];
+                assert!(
+                    crate::i18n::has_key(key),
+                    "云同步 UI 文案缺少英文词典：{key}"
+                );
+                rest = &rest[end + 1..];
+            }
+        }
+    }
+}

@@ -608,8 +608,9 @@ fn body_conflict_path_is_safe_and_restricted_to_library_text_copies() {
 fn credential_files_never_log_and_ui_keeps_secret_inputs_masked() {
     let credentials = include_str!("../../src/state/cloud_credentials.rs");
     let flow = include_str!("../../src/app/cloud_sync_credentials.rs");
+    let tasks = include_str!("../../src/app/cloud_sync_credentials_tasks.rs");
     let actions = include_str!("../../src/app/cloud_sync_actions.rs");
-    for text in [credentials, flow, actions] {
+    for text in [credentials, flow, tasks, actions] {
         for forbidden in ["eprintln!", "println!", "dbg!(", "logging::line"] {
             assert!(
                 !text.contains(forbidden),
@@ -618,21 +619,27 @@ fn credential_files_never_log_and_ui_keeps_secret_inputs_masked() {
         }
     }
     let ui = include_str!("../../src/ui/settings/cloud_sync.rs");
+    let onboarding = include_str!("../../src/ui/settings/cloud_sync_onboarding.rs");
+    let library = include_str!("../../src/ui/settings/cloud_sync_library.rs");
     assert!(ui.contains("state = state.masked(true)"));
     assert!(ui.contains("secret: make_input!(secret_value, p_secret, true)"));
     assert!(ui.contains("session_token: make_input!(token_value, p_token, true)"));
-    assert!(ui.contains("系统安全保存"));
-    assert!(ui.contains("普通视频原件和实况照片的伴生视频不会上传"));
+    assert!(onboarding.contains(".appearance(false)"));
+    assert!(onboarding.contains("cloud_secret_field"));
+    assert!(library.contains("系统安全保存"));
+    assert!(library.contains("允许系统在本机保存凭据，重启后仍能自动连接。"));
+    assert!(ui.contains("普通视频原件与实况照片的伴生视频留在本机"));
+    assert!(ui.contains("视频只同步标题、封面和配图等信息，原件不同步。"));
 }
 
 #[test]
 fn conflict_ui_uses_unique_ids_and_never_opens_cloud_attachments_with_system_app() {
-    let connected = include_str!("../../src/ui/settings/cloud_sync_connected.rs");
-    assert!(connected.contains("set:conn:cloud:conflict-reveal-{conflict_index}"));
-    assert!(connected.contains("set:conn:cloud:conflict-body-{conflict_index}"));
-    assert!(connected.contains("set:conn:cloud:conflict-body-view-{conflict_index}"));
-    assert!(connected.contains("cloud_sync_request_conflict_body"));
-    assert!(!connected.contains("Job::OpenPath"));
-    assert!(connected.contains("Job::RevealPath"));
-    assert!(connected.contains("readonly(true)"));
+    let conflicts = include_str!("../../src/ui/settings/cloud_sync_conflicts.rs");
+    assert!(conflicts.contains("set:conn:cloud:conflict-reveal-{conflict_index}"));
+    assert!(conflicts.contains("set:conn:cloud:conflict-body-{conflict_index}"));
+    assert!(conflicts.contains("set:conn:cloud:conflict-body-view-{conflict_index}"));
+    assert!(conflicts.contains("cloud_sync_request_conflict_body"));
+    assert!(!conflicts.contains("Job::OpenPath"));
+    assert!(conflicts.contains("Job::RevealPath"));
+    assert!(conflicts.contains("readonly(true)"));
 }
