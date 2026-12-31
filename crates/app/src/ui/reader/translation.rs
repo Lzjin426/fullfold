@@ -212,6 +212,7 @@ impl AppView {
         let mode = tr.mode;
         let has_tr = tr.has_translations();
         let busy_now = tr.status.is_busy();
+        let failed_count = tr.failed.len() + usize::from(tr.title_failed.is_some());
         let settings = self.settings.translation.clone();
 
         let mut panel = v_flex()
@@ -409,6 +410,39 @@ impl AppView {
                     this.translation_start(true, cx);
                 })),
         );
+        if failed_count > 0 {
+            let retry_all_hover = self.hover_value("rp:tr:retry-all");
+            panel = panel.child(
+                h_flex()
+                    .id("rp:tr:retry-all")
+                    .w_full()
+                    .h(px(30.))
+                    .px(px(6.))
+                    .gap(px(8.))
+                    .rounded(px(7.))
+                    .items_center()
+                    .cursor_pointer()
+                    .bg(alpha_mul(p.hover, retry_all_hover))
+                    .child(icon_el(IconName::RotateCw, 13., p.text_secondary))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.5))
+                            .text_color(p.text)
+                            .child(crate::i18n::tf(
+                                "重试全部失败项（{count}）",
+                                &[("count", failed_count.to_string())],
+                            )),
+                    )
+                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                        this.set_hover_target("rp:tr:retry-all", if *h { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.translation_retry_all_failed(cx);
+                    })),
+            );
+        }
         let export_on = settings.export_bilingual;
         let export_hover = self.hover_value("rp:tr:export-bi");
         panel = panel.child(
@@ -497,6 +531,8 @@ impl AppView {
                     Some(crate::app::translation_helpers::friendly_translation_failure(err))
                 } else if let crate::state::translation::TranslationStatus::Failed(err) = &tr.status {
                     Some(crate::app::translation_helpers::friendly_translation_failure(err))
+                } else if tr.blocks.iter().any(|b| b.degraded.as_deref() == Some("html_table")) {
+                    Some(crate::i18n::t("HTML 表格保持原文（暂不翻译）").to_string())
                 } else if tr.has_translations() {
                     Some(crate::i18n::t("已本地缓存 · 离线秒开").to_string())
                 } else {

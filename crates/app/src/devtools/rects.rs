@@ -105,6 +105,12 @@ pub(crate) struct RectSlots {
     pub quiet_cancel: RectSlot,
     pub quiet_xml: RectSlot,
     pub quiet_close: RectSlot,
+    /// A4 PDF 导出右下角轻提示与动作按钮（真实点击重试/打开/定位 E2E）。
+    pub pdf_toast_root: RectSlot,
+    pub pdf_toast_open: RectSlot,
+    pub pdf_toast_reveal: RectSlot,
+    pub pdf_toast_retry: RectSlot,
+    pub pdf_toast_close: RectSlot,
 
     /// 通知卡的「动作」与关闭按钮（真实点击 E2E）。探针跟随当前最上面一张
     /// 卡片、与 key 无关；卡片全部关闭后槽位清空，状态文件读回 `null`。

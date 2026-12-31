@@ -119,6 +119,11 @@ impl Worker {
                     .tx
                     .send(Msg::ObsidianExportDone(Err(web_quiet.into())));
             }
+            Job::PdfExport { .. } => {
+                let _ = self
+                    .tx
+                    .send(Msg::PdfExportDone(Err(web_quiet.into())));
+            }
             Job::ObsidianLoadFolders { vault_root } => {
                 let _ = self.tx.send(Msg::ObsidianFolders {
                     vault_root: vault_root.clone(),

@@ -1,5 +1,6 @@
 /**
  * 站点图标采集：把当前页 favIconUrl 转成 64×64 PNG data URL，随文章载荷上传。
+ * 作者头像复用同一编码器：主头像 192×192、引用头像 96×96。
  * 任何失败（取不到、解码不动、体积超限）都返回 null，绝不阻断文章保存。
  */
 
@@ -12,7 +13,7 @@ const SITE_ICON_MAX_CANDIDATES = 5;
 const SITE_ICON_CHAIN_TIMEOUT_MS = 10_000;
 /** 上传图标的上限：base64 data URL 与编码后 PNG 都不得超过 256KB。 */
 export const SITE_ICON_MAX_BYTES = 256 * 1024;
-/** 远程原图下载上限：高清头像/苹果图标缩放到 64/96 之前可能超过 256KB，下载阶段允许最大 4MB。 */
+/** 远程原图下载上限：高清头像/苹果图标缩放到 64/96/192 之前可能超过 256KB，下载阶段允许最大 4MB。 */
 const SITE_ICON_MAX_FETCH_BYTES = 4 * 1024 * 1024;
 
 export interface SiteIconBitmap {
@@ -37,23 +38,69 @@ async function defaultDecodeIcon(blob: Blob): Promise<SiteIconBitmap> {
   return await createImageBitmap(blob);
 }
 
-async function defaultEncodeIcon(bitmap: SiteIconBitmap, size: number): Promise<Blob | null> {
+export interface IconDrawPlan {
+  /** 最终 1:1 或缩小后的绘制尺寸（永远不超过源图像素，不插值放大）。 */
+  targetWidth: number;
+  targetHeight: number;
+  offsetX: number;
+  offsetY: number;
+  /** 多步折半缩小的中间画布尺寸（从源图向目标逐级减半，不含最终画布）。 */
+  intermediate: Array<{ width: number; height: number }>;
+}
+
+/**
+ * 计算图标/头像绘制计划：保持透明底、居中、不拉伸；源图小于目标时按原像素 1:1
+ * 居中到目标画布（不伪造细节），远大于目标时先逐级折半缩小避免单步严重锯齿/发软。
+ */
+export function planIconDraw(bitmapWidth: number, bitmapHeight: number, size: number): IconDrawPlan {
+  const width = Math.max(1, Math.floor(bitmapWidth));
+  const height = Math.max(1, Math.floor(bitmapHeight));
+  const scale = Math.min(size / width, size / height, 1);
+  const targetWidth = Math.max(1, Math.round(width * scale));
+  const targetHeight = Math.max(1, Math.round(height * scale));
+  const intermediate: Array<{ width: number; height: number }> = [];
+  let currentWidth = width;
+  let currentHeight = height;
+  while (currentWidth > targetWidth * 2 || currentHeight > targetHeight * 2) {
+    const nextWidth = Math.max(targetWidth, Math.round(currentWidth / 2));
+    const nextHeight = Math.max(targetHeight, Math.round(currentHeight / 2));
+    if (nextWidth >= currentWidth && nextHeight >= currentHeight) break;
+    intermediate.push({ width: nextWidth, height: nextHeight });
+    currentWidth = nextWidth;
+    currentHeight = nextHeight;
+  }
+  return {
+    targetWidth,
+    targetHeight,
+    offsetX: Math.floor((size - targetWidth) / 2),
+    offsetY: Math.floor((size - targetHeight) / 2),
+    intermediate,
+  };
+}
+
+/** 把位图高质量编码成目标尺寸 PNG（透明底居中，源图小于目标不放大）。 */
+export async function defaultEncodeIcon(bitmap: SiteIconBitmap, size: number): Promise<Blob | null> {
   if (typeof OffscreenCanvas !== 'function') return null;
+  const plan = planIconDraw(bitmap.width, bitmap.height, size);
+  let source = bitmap as unknown as CanvasImageSource;
+  for (const step of plan.intermediate) {
+    const stage = new OffscreenCanvas(step.width, step.height);
+    const stageCtx = stage.getContext('2d');
+    if (!stageCtx) return null;
+    stageCtx.imageSmoothingEnabled = true;
+    stageCtx.imageSmoothingQuality = 'high';
+    stageCtx.clearRect(0, 0, step.width, step.height);
+    stageCtx.drawImage(source, 0, 0, step.width, step.height);
+    source = stage as unknown as CanvasImageSource;
+  }
   const canvas = new OffscreenCanvas(size, size);
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
-  // 透明底居中缩放：非正方形图标不裁切、不拉伸。
-  const scale = Math.min(size / bitmap.width, size / bitmap.height);
-  const width = Math.max(1, Math.round(bitmap.width * scale));
-  const height = Math.max(1, Math.round(bitmap.height * scale));
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  // 透明底居中缩放：非正方形图标不裁切、不拉伸；小图按原像素居中，不做无意义放大。
   ctx.clearRect(0, 0, size, size);
-  ctx.drawImage(
-    bitmap as unknown as CanvasImageSource,
-    Math.floor((size - width) / 2),
-    Math.floor((size - height) / 2),
-    width,
-    height,
-  );
+  ctx.drawImage(source, plan.offsetX, plan.offsetY, plan.targetWidth, plan.targetHeight);
   return await canvas.convertToBlob({ type: 'image/png' });
 }
 

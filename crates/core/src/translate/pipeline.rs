@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::{
-    protect_inline_code, restore_inline_code, text_hash, ArticleBlock, TranslationBatch,
-    TranslationKey, TranslationRecord, TITLE_BLOCK_ID,
+    protect_inline_markdown, record_matches_source, restore_inline_markdown_checked,
+    split_text_chunks, text_hash, versioned_source_hash, ArticleBlock, TranslationBatch,
+    TranslationKey, TranslationRecord, MAX_UNIT_CHARS, TITLE_BLOCK_ID,
 };
 
 /// 缓存行类型别名（与公开 `TranslationRecord` 同构）。
@@ -87,6 +88,28 @@ pub trait TranslationProvider: Send + Sync {
 pub trait TranslationCacheBackend: Send + Sync {
     /// 读取该键下已有译文（`item_id -> translated_text`）。
     fn load_translations(&self, key: &TranslationKey) -> Result<HashMap<String, String>, String>;
+    /// 读取带 `source_hash` 的完整缓存行（供 schema/source 校验；默认由旧接口合成）。
+    fn load_translation_records(
+        &self,
+        key: &TranslationKey,
+    ) -> Result<Vec<TranslationRecord>, String> {
+        self.load_translations(key).map(|map| {
+            map.into_iter()
+                .map(|(id, text)| TranslationRecord {
+                    item_kind: if id == TITLE_BLOCK_ID {
+                        "title"
+                    } else {
+                        "block"
+                    }
+                    .to_string(),
+                    item_id: id,
+                    source_hash: String::new(),
+                    source_text: String::new(),
+                    translated_text: text,
+                })
+                .collect()
+        })
+    }
     /// 写入若干缓存行（按主键 upsert）。
     fn save_translations(
         &self,
@@ -142,13 +165,69 @@ pub struct PipelineOutcome {
     pub cancelled: bool,
 }
 
+#[derive(Clone)]
 struct PendingItem {
+    /// 请求/批次内唯一 ID（分片时为 `unit#cN`）。
     id: String,
+    /// 父翻译单元 ID（写缓存与回推事件使用）。
+    parent_id: String,
+    chunk_index: usize,
+    chunk_total: usize,
+    /// 本分片源文本（用于结构校验）。
     source_text: String,
+    /// 父单元完整源文本（缓存哈希与 source_text）。
+    parent_source: String,
     wire_text: String,
-    saved_code: Vec<String>,
+    saved: Vec<String>,
     is_title: bool,
     visible: bool,
+}
+
+fn cached_value_for(
+    rows: &[TranslationRecord],
+    id: &str,
+    source_text: &str,
+    is_title: bool,
+) -> Option<String> {
+    let kind = if is_title { "title" } else { "block" };
+    rows.iter()
+        .filter(|row| row.item_id == id && row.item_kind == kind)
+        .find(|row| {
+            !row.translated_text.trim().is_empty()
+                && record_matches_source(&row.source_hash, source_text)
+        })
+        .map(|row| row.translated_text.clone())
+}
+
+fn pending_item_for_unit(
+    unit: &super::TranslationUnit,
+    visible: bool,
+) -> Vec<PendingItem> {
+    let chunks = split_text_chunks(&unit.source, MAX_UNIT_CHARS);
+    let total = chunks.len();
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(cix, chunk)| {
+            let (wire, saved) = protect_inline_markdown(&chunk);
+            PendingItem {
+                id: if total == 1 {
+                    unit.id.clone()
+                } else {
+                    format!("{}#c{}", unit.id, cix)
+                },
+                parent_id: unit.id.clone(),
+                chunk_index: cix,
+                chunk_total: total,
+                source_text: chunk,
+                parent_source: unit.source.clone(),
+                wire_text: wire,
+                saved,
+                is_title: false,
+                visible,
+            }
+        })
+        .collect()
 }
 
 /// 执行一次翻译管线：读缓存 → 规划视口优先批次 → 有序并发请求 → 逐批落盘。
@@ -182,9 +261,11 @@ pub fn run_pipeline_cancellable(
         return Ok(outcome);
     }
     let cached = if request.force_refresh {
-        HashMap::new()
+        Vec::new()
     } else {
-        cache.load_translations(&request.key).unwrap_or_default()
+        cache
+            .load_translation_records(&request.key)
+            .unwrap_or_default()
     };
     let mut pending: Vec<PendingItem> = Vec::new();
     let visible_set: std::collections::HashSet<&str> = request
@@ -194,36 +275,41 @@ pub fn run_pipeline_cancellable(
         .collect();
 
     if let Some(title) = request.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        if let Some(hit) = cached.get(TITLE_BLOCK_ID) {
-            outcome.translations.insert(TITLE_BLOCK_ID.to_string(), hit.clone());
-            outcome.title_translation = Some(hit.clone());
+        if let Some(hit) = cached_value_for(&cached, TITLE_BLOCK_ID, title, true) {
+            outcome
+                .translations
+                .insert(TITLE_BLOCK_ID.to_string(), hit.clone());
+            outcome.title_translation = Some(hit);
         } else {
-            let (wire, saved) = protect_inline_code(title);
+            let (wire, saved) = protect_inline_markdown(title);
             pending.push(PendingItem {
                 id: TITLE_BLOCK_ID.to_string(),
+                parent_id: TITLE_BLOCK_ID.to_string(),
+                chunk_index: 0,
+                chunk_total: 1,
                 source_text: title.to_string(),
+                parent_source: title.to_string(),
                 wire_text: wire,
-                saved_code: saved,
+                saved,
                 is_title: true,
                 visible: false,
             });
         }
     }
 
-    for block in request.blocks.iter().filter(|b| b.translatable) {
-        if let Some(hit) = cached.get(&block.id) {
-            outcome.translations.insert(block.id.clone(), hit.clone());
-            continue;
+    for block in &request.blocks {
+        for unit in &block.units {
+            if !unit.translatable {
+                continue;
+            }
+            if let Some(hit) = cached_value_for(&cached, &unit.id, &unit.source, false) {
+                outcome.translations.insert(unit.id.clone(), hit);
+                continue;
+            }
+            let visible = visible_set.contains(unit.id.as_str())
+                || visible_set.contains(unit.block_id.as_str());
+            pending.extend(pending_item_for_unit(unit, visible));
         }
-        let (wire, saved) = protect_inline_code(&block.text);
-        pending.push(PendingItem {
-            id: block.id.clone(),
-            source_text: block.text.clone(),
-            wire_text: wire,
-            saved_code: saved,
-            is_title: false,
-            visible: visible_set.contains(block.id.as_str()),
-        });
     }
 
     if pending.is_empty() {
@@ -233,7 +319,14 @@ pub fn run_pipeline_cancellable(
     // 3–5 段一组；覆盖视口的批次排最前。
     let batch_size = request.batch_size.clamp(3, 5);
     let mut batches: Vec<TranslationBatch> = Vec::new();
-    for chunk in pending.chunks(batch_size) {
+    // 除条数上限外还限制单请求总字符，避免超长分片/表格一次塞爆 GET URL 或 AI 输出。
+    const MAX_BATCH_CHARS: usize = 1800;
+    let mut cur: Vec<&PendingItem> = Vec::new();
+    let mut cur_chars = 0usize;
+    let flush = |chunk: &mut Vec<&PendingItem>, batches: &mut Vec<TranslationBatch>| {
+        if chunk.is_empty() {
+            return;
+        }
         let visible = chunk.iter().any(|item| item.visible);
         let block_ids = chunk.iter().map(|item| item.id.clone()).collect();
         let texts = chunk.iter().map(|item| item.wire_text.clone()).collect();
@@ -243,7 +336,20 @@ pub fn run_pipeline_cancellable(
             texts,
             visible,
         });
+        chunk.clear();
+    };
+    for item in &pending {
+        let len = item.wire_text.chars().count();
+        if !cur.is_empty()
+            && (cur.len() >= batch_size || cur_chars + len > MAX_BATCH_CHARS)
+        {
+            flush(&mut cur, &mut batches);
+            cur_chars = 0;
+        }
+        cur.push(item);
+        cur_chars += len;
     }
+    flush(&mut cur, &mut batches);
     let mut ordered: Vec<TranslationBatch> = Vec::new();
     ordered.extend(batches.iter().filter(|b| b.visible).cloned());
     ordered.extend(batches.iter().filter(|b| !b.visible).cloned());
@@ -262,6 +368,9 @@ pub fn run_pipeline_cancellable(
         ordered.iter().filter(|b| b.visible).collect();
     let rest_batches: Vec<&TranslationBatch> =
         ordered.iter().filter(|b| !b.visible).collect();
+    let mut chunk_progress: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    let mut failed_parents_seen: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     for wave in [&visible_batches, &rest_batches] {
         if wave.is_empty() {
             continue;
@@ -284,31 +393,63 @@ pub fn run_pipeline_cancellable(
             let mut ok_translations: Vec<String> = Vec::new();
             let mut fail_ids: Vec<String> = Vec::new();
             let mut fail_error: Option<String> = None;
-            for (id, result) in batch.block_ids.iter().zip(result.into_iter()) {
-                let Some(item) = item_by_id.get(id.as_str()) else {
+            // 本批先累积各分片结果，父单元全部分片到位才落盘/回推。
+            let mut completed_parents: Vec<String> = Vec::new();
+            for (item_id, result) in batch.block_ids.iter().zip(result.into_iter()) {
+                let Some(item) = item_by_id.get(item_id.as_str()) else {
                     continue;
                 };
                 match result {
                     Ok(text) => {
-                        let restored = restore_inline_code(text.trim(), &item.saved_code);
-                        outcome.translations.insert(id.clone(), restored.clone());
-                        if item.is_title {
-                            outcome.title_translation = Some(restored.clone());
+                        let restored = restore_inline_markdown_checked(
+                            &item.source_text,
+                            text.trim(),
+                            &item.saved,
+                        );
+                        let progress = chunk_progress
+                            .entry(item.parent_id.clone())
+                            .or_insert_with(|| vec![None; item.chunk_total]);
+                        if progress.len() < item.chunk_total {
+                            progress.resize(item.chunk_total, None);
                         }
-                        rows.push(TranslationCacheRow {
-                            item_kind: if item.is_title { "title" } else { "block" }.to_string(),
-                            item_id: id.clone(),
-                            source_hash: text_hash(&item.source_text),
-                            source_text: item.source_text.clone(),
-                            translated_text: restored.clone(),
-                        });
-                        ok_ids.push(id.clone());
-                        ok_translations.push(restored);
+                        progress[item.chunk_index] = Some(restored);
+                        if progress.iter().all(Option::is_some) {
+                            let joined = progress
+                                .iter()
+                                .flatten()
+                                .map(|s| s.trim())
+                                .filter(|s| !s.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            chunk_progress.remove(&item.parent_id);
+                            if completed_parents.contains(&item.parent_id) {
+                                continue;
+                            }
+                            completed_parents.push(item.parent_id.clone());
+                            outcome
+                                .translations
+                                .insert(item.parent_id.clone(), joined.clone());
+                            if item.is_title {
+                                outcome.title_translation = Some(joined.clone());
+                            }
+                            rows.push(TranslationCacheRow {
+                                item_kind: if item.is_title { "title" } else { "block" }
+                                    .to_string(),
+                                item_id: item.parent_id.clone(),
+                                source_hash: versioned_source_hash(&item.parent_source),
+                                source_text: item.parent_source.clone(),
+                                translated_text: joined.clone(),
+                            });
+                            ok_ids.push(item.parent_id.clone());
+                            ok_translations.push(joined);
+                        }
                     }
                     Err(err) => {
-                        fail_ids.push(id.clone());
-                        if fail_error.is_none() {
-                            fail_error = Some(err.to_string());
+                        if failed_parents_seen.insert(item.parent_id.clone()) {
+                            fail_ids.push(item.parent_id.clone());
+                            if fail_error.is_none() {
+                                fail_error = Some(err.to_string());
+                            }
                         }
                     }
                 }
@@ -432,6 +573,14 @@ impl TranslationCacheBackend for crate::Fullfold {
                     .collect()
             })
             .map_err(|e| e.to_string())
+    }
+
+    fn load_translation_records(
+        &self,
+        key: &TranslationKey,
+    ) -> Result<Vec<TranslationRecord>, String> {
+        use crate::api::Backend;
+        self.translation_load(key).map_err(|e| e.to_string())
     }
 
     fn save_translations(

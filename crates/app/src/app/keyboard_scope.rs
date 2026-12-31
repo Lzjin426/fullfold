@@ -128,6 +128,7 @@ impl AppView {
             close_guard_open: self.video.close_guard_open,
             pair_prompt_open: self.pair_prompt_modal_open(),
             recapture_open: !self.modal.recapture_queue.is_empty(),
+            update_dialog_open: self.updates.update_dialog.is_some(),
             settings_open: self.window_controls.settings_tab.is_some(),
             migration_dialog_open: self.migration.open,
             welcome_open: self.welcome.is_some(),

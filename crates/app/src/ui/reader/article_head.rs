@@ -44,6 +44,28 @@ pub(crate) fn article_meta_parts(
     (author, date, time)
 }
 
+/// 标题区三模式展示计划：`(主标题, 副标题译文)`。
+/// 原文模式绝不显示标题译文；双语主标题原文 + 副标题译文；仅译文主标题用译文（缺失时回退原文）。
+pub(crate) fn article_title_display_plan(
+    mode: fullfold_core::translate::TranslationMode,
+    title: &str,
+    title_translation: Option<&str>,
+) -> (String, Option<String>) {
+    use fullfold_core::translate::TranslationMode;
+    let translated = title_translation
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    match mode {
+        TranslationMode::Original => (title.to_string(), None),
+        TranslationMode::Bilingual => (title.to_string(), translated),
+        TranslationMode::TranslationOnly => (
+            translated.unwrap_or_else(|| title.to_string()),
+            None,
+        ),
+    }
+}
+
 /// 标题字号：随用户正文字号等比放大并收在 24–30px，长标题折行稳定。
 pub(crate) fn article_title_px(body_px: f32) -> f32 {
     (body_px * 1.9).clamp(24.0, 30.0).round()
@@ -238,7 +260,7 @@ impl AppView {
             .as_ref()
             .and_then(|c| c.markdown.clone())
             .unwrap_or_default();
-        let social_kind = social::detect_social_kind(item);
+        let social_kind = social::detect_social_kind_in(item, &md_for_head);
         let social_md = social_kind.map(|_| md_for_head.clone());
         let hide_dup_title = match (social_kind, social_md.as_deref()) {
             (Some(kind), Some(md)) => social::should_hide_social_title(item, kind, md),
@@ -263,6 +285,29 @@ impl AppView {
                 head_box = head_box.child(banner);
             }
         } else {
+            let tr_state = &self.translation.reader;
+            let same_clip = self
+                .clip_reader
+                .as_ref()
+                .is_some_and(|c| c.id == item.id);
+            let mode = if same_clip {
+                tr_state.mode
+            } else {
+                fullfold_core::translate::TranslationMode::Original
+            };
+            let title_tr = same_clip
+                .then(|| tr_state.title_translation())
+                .flatten()
+                .map(str::to_string)
+                .filter(|_| mode != fullfold_core::translate::TranslationMode::Original);
+            let title_failed = same_clip
+                && mode != fullfold_core::translate::TranslationMode::Original
+                && tr_state.title_failed.is_some();
+            let (primary_title, secondary_title) = article_title_display_plan(
+                mode,
+                &item.title,
+                title_tr.as_deref(),
+            );
             if !hide_dup_title {
                 head_box = head_box.child(
                     div()
@@ -271,25 +316,42 @@ impl AppView {
                         .line_height(relative(1.25))
                         .font_weight(FontWeight::BOLD)
                         .text_color(p.text)
-                        .child(item.title.clone()),
+                        .child(primary_title),
                 );
+                if let Some(secondary) = secondary_title {
+                    head_box = head_box.child(
+                        div()
+                            .w_full()
+                            .mt(px(2.))
+                            .text_size(px((article_title_px(font_size) * 0.62).clamp(15., 19.)))
+                            .line_height(relative(1.4))
+                            .font_weight(FontWeight::LIGHT)
+                            .text_color(p.text_secondary)
+                            .child(secondary),
+                    );
+                }
             }
-            let title_tr = self
-                .clip_reader
-                .as_ref()
-                .filter(|c| c.id == item.id)
-                .and_then(|_| self.translation.reader.title_translation())
-                .map(str::to_string);
-            if let Some(title_tr) = title_tr {
+            if title_failed {
+                let weak_head = weak.clone();
                 head_box = head_box.child(
                     div()
-                        .w_full()
+                        .id("rp:title-tr-retry")
                         .mt(px(2.))
-                        .text_size(px((article_title_px(font_size) * 0.62).clamp(15., 19.)))
+                        .text_size(px(11.5))
                         .line_height(relative(1.4))
-                        .font_weight(FontWeight::LIGHT)
                         .text_color(p.text_secondary)
-                        .child(title_tr),
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .child(crate::i18n::t("译题失败 · 重试"))
+                        .on_click(reader_head_listener(
+                            weak_head,
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.translation_retry_block(
+                                    fullfold_core::translate::TITLE_BLOCK_ID.to_string(),
+                                    cx,
+                                );
+                            },
+                        )),
                 );
             }
             if let Some(meta_row) = self.render_article_meta_row(item, p, weak.clone()) {
@@ -458,6 +520,13 @@ impl AppView {
                 .h(px(1.))
                 .bg(alpha_mul(p.divider, 0.55)),
         );
+
+        // 首屏头部（标题 / 作者区）真实高度探针：供目录先收紧间距、再按需下移避让。
+        if let Some(slot) = self.clip_reader.as_ref().map(|clip| clip.toc_head_h.clone()) {
+            head_box = head_box
+                .relative()
+                .child(super::toc::toc_height_probe(slot, weak.clone()));
+        }
 
         head_box
     }

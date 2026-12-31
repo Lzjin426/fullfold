@@ -712,3 +712,65 @@ fn theme_switch_fans_out_to_open_popouts_and_close_returns_main_root_focus() {
         "关闭还焦只还应用内根焦点，不请求宿主强制前台激活"
     );
 }
+
+#[test]
+fn recaptured_event_targets_same_clip_and_requests_reload() {
+    let current = doc("clip-x");
+    let (apply, updated) = apply_reader_sync_for_state(
+        "clip-x",
+        Some(&current),
+        PopoutSafeState::Alive,
+        &ReaderSyncEvent::Recaptured("clip-x".into()),
+    );
+    assert_eq!(apply.effect, SyncEffect::Recaptured);
+    assert_eq!(apply.safe, PopoutSafeState::Alive);
+    assert!(updated.is_some());
+
+    // 别的剪藏不受重抓广播影响。
+    let other = doc("clip-y");
+    let (apply, _) = apply_reader_sync_for_state(
+        "clip-y",
+        Some(&other),
+        PopoutSafeState::Alive,
+        &ReaderSyncEvent::Recaptured("clip-x".into()),
+    );
+    assert_eq!(apply.effect, SyncEffect::None);
+
+    // 主窗 + 独立窗并读同篇：广播只命中同篇窗口，且不改变安全态。
+    let mut hub = ReaderSyncHub::default();
+    let main = hub.open(Some(0), doc("clip-x"));
+    let popout = hub.open(None, doc("clip-x"));
+    let unrelated = hub.open(None, doc("clip-y"));
+    let affected = hub.broadcast(main, &ReaderSyncEvent::Recaptured("clip-x".into()));
+    assert_eq!(affected, vec![(popout, SyncEffect::Recaptured)]);
+    assert!(affected.iter().all(|(window, _)| *window != unrelated));
+    assert_eq!(hub.safe_state(popout), Some(PopoutSafeState::Alive));
+}
+
+#[test]
+fn recapture_wiring_invalidates_avatar_cache_for_current_and_popout_windows() {
+    let ws = app_source("app/window_state.rs");
+    assert!(ws.contains("pub(crate) fn release_reader_avatar_cache"));
+    assert!(ws.contains("cache.release(&Resource::Path(path.into()), window, cx)"));
+    assert!(ws.contains("pub(crate) fn refresh_recaptured_reader"));
+    assert!(ws.contains("self.release_reader_avatar_cache(window, cx)"));
+    assert!(ws.contains("self.bg.send(Job::ArticleFull(item_id.to_string()))"));
+    assert!(ws.contains("collect_reader_image_release_paths_with_avatars"));
+    assert!(ws.contains("queue_reader_image_releases_without_avatars"));
+
+    let dialog = app_source("ui/overlay/recapture_dialog.rs");
+    assert!(dialog.contains("self.refresh_recaptured_reader(&item_id, window, cx)"));
+    assert!(dialog.contains("ReaderSyncEvent::Recaptured(item_id)"));
+
+    let open = app_source("ui/reader_popout/open.rs");
+    assert!(open.contains("SyncEffect::Recaptured =>"));
+    assert!(open.contains("self.refresh_recaptured_reader(&clip_id, window, cx)"));
+
+    let loading = app_source("ui/reader/loading.rs");
+    assert!(loading.contains("same_item_refresh"));
+    assert!(loading.contains("queue_reader_image_releases_without_avatars()"));
+
+    let activity = app_source("app/messages_activity.rs");
+    assert!(activity.contains("refresh && duplicates > 0"));
+    assert!(activity.contains("refresh_recaptured_reader(id, window, cx)"));
+}

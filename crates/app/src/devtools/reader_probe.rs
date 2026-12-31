@@ -3,6 +3,7 @@
 //!
 //! 只读现有 UI 状态，不改变任何产品交互；所有输出写入 FULLFOLD_DEVTOOLS_STATE。
 
+use gpui_kit::component::scroll::ScrollbarHandle;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -401,6 +402,104 @@ pub(crate) fn notice_action_kind(action: &crate::ui::notifications::NoticeAction
         NoticeAction::RetryExternalTagBatch { .. } => "retry_external_tag_batch",
         NoticeAction::RetryFolderUndo { .. } => "retry_folder_undo",
     }
+}
+
+/// 更新状态与菜单检查待反馈标记（devtools 状态文件验收证据）。
+pub(crate) fn update_menu_json(app: &AppView) -> Value {
+    use crate::update::{self, State};
+    let status = match &app.updates.status {
+        State::Idle => json!({ "kind": "idle" }),
+        State::Checking => json!({ "kind": "checking" }),
+        State::Current => json!({ "kind": "current" }),
+        State::Available(offer) => json!({
+            "kind": "available",
+            "version": offer.version.as_str(),
+            "notes": offer.notes,
+            "asset": offer.asset.name.as_str(),
+            "size": offer.asset.size,
+        }),
+        State::Downloading { offer, received, total } => json!({
+            "kind": "downloading",
+            "version": offer.version.as_str(),
+            "received": received,
+            "total": total,
+        }),
+        State::Verifying { offer } => {
+            json!({ "kind": "verifying", "version": offer.version.as_str() })
+        }
+        State::Staged { version, .. } => json!({ "kind": "staged", "version": version.as_str() }),
+        State::Ready { version, .. } => json!({ "kind": "ready", "version": version.as_str() }),
+        State::Installing { version, .. } => {
+            json!({ "kind": "installing", "version": version.as_str() })
+        }
+        State::Restarting { version } => {
+            json!({ "kind": "restarting", "version": version.as_str() })
+        }
+        State::InstallFailed { version, message, .. } => json!({
+            "kind": "install_failed",
+            "version": version.as_str(),
+            "message": message.as_str(),
+        }),
+        State::Failed(message) => json!({ "kind": "failed", "message": message.as_str() }),
+    };
+    let dialog = app.updates.update_dialog.as_ref().map(|dialog| {
+        let blocks = dialog.model.notes.as_deref().unwrap_or(&[]);
+        let visual = match dialog.model.visual {
+            update::UpdateDialogVisual::Available => "available",
+            update::UpdateDialogVisual::Staged => "staged",
+            update::UpdateDialogVisual::Failed => "failed",
+        };
+        let action = match dialog.model.action {
+            update::UpdateDialogAction::DownloadUpdate => "download_update",
+            update::UpdateDialogAction::RetryCheck => "retry_check",
+            update::UpdateDialogAction::RestartUpdate => "restart_update",
+            update::UpdateDialogAction::OpenInstaller => "open_installer",
+            update::UpdateDialogAction::RetryInstall => "retry_install",
+        };
+        let focus = match dialog.focus {
+            crate::state::update::UpdateDialogFocus::Secondary => "secondary",
+            crate::state::update::UpdateDialogFocus::Primary => "primary",
+        };
+        let scroll = &dialog.scroll;
+        json!({
+            "open": true,
+            "title": dialog.model.title.as_str(),
+            "subtitle": dialog.model.subtitle.as_str(),
+            "visual": visual,
+            "primary_label": dialog.model.primary_label.as_str(),
+            "secondary_label": dialog.model.secondary_label.as_str(),
+            "action": action,
+            "focus": focus,
+            "message": dialog.model.message,
+            "hint": dialog.model.hint,
+            "notes_block_count": blocks.len(),
+            "notes_plain": update::release_notes_plain_text(blocks),
+            "return_focus": dialog.return_focus.is_some(),
+            "scroll_offset": scroll.offset().y.as_f32(),
+            "scroll_viewport_h": scroll.bounds().size.height.as_f32(),
+            "scroll_content_h": scroll.content_size().height.as_f32(),
+        })
+    });
+    #[cfg(feature = "devtools")]
+    let last_action = app.updates.dev_last_update_action;
+    #[cfg(not(feature = "devtools"))]
+    let last_action: Option<&'static str> = None;
+    #[cfg(feature = "devtools")]
+    let dialog_focused = app.updates.dev_dialog_focused;
+    #[cfg(not(feature = "devtools"))]
+    let dialog_focused = false;
+    #[cfg(feature = "devtools")]
+    let focus_restored = app.updates.dev_return_focus_restored;
+    #[cfg(not(feature = "devtools"))]
+    let focus_restored = false;
+    json!({
+        "status": status,
+        "menu_feedback_pending": app.updates.menu_feedback_pending,
+        "dialog": dialog,
+        "last_action": last_action,
+        "dialog_focused": dialog_focused,
+        "focus_restored": focus_restored,
+    })
 }
 
 #[cfg(test)]

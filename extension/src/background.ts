@@ -1524,10 +1524,17 @@ async function handleInlineCaptureMessage(
   if (typeof tabId !== 'number' || !isCapturablePage(pageUrl)) {
     return { ok: false, outcome: 'failed', message: t('当前页面不支持剪藏') };
   }
-  const site = detectInlineSite(pageUrl);
-  if (!site || site !== msg.site || !isInlineKindForSite(msg.kind, msg.site)) {
+  const detectedSite = detectInlineSite(pageUrl);
+  const customSubstack =
+    !detectedSite && msg.site === 'substack' && /^https?:\/\//i.test(pageUrl);
+  if (
+    (!detectedSite && !customSubstack) ||
+    (detectedSite && detectedSite !== msg.site) ||
+    !isInlineKindForSite(msg.kind, msg.site)
+  ) {
     return { ok: false, outcome: 'failed', message: t('当前页面不支持剪藏') };
   }
+  const site = detectedSite ?? msg.site;
   if (typeof msg.token !== 'string' || !INLINE_TOKEN_RE.test(msg.token)) {
     return { ok: false, outcome: 'failed', message: t('页面内容已变化，请刷新页面后重试。') };
   }
@@ -1553,7 +1560,13 @@ async function handleInlineCaptureMessage(
                 ? t('已登记 B 站视频信息')
                 : site === 'wechat'
                   ? t('已保存公众号文章')
-                  : t('已保存知乎内容');
+                  : site === 'jike'
+                    ? t('已保存即刻帖子')
+                    : site === 'telegram'
+                      ? t('已保存 Telegram 消息')
+                      : site === 'substack'
+                        ? t('已保存 Substack 文章')
+                        : t('已保存知乎内容');
   const inline = {
     site,
     kind: msg.kind,

@@ -8,6 +8,9 @@ import { t } from './i18n';
 import { unsplashPageKind } from './sites/unsplashUrl';
 import { githubPageKind } from './sites/githubUrl';
 import { isWechatUrl } from './sites/wechatUrl';
+import { isJikePostUrl } from './sites/jikeDetect';
+import { isTelegramPublicMessageUrl } from './sites/telegramDetect';
+import { isSubstackCustomDomainArticle, isSubstackHostPostUrl } from './sites/substackDetect';
 
 export type InlineSite =
   | 'x'
@@ -17,7 +20,10 @@ export type InlineSite =
   | 'pinterest'
   | 'bilibili'
   | 'wechat'
-  | 'zhihu';
+  | 'zhihu'
+  | 'jike'
+  | 'telegram'
+  | 'substack';
 export type InlineCaptureKind =
   | 'x-tweet'
   | 'unsplash-photo'
@@ -31,7 +37,11 @@ export type InlineCaptureKind =
   | 'pinterest-card'
   | 'bili-video'
   | 'wechat-article'
-  | 'zhihu-article';
+  | 'zhihu-article'
+  | 'jike-post'
+  | 'jike-article'
+  | 'telegram-post'
+  | 'substack-article';
 export type InlineButtonVariant =
   | 'x-action'
   | 'corner'
@@ -61,6 +71,9 @@ export const INLINE_SITE_ORDER: readonly InlineSite[] = [
   'bilibili',
   'wechat',
   'zhihu',
+  'jike',
+  'telegram',
+  'substack',
 ];
 
 export function inlineSiteOfKind(kind: InlineCaptureKind): InlineSite {
@@ -71,6 +84,9 @@ export function inlineSiteOfKind(kind: InlineCaptureKind): InlineSite {
   if (kind === 'bili-video') return 'bilibili';
   if (kind === 'wechat-article') return 'wechat';
   if (kind === 'zhihu-article') return 'zhihu';
+  if (kind === 'jike-post' || kind === 'jike-article') return 'jike';
+  if (kind === 'telegram-post') return 'telegram';
+  if (kind === 'substack-article') return 'substack';
   return 'xiaohongshu';
 }
 
@@ -86,6 +102,7 @@ export function inlineVariantFor(site: InlineSite, kind: InlineCaptureKind): Inl
   if (site === 'bilibili') return 'bili-action';
   if (site === 'wechat') return 'wechat-meta';
   if (site === 'zhihu') return 'zhihu-action';
+  if (site === 'jike' || site === 'telegram' || site === 'substack') return 'x-action';
   return kind === 'xhs-card' ? 'corner' : 'xhs-toolbar';
 }
 
@@ -109,8 +126,11 @@ function isBilibiliVideoUrl(u: URL): boolean {
   );
 }
 
-/** 全站 URL 识别（与站点适配器同口径，但保持 content script 轻量无需引入提取模块）。 */
-export function detectInlineSite(url: string): InlineSite | null {
+/**
+ * 全站 URL 识别（与站点适配器同口径，但保持 content script 轻量无需引入提取模块）。
+ * 传入 doc 时额外识别 Substack 自定义域名（文章结构 + 平台资源特征）。
+ */
+export function detectInlineSite(url: string, doc?: Document): InlineSite | null {
   try {
     const u = new URL(url);
     if (isXHost(u.hostname)) return 'x';
@@ -123,9 +143,13 @@ export function detectInlineSite(url: string): InlineSite | null {
     if (isBilibiliVideoUrl(u)) return 'bilibili';
     if (isWechatUrl(url)) return 'wechat';
     if (isZhihuInlineContentUrl(u)) return 'zhihu';
+    if (isJikePostUrl(url)) return 'jike';
+    if (isTelegramPublicMessageUrl(url)) return 'telegram';
+    if (isSubstackHostPostUrl(url)) return 'substack';
   } catch {
     // 非法 URL 不属于任何站点。
   }
+  if (doc && isSubstackCustomDomainArticle(doc, url)) return 'substack';
   return null;
 }
 

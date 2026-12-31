@@ -2931,5 +2931,169 @@
     "duplicateImageNotApplied": {
         "message": "These images are already in your library; the selected changes were not applied.",
         "description": "Duplicate image meta not applied"
+    },
+    "jikeLabel": {
+        "message": "Jike",
+        "description": "Third batch site adaptation"
+    },
+    "jikeSnapshotFailed": {
+        "message": "[fullfold] Failed to generate Jike snapshot, saved clean reading only: {0}",
+        "description": "Third batch site adaptation"
+    },
+    "jikeNotJikePage": {
+        "message": "This is not a recognized Jike page.",
+        "description": "Third batch site adaptation"
+    },
+    "jikeLoginRestricted": {
+        "message": "This is a Jike login page. Open a public share page before clipping.",
+        "description": "Third batch site adaptation"
+    },
+    "jikePostNotReady": {
+        "message": "No public Jike post was found yet. Wait for the page to finish loading and try again.",
+        "description": "Third batch site adaptation"
+    },
+    "jikeRecognized": {
+        "message": "Recognized: Jike",
+        "description": "Third batch site adaptation"
+    },
+    "jikeRecognizedPost": {
+        "message": "Recognized: public Jike post",
+        "description": "Third batch site adaptation"
+    },
+    "jikeRecognizedArticle": {
+        "message": "Recognized: Jike long post",
+        "description": "Third batch site adaptation"
+    },
+    "jikeProbeDescription": {
+        "message": "Saves the author, body, images and circle topics without page navigation or recommendations.",
+        "description": "Third batch site adaptation"
+    },
+    "jikeSnapshotFootnote": {
+        "message": "Clipped from the public share page only; reactions and recommendations are omitted.",
+        "description": "Third batch site adaptation"
+    },
+    "jikeSaveLabel": {
+        "message": "Save Jike post",
+        "description": "Third batch site adaptation"
+    },
+    "jikeSavedLabel": {
+        "message": "Saved Jike post",
+        "description": "Third batch site adaptation"
+    },
+    "telegramSnapshotFailed": {
+        "message": "[fullfold] Failed to generate Telegram snapshot, saved clean reading only: {0}",
+        "description": "Third batch site adaptation"
+    },
+    "telegramNotTelegramPage": {
+        "message": "This is not a recognized Telegram page.",
+        "description": "Third batch site adaptation"
+    },
+    "telegramShellRestricted": {
+        "message": "This is a Telegram app-launch page and is not saved. Use a public post embed link or the in-page button on a channel preview.",
+        "description": "Third batch site adaptation"
+    },
+    "telegramPreviewGuidance": {
+        "message": "On a channel preview, use the in-page save button on a specific message to save only that message.",
+        "description": "Third batch site adaptation"
+    },
+    "telegramMessageMissing": {
+        "message": "No saveable public Telegram message was found. Refresh the page and try again.",
+        "description": "Third batch site adaptation"
+    },
+    "telegramRecognized": {
+        "message": "Recognized: Telegram",
+        "description": "Third batch site adaptation"
+    },
+    "telegramRecognizedShell": {
+        "message": "Recognized: Telegram app-launch page",
+        "description": "Third batch site adaptation"
+    },
+    "telegramRecognizedPreview": {
+        "message": "Recognized: Telegram channel preview",
+        "description": "Third batch site adaptation"
+    },
+    "telegramRecognizedSingle": {
+        "message": "Recognized: public Telegram post",
+        "description": "Third batch site adaptation"
+    },
+    "telegramProbeDescription": {
+        "message": "Saves only this public message with channel, time, text, media and links; chat lists and recommended channels are omitted.",
+        "description": "Third batch site adaptation"
+    },
+    "telegramSnapshotFootnote": {
+        "message": "Only this public message is saved; chat lists and recommended channels are omitted.",
+        "description": "Third batch site adaptation"
+    },
+    "telegramViewVideo": {
+        "message": "View original video",
+        "description": "Third batch site adaptation"
+    },
+    "telegramViewMedia": {
+        "message": "View original media",
+        "description": "Third batch site adaptation"
+    },
+    "telegramVideoCover": {
+        "message": "Video cover {0}",
+        "description": "Third batch site adaptation"
+    },
+    "telegramLinkPreview": {
+        "message": "Link preview",
+        "description": "Third batch site adaptation"
+    },
+    "telegramReply": {
+        "message": "Reply",
+        "description": "Third batch site adaptation"
+    },
+    "telegramSaveLabel": {
+        "message": "Save Telegram message",
+        "description": "Third batch site adaptation"
+    },
+    "telegramSavedLabel": {
+        "message": "Saved Telegram message",
+        "description": "Third batch site adaptation"
+    },
+    "substackRestricted": {
+        "message": "Paywalled or subscriber-only content is not saved. Open a public article and try again.",
+        "description": "Third batch site adaptation"
+    },
+    "substackNotPublicPost": {
+        "message": "This is not a recognized public Substack article.",
+        "description": "Third batch site adaptation"
+    },
+    "substackRecognized": {
+        "message": "Recognized: Substack",
+        "description": "Third batch site adaptation"
+    },
+    "substackSaveLabel": {
+        "message": "Save Substack article",
+        "description": "Third batch site adaptation"
+    },
+    "substackSavedLabel": {
+        "message": "Saved Substack article",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleJikeLabel": {
+        "message": "Jike posts & long posts",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleJikeAria": {
+        "message": "Show the one-click clip button on public Jike posts and long posts",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleTelegramLabel": {
+        "message": "Telegram public messages",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleTelegramAria": {
+        "message": "Show the one-click clip button on Telegram public channel previews and posts",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleSubstackLabel": {
+        "message": "Substack articles",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleSubstackAria": {
+        "message": "Show the one-click clip button on public Substack articles",
+        "description": "Third batch site adaptation"
     }
 }

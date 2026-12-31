@@ -1,7 +1,6 @@
 //! 网页剪藏模式第三栏：常驻沉浸阅读器 + 划词高亮与批注 + 底部快捷归类栏 + 网页单图预览。
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::{cell::Cell, collections::HashMap, path::PathBuf, rc::Rc};
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
@@ -66,6 +65,13 @@ pub(crate) struct TocEntry {
 /// TextView 的虚拟列表一个顶层节点一行，`block_ix` 才能直接与
 /// `ListState::logical_scroll_top` 对应。
 fn extract_toc(markdown: &str) -> Vec<TocEntry> {
+    extract_toc_with_spans(markdown).0
+}
+
+/// 单次 mdast 解析同时产出目录与顶层块字节区间（展示层滚动锚/目录共用，避免重复全量解析）。
+pub(crate) fn extract_toc_with_spans(
+    markdown: &str,
+) -> (Vec<TocEntry>, Vec<std::ops::Range<usize>>) {
     use gpui_kit::component::text::markdown_ast::Node;
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_text = true;
@@ -76,10 +82,20 @@ fn extract_toc(markdown: &str) -> Vec<TocEntry> {
     .ok()
     .and_then(|result| result.ok());
     let Some(Node::Root(root)) = parsed else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut out = Vec::new();
+    let mut spans = Vec::with_capacity(root.children.len());
     for (ix, node) in root.children.iter().enumerate() {
+        let span = node
+            .position()
+            .map(|p| {
+                let start = p.start.offset.min(markdown.len());
+                let end = p.end.offset.min(markdown.len());
+                start..end.max(start)
+            })
+            .unwrap_or(0..0);
+        spans.push(span);
         let Node::Heading(heading) = node else {
             continue;
         };
@@ -99,7 +115,7 @@ fn extract_toc(markdown: &str) -> Vec<TocEntry> {
             block_ix: ix,
         });
     }
-    out
+    (out, spans)
 }
 
 fn heading_text(nodes: &[gpui_kit::component::text::markdown_ast::Node]) -> String {
@@ -120,13 +136,6 @@ fn heading_text(nodes: &[gpui_kit::component::text::markdown_ast::Node]) -> Stri
         }
     }
     out
-}
-
-/// 目录刻度条布局：间距随标题数收缩（上限 10px），整列高度绝不超过阅读区预算。
-fn toc_tick_layout(count: usize, max_rail_h: f32) -> (f32, f32) {
-    let count = count.max(1);
-    let slot = (max_rail_h / count as f32).min(10.0);
-    (slot, slot * count as f32)
 }
 
 /// 正文列左右内边距：滚动条由 TextView 内建、贴自身右缘绘制，滚动视口必须拉满
@@ -276,6 +285,14 @@ pub(crate) struct ClipReaderState {
     pub toc_close_gen: u64,
     /// 指针已移出、等待延迟收起；期间卡片保持展开且可重新进入取消。
     pub toc_close_pending: bool,
+    /// 阅读视口实测高度（工具栏下方、底栏上方）；0 表示尚未测量。
+    pub toc_body_h: Rc<Cell<f32>>,
+    /// 首屏标题/作者区实测高度；0 表示尚未测量或该正文无头部。
+    pub toc_head_h: Rc<Cell<f32>>,
+    /// 目录卡内部独立滚动句柄；长目录展开时只滚自身、不带动正文。
+    pub toc_scroll: gpui_kit::ScrollHandle,
+    /// 上次自动滚到可见的当前章节下标；避免逐帧覆盖用户手动滚目录。
+    pub toc_scroll_anchor: Option<usize>,
     /// 当前展开内联八色板的标注 ID（仅按需展开，不再常驻八色点）。
     pub anno_palette_id: Option<String>,
     /// 打开后要定位并滚到的搜索词（来自 Ctrl+K 正文命中 / 就地搜索）；
@@ -524,6 +541,10 @@ impl ClipReaderState {
             toc_anim: crate::motion::Tween::new(0.0),
             toc_close_gen: 0,
             toc_close_pending: false,
+            toc_body_h: Rc::new(Cell::new(0.0)),
+            toc_head_h: Rc::new(Cell::new(0.0)),
+            toc_scroll: gpui_kit::ScrollHandle::new(),
+            toc_scroll_anchor: None,
             anno_palette_id: None,
             pending_find: None,
             pending_highlight: None,
@@ -569,28 +590,28 @@ impl ClipReaderState {
 }
 
 mod logic;
+mod indent_map;
 use logic::*;
 pub(crate) mod translation_blocks;
+mod translation_render;
 pub(crate) mod translation;
 pub(crate) mod selection_translate;
 mod template;
 pub(crate) use template::TemplateViewState;
-mod find;
+mod find; use find::*;
 pub(crate) mod image_focus;
-use find::*;
 pub(crate) use logic::{
-    is_reader_top_tip_key, preferred_reader_image, resolve_reader_font,
+    current_reader_font_family, is_reader_top_tip_key, preferred_reader_image, resolve_reader_font,
     should_hide_duplicate_title, strip_render_indent, visible_reader_tools, IndentMap,
     READER_FONT_PRESETS,
 };
-mod image_corners;
-pub(crate) use image_corners::*;
+
+mod image_corners; pub(crate) use image_corners::*;
 mod image_resize;
 pub(crate) mod hidden_blocks;
-mod reader_style;
-mod source_info;
+mod reader_style; mod source_info;
 mod reader_typography;
-mod article_head;
+pub(crate) mod article_head;
 pub(crate) mod head_block;
 use image_resize::{ImageWidthDrag, ImageWidthHint};
 pub(crate) use image_resize::CenteredImagePlugin;
@@ -615,9 +636,7 @@ pub(crate) fn reader_image_click_handler(
 
 /// 阅读分段「纯净 / 快照」与侧栏空间切换共用 `widgets::seg_slide_thumb`
 /// （瓷片底 + 细描边 + 滑块阴影 + 百分比定位），材质只认 seg_thumb token。
-mod loading;
-mod layout;
-mod highlights;
+mod loading; mod layout; mod highlights;
 pub(crate) mod header_layout;
 mod toolbar;
 mod pane;

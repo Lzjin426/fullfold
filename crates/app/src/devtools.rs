@@ -541,8 +541,16 @@ pub(crate) fn apply_after_list(
                 }
             }
             "emptytrash" | "empty-trash" => app.open_confirm_empty_trash_dialog(cx),
-            _ => {}
+            other => {
+                commands_matrix::apply_dialog_spec(app, other, cx);
+            }
         }
+        cx.notify();
+    }
+
+    // 设置内嵌套清空回收站确认（仅自动化验证设置层与二次确认逐层退出）。
+    if value(&spec, "storage_confirm").as_deref().map(truthy) == Some(true) {
+        app.open_storage_empty_trash_confirm(cx);
         cx.notify();
     }
 
@@ -729,12 +737,16 @@ mod commands_video;
 mod clipboard_prompt;
 mod context_name;
 mod eagle_dev;
+mod links;
+pub(crate) use links::{intercept_open_url, last_opened_url};
 mod matrix_probe;
 pub(crate) mod popout_probe; pub(crate) mod reader_probe; mod rw_probe; mod state_quiet;
 mod rects;
 mod search_extra;
-mod state;
-mod state_video;
+mod state; mod state_video;
+#[cfg(feature = "devtools")]
+mod update_demo;
+pub(crate) use update_demo::{demo_update_state, demo_update_state_for_scene};
 use commands::apply_command;
 pub(crate) use rects::{
     RectSlots, content_width_probe, drag_ghost_probe, drag_ghost_slot, forget_named_rects_prefix,

@@ -99,13 +99,18 @@ pub(crate) fn export_ribbon_tooltip<'a>(
 const RIBBON_TILE: f32 = 36.0;
 
 /// 选中态仅改变绘制层级，避免切换目标时图标和标签左右跳动。
-pub(crate) fn export_ribbon_layout(expanded: bool) -> (f32, [f32; 3]) {
+pub(crate) fn export_ribbon_layout(expanded: bool) -> (f32, [f32; 4]) {
     let step = if expanded {
         RIBBON_TILE + 7.0
     } else {
         RIBBON_TILE * 0.75
     };
-    (RIBBON_TILE + 2.0 * step, [0.0, step, 2.0 * step])
+    let count = ExportTarget::ALL.len() as f32;
+    let mut xs = [0.0f32; 4];
+    for (i, x) in xs.iter_mut().enumerate() {
+        *x = i as f32 * step;
+    }
+    (RIBBON_TILE + (count - 1.0) * step, xs)
 }
 
 impl QuietExportDialog {
@@ -141,13 +146,13 @@ pub(crate) struct QuietExportDialog {
     pub obsidian: ObsidianExportState,
     /// 「自选文件夹」目标选中的本机目录（仅存弹窗生命周期内，不改核心配置格式）。
     pub folder_dir: Option<PathBuf>,
-    /// 各导出目标独立标题草稿，切换 Quiet / Obsidian / 文件夹互不串扰。
-    pub target_titles: [String; 3],
+    /// 各导出目标独立标题草稿，切换 Quiet / Obsidian / 文件夹 / PDF 互不串扰。
+    pub target_titles: [String; 4],
     /// 顶部三图标目标轨是否悬停展开；选中后立即锁定收回，移出轨后解锁。
     pub target_ribbon_open: bool,
     pub target_ribbon_locked: bool,
-    /// 三枚导出目标图标各自的连续显示 X 坐标（支持快速折返与切换目标时 215ms FLIP 连续换位）。
-    pub target_ribbon_x: [crate::motion::Tween; 3],
+    /// 四枚导出目标图标各自的连续显示 X 坐标（支持快速折返与切换目标时 215ms FLIP 连续换位）。
+    pub target_ribbon_x: [crate::motion::Tween; 4],
     /// 目标轨容器连续显示宽度。
     pub target_ribbon_w: crate::motion::Tween,
     /// 移出后 140ms 延迟收回的取消代次（重新悬停或点击即递增作废旧定时器）。
@@ -500,6 +505,7 @@ mod relink;
 mod targets;
 mod theme;
 pub(crate) use obsidian::{ExportTarget, ObsidianExportState};
+mod pdf;
 pub(crate) use theme::ExportStyle;
 pub(crate) use theme::note_brand_colors;
 

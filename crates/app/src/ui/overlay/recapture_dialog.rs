@@ -120,6 +120,7 @@ impl AppView {
         item_id: crate::api::ItemId,
         choice: RecaptureChoice,
         result: std::result::Result<crate::api::CaptureReport, String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let current = self.current_recapture_library_stamp();
@@ -143,10 +144,15 @@ impl AppView {
                 self.refresh_stats();
                 self.request_query(false);
                 self.refresh_clip_images_if_active(cx);
-                if choice == RecaptureChoice::Overwrite
-                    && self.clip_reader.as_ref().is_some_and(|c| c.id == item_id)
-                {
-                    self.bg.send(Job::ArticleFull(item_id));
+                if choice == RecaptureChoice::Overwrite {
+                    // 覆盖已提交到磁盘：先定向释放本窗口头像缓存并重拉正文，
+                    // 再广播给全部存活独立窗，让当前窗口与 popout 都立即显示新头像。
+                    self.refresh_recaptured_reader(&item_id, window, cx);
+                    self.broadcast_reader_event(
+                        crate::ui::reader_popout::ReaderSyncEvent::Recaptured(item_id),
+                        None,
+                        cx,
+                    );
                 }
             }
             Err(err) => self.show_notice(format!("重新抓取未能应用：{err}")),

@@ -779,10 +779,12 @@ impl Worker {
                 let _ = self.tx.send(Msg::QuietVersionContent { id, file, result });
             }
             #[cfg(not(target_family = "wasm"))]
-            job @ (Job::ObsidianExport { .. }
+            job @ (Job::PdfExport { .. }
+            | Job::ObsidianExport { .. }
             | Job::ObsidianLoadFolders { .. }
             | Job::ObsidianCreateFolder { .. }) => {
-                super::obsidian_export::run_job(self.backend.as_ref(), &self.tx, job);
+                if matches!(job, Job::PdfExport { .. }) { super::pdf_export::run_job(self.backend.as_ref(), &self.tx, job); }
+                else { super::obsidian_export::run_job(self.backend.as_ref(), &self.tx, job); }
             }
             #[cfg(not(target_family = "wasm"))]
             Job::QuietExport { id, dest, target_lang } => {
@@ -791,5 +793,4 @@ impl Worker {
             _ => unreachable!("job dispatched to wrong worker"),
         }
     }
-
 }

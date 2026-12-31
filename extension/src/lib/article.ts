@@ -58,7 +58,7 @@ import { buildSnapshotDocument } from './snapshot';
 import { warmPageForSnapshot } from './snapshotSweep';
 import { extractArticleMeta, mergeArticleMeta, type ArticleMeta } from './articleMeta';
 import { applyArticleMeta, enhanceSnapshotHtml } from './articleMetaFormat';
-import { findAdapter } from './sites/registry';
+import { findAdapterForDocument } from './sites/registry';
 import { hasPendingZhihuMath } from './sites/zhihu';
 import {
   X_MAX_THREAD,
@@ -939,7 +939,7 @@ export async function extractArticleFromLiveDocumentAsync(
 ): Promise<ArticleExtraction> {
   const pageUrl = win.location?.href || liveDoc.URL || '';
   if (isBlockedChallengePage(liveDoc)) return { ok: false, error: blockedChallengeError() };
-  const siteAdapter = findAdapter(pageUrl);
+  const siteAdapter = findAdapterForDocument(pageUrl, liveDoc);
   if (siteAdapter && siteAdapter.id !== 'x') {
     // 只有会生成整页快照的公众号长文需要扫页；图片帖/Unsplash/小红书/B 站不扫。
     const probe = siteAdapter.probe(liveDoc, pageUrl, options.siteMainWorld ?? null);

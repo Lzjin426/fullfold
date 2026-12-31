@@ -311,6 +311,9 @@ const els = {
   inlineSaveBilibiliToggle: el<HTMLButtonElement>('inline-save-bilibili-toggle'),
   inlineSaveWechatToggle: el<HTMLButtonElement>('inline-save-wechat-toggle'),
   inlineSaveZhihuToggle: el<HTMLButtonElement>('inline-save-zhihu-toggle'),
+  inlineSaveJikeToggle: el<HTMLButtonElement>('inline-save-jike-toggle'),
+  inlineSaveTelegramToggle: el<HTMLButtonElement>('inline-save-telegram-toggle'),
+  inlineSaveSubstackToggle: el<HTMLButtonElement>('inline-save-substack-toggle'),
   destName: el<HTMLSpanElement>('dest-name'),
   closePopupBtn: el<HTMLButtonElement>('close-popup-btn'),
   articleView: el<HTMLDivElement>('article-view'),
@@ -1098,6 +1101,9 @@ function articleLabel(): string {
   if (site.siteId === 'wechat') {
     return site.pageKind === 'picture' ? t('保存公众号图片帖') : t('保存公众号文章');
   }
+  if (site.siteId === 'jike') return t('保存即刻帖子');
+  if (site.siteId === 'telegram') return t('保存 Telegram 消息');
+  if (site.siteId === 'substack') return t('保存 Substack 文章');
   return t('保存文章');
 }
 
@@ -1264,6 +1270,9 @@ function updateControls(): void {
   );
   syncInlineSwitch(els.inlineSaveWechatToggle, state.inlineSettings.sites.wechat, inlineSiteLocked);
   syncInlineSwitch(els.inlineSaveZhihuToggle, state.inlineSettings.sites.zhihu, inlineSiteLocked);
+  syncInlineSwitch(els.inlineSaveJikeToggle, state.inlineSettings.sites.jike, inlineSiteLocked);
+  syncInlineSwitch(els.inlineSaveTelegramToggle, state.inlineSettings.sites.telegram, inlineSiteLocked);
+  syncInlineSwitch(els.inlineSaveSubstackToggle, state.inlineSettings.sites.substack, inlineSiteLocked);
 
   // 唯一主操作按钮：按真实连接态切换语义与真实可用的动作。
   // 普通离线（not_running）仍可保存进离线队列；连接出错（error）则变成「重新检测」。
@@ -2575,6 +2584,9 @@ function siteSavedLabel(): string {
   if (site?.siteId === 'wechat') {
     return site.pageKind === 'picture' ? t('已保存公众号图片帖') : t('已保存公众号文章');
   }
+  if (site?.siteId === 'jike') return t('已保存即刻帖子');
+  if (site?.siteId === 'telegram') return t('已保存 Telegram 消息');
+  if (site?.siteId === 'substack') return t('已保存 Substack 文章');
   return t('已保存文章');
 }
 
@@ -2797,6 +2809,9 @@ function bindEvents(): void {
   els.inlineSaveBilibiliToggle.addEventListener('click', () => toggleInlineSite('bilibili'));
   els.inlineSaveWechatToggle.addEventListener('click', () => toggleInlineSite('wechat'));
   els.inlineSaveZhihuToggle.addEventListener('click', () => toggleInlineSite('zhihu'));
+  els.inlineSaveJikeToggle.addEventListener('click', () => toggleInlineSite('jike'));
+  els.inlineSaveTelegramToggle.addEventListener('click', () => toggleInlineSite('telegram'));
+  els.inlineSaveSubstackToggle.addEventListener('click', () => toggleInlineSite('substack'));
   els.saveArticleBtn.addEventListener('click', () => {
     if (state.conn === 'error') void recheck();
     else if (state.conn === 'unpaired') {

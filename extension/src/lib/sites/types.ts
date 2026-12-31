@@ -24,6 +24,8 @@ export type SiteId =
   | 'nature'
   | 'wikipedia'
   | 'mdn'
+  | 'jike'
+  | 'telegram'
   | 'substack'
   | 'medium'
   | 'twentyfirst';

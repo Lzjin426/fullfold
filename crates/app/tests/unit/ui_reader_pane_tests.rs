@@ -103,6 +103,50 @@ pub(super) fn bare_item(id: &str) -> Item {
 }
 
 #[::core::prelude::v1::test]
+fn reader_pane_has_no_switch_progress_bar() {
+    // 事项 301：切换剪藏时直接去掉阅读栏顶栏下方 2px 蓝色进度线。
+    // 单测环境没有 GPUI 渲染树探针，沿用仓内源码结构守卫：锁定该节点不再出现在
+    // render_reader_pane，并保留 loading 字段的首屏/切换语义与其余蓝色元素。
+    let pane = include_str!("../../src/ui/reader/pane.rs");
+    let loading = include_str!("../../src/ui/reader/loading.rs");
+
+    assert!(
+        !pane.contains("if loading && item_opt.is_some()"),
+        "loading=true 且已有上一篇 item 时不得再渲染切换进度线"
+    );
+    assert!(
+        !pane.contains(".top(px(header_layout::READER_HEADER_H))"),
+        "阅读栏不得在顶栏 52px 下沿挂任何绝对定位横条"
+    );
+    assert!(
+        !pane.contains(".h(px(2.))"),
+        "2px 进度线样式必须移除"
+    );
+    // 保留首屏无内容时的载入态与 loading 状态机，避免误删成「切文章不再加载」。
+    assert!(pane.contains("if loading && item_opt.is_none()"));
+    assert!(pane.contains("crate::i18n::t(\"正在载入内容…\")"));
+    // 顶栏 52px 高度与底线保持不变，仅移除下方进度线。
+    assert!(pane.contains(".h(px(header_layout::READER_HEADER_H))"));
+    assert!(pane.contains(".border_b_1()"));
+    assert!(loading.contains("clip.loading = true;"));
+    assert!(loading.contains("clip.loading = false;"));
+    assert!(
+        loading.contains("if self.clip_reader.as_ref().is_some_and(|c| c.id == id)"),
+        "点当前同一条仍必须提前返回，不重载"
+    );
+
+    // 非目标蓝色元素保持原样：卡片选中蓝边、视频下载进度线、导入进度线。
+    let tiles = include_str!("../../src/ui/content/tiles.rs");
+    assert!(tiles.contains(".border_2().border_color(p.accent)"));
+    let rows = include_str!("../../src/ui/content/rows.rs");
+    assert!(rows.contains(".w(relative(percent as f32 / 100.0))"));
+    assert!(rows.contains(".bottom_0()\n                            .h(px(2.))"));
+    let workspace = include_str!("../../src/ui/content/workspace.rs");
+    assert!(workspace.contains(".h(px(2.5))"));
+    assert!(workspace.contains("self.interaction.import.as_ref().map(|im|"));
+}
+
+#[::core::prelude::v1::test]
 fn patch_target_is_the_rendered_item_during_transition() {
     // 切条目过渡期：clip.id 已排队指向新条目 B，屏幕上仍是旧条目 A。
     // 高亮/批注/标签等基于 item 数据的写回必须落在 A 上，不能拿 clip.id 错写 B。
@@ -595,27 +639,27 @@ fn toc_extracts_h1_h2_h3_with_block_indices_and_plain_titles() {
 #[::core::prelude::v1::test]
 fn toc_tick_layout_never_exceeds_the_rail_budget() {
     // 少量标题：按 10px 上限排布。
-    let (slot, rail) = toc_tick_layout(10, 460.0);
+    let (slot, rail) = super::toc::toc_tick_layout(10, 460.0);
     assert_eq!(slot, 10.0);
     assert!((rail - 100.0).abs() < 0.01);
     // 中等数量：压缩到刚好铺满预算。
-    let (slot, rail) = toc_tick_layout(100, 460.0);
+    let (slot, rail) = super::toc::toc_tick_layout(100, 460.0);
     assert!((slot - 4.6).abs() < 0.01, "{slot}");
     assert!((rail - 460.0).abs() < 0.01, "{rail}");
     // 超多标题：间距继续收缩，绝不再因 4px 下限溢出阅读区。
     for count in [1, 50, 115, 116, 200, 500, 2000] {
-        let (_, rail) = toc_tick_layout(count, 460.0);
+        let (_, rail) = super::toc::toc_tick_layout(count, 460.0);
         assert!(rail <= 460.0 + 0.01, "count={count} rail={rail}");
     }
     // 空目录按 1 条计算，不除零（实际渲染在空目录时直接不展示刻度条）。
-    let (slot, rail) = toc_tick_layout(0, 300.0);
+    let (slot, rail) = super::toc::toc_tick_layout(0, 300.0);
     assert_eq!(slot, 10.0);
     assert!((rail - 10.0).abs() < 0.01);
 }
 
 #[::core::prelude::v1::test]
 fn toc_rail_hit_height_keeps_sparse_headings_comfortable_and_ticks_inside_gutter() {
-    let (slot, visual) = toc_tick_layout(2, 460.0);
+    let (slot, visual) = super::toc::toc_tick_layout(2, 460.0);
     assert_eq!(slot, 10.0);
     assert!((visual - 20.0).abs() < 0.01);
     assert_eq!(
@@ -629,7 +673,7 @@ fn toc_rail_hit_height_keeps_sparse_headings_comfortable_and_ticks_inside_gutter
         super::toc::TOC_RAIL_MIN_HIT_H
     );
     for count in [100, 2000] {
-        let (_, rail) = toc_tick_layout(count, 460.0);
+        let (_, rail) = super::toc::toc_tick_layout(count, 460.0);
         let hit = super::toc::toc_rail_hit_height(count, 460.0);
         assert!(hit >= rail && hit <= 460.0 + 0.01, "count={count} hit={hit}");
     }
@@ -648,8 +692,10 @@ fn toc_hover_expands_smoothly_cancels_delayed_close_and_honors_reduce_motion() {
     let t0 = web_time::Instant::now();
     let mut clip = ClipReaderState::loading("cap_toc_anim".into());
     assert!(!clip.toc_open());
+    clip.toc_scroll_anchor = Some(5);
     clip.toc_enter(false, t0);
     assert!(clip.toc_open() && clip.toc_hovered);
+    assert_eq!(clip.toc_scroll_anchor, None, "每次展开重新定位当前章节");
     assert!(clip.toc_progress(false, t0) < 0.05, "展开从 0 平滑起跑");
     let done = t0 + std::time::Duration::from_millis(220);
     assert!(clip.toc_progress(false, done) > 0.99);
@@ -726,20 +772,166 @@ fn toc_hover_stays_hovered_through_rapid_reentry_and_closes_only_after_final_lea
 }
 
 #[::core::prelude::v1::test]
-fn toc_zone_bounds_expand_as_superset_without_widening_collapsed_rail() {
-    for (card_w, card_h, rail_hit_h) in [
-        (168.0, 42.0, 64.0),
-        (168.0, 250.0, 64.0),
-        (240.0, 72.0, 64.0),
-        (240.0, 460.0, 460.0),
+fn toc_f_anchor_matches_selected_final_positions_for_three_windows() {
+    // 真实 Windows 隔离窗（scale=1.0）的 body/头部布局高度：常规窗 body=750、
+    // 长标题头 213 / 短标题头 141；短窗 body=570、长标题头 249。
+    // 状态探针坐标为窗口逻辑坐标（含阅读顶栏 52px），取整后即 156/306/456 等目标。
+    let header = super::header_layout::READER_HEADER_H;
+    for (name, count, body_h, head_h, visual_h, anchor, top, center, bottom) in [
+        ("常规长标题", 41usize, 750.0_f32, 213.0_f32, 300.0_f32, 104.125_f32, 156.0_f32, 306.0_f32, 456.0_f32),
+        ("常规短标题", 4, 750.0, 141.0, 40.0, 121.0, 173.0, 193.0, 213.0),
+        ("短窗长标题", 41, 570.0, 249.0, 246.0, 80.375, 132.0, 255.0, 378.0),
     ] {
-        let (cw, ch) = super::toc::toc_zone_bounds(card_w, card_h, rail_hit_h, false);
-        let (ow, oh) = super::toc::toc_zone_bounds(card_w, card_h, rail_hit_h, true);
-        // 收起态只占刻度条宽度，不把目录卡宽度常驻盖在正文上。
-        assert_eq!((cw, ch), (super::toc::TOC_RAIL_W, rail_hit_h));
-        // 展开态与收起态同左上角且为超集：指针停在刻度上时区域变化不会判成离开。
-        assert!(ow >= cw && oh >= ch);
-        assert_eq!(oh, card_h.max(rail_hit_h));
+        let anchor_value = super::toc::toc_rail_anchor_top(body_h, head_h);
+        assert!((anchor_value - anchor).abs() < 0.01, "{name} anchor={anchor_value}");
+        let rail = super::toc::toc_rail_layout(count, body_h, head_h);
+        assert!((rail.visual_h - visual_h).abs() < 0.01, "{name} visual_h={}", rail.visual_h);
+        assert!((rail.top - anchor).abs() < 0.01, "{name} top={}", rail.top);
+        let window_top = rail.top + header;
+        let window_center = window_top + rail.visual_h * 0.5;
+        let window_bottom = window_top + rail.visual_h;
+        assert!((window_top - top).abs() <= 0.5, "{name} window top={window_top}");
+        assert!((window_center - center).abs() <= 0.5, "{name} window center={window_center}");
+        assert!((window_bottom - bottom).abs() <= 0.5, "{name} window bottom={window_bottom}");
+        assert!(window_top > 64.0, "{name} 仍应明显高于工具栏下 64px 参考");
+    }
+}
+
+#[::core::prelude::v1::test]
+fn toc_f_short_title_keeps_breath_anchor_before_two_steps() {
+    let body_h = 750.0_f32;
+    let head_h = 141.0_f32;
+    let margin = super::toc::TOC_VIEW_MARGIN;
+    let breath = crate::ui::metrics::SPACE_24;
+    let usable_h = body_h - margin * 2.0;
+    let b_top = margin + usable_h * 0.25;
+    let d_raw = b_top - (b_top - margin) * 0.25;
+    let step = ((b_top - margin) / 8.0).floor();
+    let d_top = d_raw.max(head_h + breath);
+    let expected_top = d_top - step * 2.0;
+    assert!((step - 22.0).abs() < 0.01, "常规窗步长应为 floor(181.5/8)=22，实际 {step}");
+    assert!(d_top > d_raw, "短标题 D 基准必须被头部 24px 呼吸间距托住");
+    assert!((expected_top - 121.0).abs() < 0.01, "expected={expected_top}");
+    let rail = super::toc::toc_rail_layout(4, body_h, head_h);
+    assert!((rail.top - 121.0).abs() < 0.01);
+    assert_eq!(rail.slot, super::toc::TOC_TICK_MAX_SLOT);
+    assert!((rail.visual_h - 40.0).abs() < 0.01);
+    assert_eq!(rail.hit_h, super::toc::TOC_RAIL_MIN_HIT_H);
+    let header = super::header_layout::READER_HEADER_H;
+    assert!(((rail.top + header) - 173.0).abs() < 0.01);
+    assert!(((rail.top + rail.visual_h * 0.5 + header) - 193.0).abs() < 0.01);
+    assert!(((rail.top + rail.visual_h + header) - 213.0).abs() < 0.01);
+}
+
+#[::core::prelude::v1::test]
+fn toc_f_short_window_long_title_uses_min_spacing_and_scaled_step() {
+    let body_h = 570.0_f32;
+    let head_h = 249.0_f32;
+    let margin = super::toc::TOC_VIEW_MARGIN;
+    let b_top = margin + (body_h - margin * 2.0) * 0.25;
+    let step = ((b_top - margin) / 8.0).floor();
+    assert!((step - 17.0).abs() < 0.01, "短窗步长应为 floor(136.5/8)=17，实际 {step}");
+    let d_top = b_top - (b_top - margin) * 0.25;
+    let expected_top = d_top - step * 2.0;
+    assert!((expected_top - 80.375).abs() < 0.01, "expected={expected_top}");
+    let rail = super::toc::toc_rail_layout(41, body_h, head_h);
+    assert_eq!(rail.slot, super::toc::TOC_TICK_MIN_SLOT);
+    assert!((rail.visual_h - 246.0).abs() < 0.01);
+    assert!((rail.top - 80.375).abs() < 0.01);
+    assert!(rail.top + rail.visual_h <= body_h - margin + 0.01);
+    let header = super::header_layout::READER_HEADER_H;
+    assert!(((rail.top + header) - 132.0).abs() <= 0.5);
+    assert!(((rail.top + rail.visual_h * 0.5 + header) - 255.0).abs() <= 0.5);
+    assert!(((rail.top + rail.visual_h + header) - 378.0).abs() <= 0.5);
+}
+
+#[::core::prelude::v1::test]
+fn toc_f_anchor_clamps_inside_visible_reading_area_on_tight_windows() {
+    let margin_token = super::toc::TOC_VIEW_MARGIN;
+    for body_h in [0.0_f32, 10.0, 40.0, 120.0, 200.0, 320.0, 570.0, 750.0] {
+        let margin = margin_token.min(body_h * 0.5);
+        for head_h in [0.0_f32, 20.0, 100.0, 200.0, 400.0, 2000.0] {
+            for count in [0usize, 1, 4, 41, 200, 2000] {
+                let rail = super::toc::toc_rail_layout(count, body_h, head_h);
+                assert!(rail.top.is_finite() && rail.visual_h.is_finite() && rail.hit_h.is_finite());
+                assert!(rail.top >= margin - 0.01, "body={body_h} head={head_h} count={count} top={}", rail.top);
+                assert!(
+                    rail.top + rail.visual_h <= body_h - margin + 0.01,
+                    "body={body_h} head={head_h} count={count} top={} visual={}",
+                    rail.top,
+                    rail.visual_h
+                );
+                let expected_visual = rail.slot * count.max(1) as f32;
+                assert!((rail.visual_h - expected_visual).abs() < 0.01);
+                assert!(rail.hit_h >= 0.0 && rail.hit_h <= body_h + 0.01, "hit_h={}", rail.hit_h);
+            }
+        }
+    }
+}
+
+#[::core::prelude::v1::test]
+fn toc_f_anchor_handles_no_head_empty_toc_zero_height_and_panel_open() {
+    // 无头部时不触发短标题呼吸钳制；长标题常规窗 B 在头部上方同样不触发钳制。
+    let no_head = super::toc::toc_rail_layout(4, 750.0, 0.0);
+    let long_head = super::toc::toc_rail_layout(41, 750.0, 213.0);
+    assert!((no_head.top - long_head.top).abs() < 0.01, "锚点只由阅读区高度（及头部钳制条件）决定");
+    assert!(((no_head.top + super::header_layout::READER_HEADER_H) - 156.125).abs() < 0.01);
+
+    // 空目录按 1 条计算，不除零、不产生 NaN。
+    let empty = super::toc::toc_rail_layout(0, 750.0, 0.0);
+    let one = super::toc::toc_rail_layout(1, 750.0, 0.0);
+    assert_eq!(empty, one);
+    assert!((empty.visual_h - 10.0).abs() < 0.01);
+    assert_eq!(empty.hit_h, super::toc::TOC_RAIL_MIN_HIT_H);
+
+    // 视觉高度为 0 / 退化高度：仍返回有限且落在边界内的几何。
+    let zero = super::toc::toc_rail_layout(41, 0.0, 0.0);
+    assert_eq!(zero.visual_h, 0.0);
+    assert_eq!(zero.top, 0.0);
+    assert_eq!(zero.hit_h, 0.0);
+    let negative = super::toc::toc_rail_layout(4, -50.0, -10.0);
+    assert_eq!(negative.visual_h, 0.0);
+    assert_eq!(negative.top, 0.0);
+    assert_eq!(negative.hit_h, 0.0);
+
+    // 展开面板/面板内滚动不改变刻度锚点，锚点纯几何计算。
+    let collapsed = super::toc::toc_layout(41, 750.0, 213.0, 240.0, false);
+    let expanded = super::toc::toc_layout(41, 750.0, 213.0, 240.0, true);
+    assert_eq!(collapsed.rail, expanded.rail);
+    assert_eq!(super::toc::toc_rail_layout(41, 750.0, 213.0), collapsed.rail);
+}
+
+#[::core::prelude::v1::test]
+fn toc_expanded_panel_stays_inside_reader_area_and_zone_covers_rail_and_card() {
+    for compact in [true, false] {
+        let card_w = if compact { 168.0 } else { 240.0 };
+        for (body_h, head_h, count) in [
+            (750.0, 190.0, 17usize),
+            (560.0, 300.0, 34),
+            (560.0, 300.0, 60),
+            (420.0, 0.0, 40),
+        ] {
+            let collapsed = super::toc::toc_layout(count, body_h, head_h, card_w, false);
+            let expanded = super::toc::toc_layout(count, body_h, head_h, card_w, true);
+            // 收起与展开的刻度条绝对位置一致，不随展开跳动。
+            assert!((collapsed.rail.top - expanded.rail.top).abs() < 0.01);
+            // 卡片完整落在可见阅读区上下留白内。
+            assert!(expanded.card_top >= super::toc::TOC_VIEW_MARGIN - 0.01);
+            assert!(
+                expanded.card_top + expanded.card_h <= body_h - super::toc::TOC_VIEW_MARGIN + 0.01,
+                "compact={compact} body={body_h} head={head_h} count={count} card={}..{}",
+                expanded.card_top,
+                expanded.card_top + expanded.card_h
+            );
+            // zone 是刻度与卡片的并集：指针从刻度移入卡片不会落到区外。
+            let union_top = expanded.rail.top.min(expanded.card_top);
+            let union_bottom = (expanded.rail.top + expanded.rail.hit_h)
+                .max(expanded.card_top + expanded.card_h);
+            assert!((expanded.root_top - union_top).abs() < 0.01);
+            assert!((expanded.root_top + expanded.zone_h - union_bottom).abs() < 0.01);
+            assert!(expanded.zone_w >= super::toc::TOC_RAIL_W);
+            assert!(expanded.zone_h >= expanded.rail.hit_h);
+        }
     }
 }
 
@@ -1051,6 +1243,38 @@ fn image_caption_falls_back_to_alt_and_carriers_stay_inline() {
         centered_image_data(&sizes, &carrier_root.children[0]).is_none(),
         "载体图片不能被居中块接管"
     );
+}
+
+#[::core::prelude::v1::test]
+fn meta_carrier_keeps_body_captions_and_suppresses_compact_linked_badges() {
+    use gpui_kit::component::text::markdown_ast::Node;
+    let carrier = |payload: &str| {
+        let hex: String = payload.bytes().map(|b| format!("{b:02x}")).collect();
+        format!("\u{E001}{hex}")
+    };
+    let markdown = format!(
+        "![{badge}](files/inline/badge.png)\n\n![{body}](files/inline/body.png)\n\n![{small}](files/inline/small.png)",
+        badge = carrier(r#"{"alt":"Docs","w":80,"h":28,"l":1}"#),
+        body = carrier(r#"{"alt":"架构示意图","w":700,"h":394,"l":1}"#),
+        small = carrier(r#"{"alt":"细节示意","w":120,"h":80}"#),
+    );
+    let doc = markdown::to_mdast(&markdown, &markdown::ParseOptions::gfm()).expect("parse");
+    let Node::Root(root) = &doc else {
+        panic!("expected root");
+    };
+    let sizes: HashMap<String, (f32, f32)> = HashMap::from([
+        ("files/inline/badge.png".to_string(), (80.0, 28.0)),
+        ("files/inline/body.png".to_string(), (700.0, 394.0)),
+        ("files/inline/small.png".to_string(), (120.0, 80.0)),
+    ]);
+    let badge = centered_image_data(&sizes, &root.children[0]).expect("badge centered");
+    assert_eq!(badge.alt, "Docs");
+    assert_eq!(badge.title, None, "紧凑外链徽章不应出现 alt 图注");
+    let body = centered_image_data(&sizes, &root.children[1]).expect("body centered");
+    assert_eq!(body.alt, "架构示意图");
+    assert_eq!(body.title.as_deref(), Some("架构示意图"), "正文带外链大图保留原图注");
+    let small = centered_image_data(&sizes, &root.children[2]).expect("small centered");
+    assert_eq!(small.title.as_deref(), Some("细节示意"), "未包链接的小图保留原图注");
 }
 
 #[::core::prelude::v1::test]

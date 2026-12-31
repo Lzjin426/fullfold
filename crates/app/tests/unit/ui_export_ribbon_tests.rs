@@ -9,9 +9,9 @@ use web_time::Instant;
 #[test]
 fn export_ribbon_layout_and_continuous_retarget() {
     let (w_c, xs_c) = export_ribbon_layout(false);
-    assert_eq!((w_c, xs_c), (90.0, [0.0, 27.0, 54.0]));
+    assert_eq!((w_c, xs_c), (117.0, [0.0, 27.0, 54.0, 81.0]));
     let (w_e, xs_e) = export_ribbon_layout(true);
-    assert_eq!((w_e, xs_e), (122.0, [0.0, 43.0, 86.0]));
+    assert_eq!((w_e, xs_e), (165.0, [0.0, 43.0, 86.0, 129.0]));
 
     // 验证 Curve::ExportRibbon 边界与单调性，以及中途反向/切换目标时连续无跳变。
     let t0 = Instant::now();

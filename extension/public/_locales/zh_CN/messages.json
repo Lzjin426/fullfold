@@ -2931,5 +2931,169 @@
     "duplicateImageNotApplied": {
         "message": "这些图片已经在库里；本次未应用所选修改。",
         "description": "Duplicate image meta not applied"
+    },
+    "jikeLabel": {
+        "message": "即刻",
+        "description": "Third batch site adaptation"
+    },
+    "jikeSnapshotFailed": {
+        "message": "[fullfold] 即刻快照生成失败，仅保留纯净阅读：{0}",
+        "description": "Third batch site adaptation"
+    },
+    "jikeNotJikePage": {
+        "message": "不是可识别的即刻页面。",
+        "description": "Third batch site adaptation"
+    },
+    "jikeLoginRestricted": {
+        "message": "这是即刻登录页，请打开公开分享页后再剪藏。",
+        "description": "Third batch site adaptation"
+    },
+    "jikePostNotReady": {
+        "message": "还没读取到即刻公开帖子，请等页面加载完成后再试。",
+        "description": "Third batch site adaptation"
+    },
+    "jikeRecognized": {
+        "message": "已识别：即刻",
+        "description": "Third batch site adaptation"
+    },
+    "jikeRecognizedPost": {
+        "message": "已识别：即刻公开帖",
+        "description": "Third batch site adaptation"
+    },
+    "jikeRecognizedArticle": {
+        "message": "已识别：即刻长文",
+        "description": "Third batch site adaptation"
+    },
+    "jikeProbeDescription": {
+        "message": "保存作者、正文、配图与圈子话题，页面导航与推荐流不进正文。",
+        "description": "Third batch site adaptation"
+    },
+    "jikeSnapshotFootnote": {
+        "message": "仅在公开分享页剪藏，原帖互动与推荐内容未收录。",
+        "description": "Third batch site adaptation"
+    },
+    "jikeSaveLabel": {
+        "message": "保存即刻帖子",
+        "description": "Third batch site adaptation"
+    },
+    "jikeSavedLabel": {
+        "message": "已保存即刻帖子",
+        "description": "Third batch site adaptation"
+    },
+    "telegramSnapshotFailed": {
+        "message": "[fullfold] Telegram 快照生成失败，仅保留纯净阅读：{0}",
+        "description": "Third batch site adaptation"
+    },
+    "telegramNotTelegramPage": {
+        "message": "不是可识别的 Telegram 页面。",
+        "description": "Third batch site adaptation"
+    },
+    "telegramShellRestricted": {
+        "message": "这是 Telegram 唤起页，不保存；请使用公开单帖嵌入链接或频道预览页的页内按钮。",
+        "description": "Third batch site adaptation"
+    },
+    "telegramPreviewGuidance": {
+        "message": "频道预览请在具体消息上点页内保存按钮，一次只保存这一条。",
+        "description": "Third batch site adaptation"
+    },
+    "telegramMessageMissing": {
+        "message": "没有找到可保存的 Telegram 公开消息，请刷新页面后重试。",
+        "description": "Third batch site adaptation"
+    },
+    "telegramRecognized": {
+        "message": "已识别：Telegram",
+        "description": "Third batch site adaptation"
+    },
+    "telegramRecognizedShell": {
+        "message": "已识别：Telegram 唤起页",
+        "description": "Third batch site adaptation"
+    },
+    "telegramRecognizedPreview": {
+        "message": "已识别：Telegram 频道预览",
+        "description": "Third batch site adaptation"
+    },
+    "telegramRecognizedSingle": {
+        "message": "已识别：Telegram 公开单帖",
+        "description": "Third batch site adaptation"
+    },
+    "telegramProbeDescription": {
+        "message": "只保存这条公开消息的频道、时间、正文、媒体与链接；聊天列表与推荐频道不进正文。",
+        "description": "Third batch site adaptation"
+    },
+    "telegramSnapshotFootnote": {
+        "message": "仅保存这一条公开消息，聊天列表与推荐频道未收录。",
+        "description": "Third batch site adaptation"
+    },
+    "telegramViewVideo": {
+        "message": "查看原视频",
+        "description": "Third batch site adaptation"
+    },
+    "telegramViewMedia": {
+        "message": "查看原媒体",
+        "description": "Third batch site adaptation"
+    },
+    "telegramVideoCover": {
+        "message": "视频封面 {0}",
+        "description": "Third batch site adaptation"
+    },
+    "telegramLinkPreview": {
+        "message": "链接预览",
+        "description": "Third batch site adaptation"
+    },
+    "telegramReply": {
+        "message": "回复",
+        "description": "Third batch site adaptation"
+    },
+    "telegramSaveLabel": {
+        "message": "保存 Telegram 消息",
+        "description": "Third batch site adaptation"
+    },
+    "telegramSavedLabel": {
+        "message": "已保存 Telegram 消息",
+        "description": "Third batch site adaptation"
+    },
+    "substackRestricted": {
+        "message": "付费墙或仅订阅可见的内容不保存；请打开公开文章后再试。",
+        "description": "Third batch site adaptation"
+    },
+    "substackNotPublicPost": {
+        "message": "不是可识别的 Substack 公开文章。",
+        "description": "Third batch site adaptation"
+    },
+    "substackRecognized": {
+        "message": "已识别：Substack",
+        "description": "Third batch site adaptation"
+    },
+    "substackSaveLabel": {
+        "message": "保存 Substack 文章",
+        "description": "Third batch site adaptation"
+    },
+    "substackSavedLabel": {
+        "message": "已保存 Substack 文章",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleJikeLabel": {
+        "message": "即刻帖子与长文",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleJikeAria": {
+        "message": "在即刻公开帖与长文页显示一键剪藏按钮",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleTelegramLabel": {
+        "message": "Telegram 公开消息",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleTelegramAria": {
+        "message": "在 Telegram 公开频道预览与单帖显示一键剪藏按钮",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleSubstackLabel": {
+        "message": "Substack 文章",
+        "description": "Third batch site adaptation"
+    },
+    "inlineToggleSubstackAria": {
+        "message": "在 Substack 公开文章页显示一键剪藏按钮",
+        "description": "Third batch site adaptation"
     }
 }

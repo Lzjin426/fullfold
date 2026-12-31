@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use fullfold_core::translate::{
-    append_bilingual_markdown, ArticleBlock, TranslationMode, TranslationSettings,
+    append_bilingual_markdown, record_matches_source, ArticleBlock, TranslationMode,
+    TranslationRecord, TranslationSettings, TITLE_BLOCK_ID,
 };
 
 use crate::state::translation::{ReaderTranslationState, TranslationStatus};
@@ -58,7 +59,10 @@ pub(crate) fn reset_reader_for_settings(
     tr.request_id = tr.request_id.wrapping_add(1);
     tr.translations.clear();
     tr.failed.clear();
+    tr.title_failed = None;
     tr.retry_block_id = None;
+    tr.rebuild_scheduled = false;
+    tr.rebuild_token = tr.rebuild_token.wrapping_add(1);
     tr.has_any = false;
     tr.target_lang = settings.target_lang_code();
     tr.engine_key = settings.engine_key();
@@ -77,7 +81,11 @@ pub(crate) fn clear_reader_translation(tr: &mut ReaderTranslationState) {
     tr.request_id = tr.request_id.wrapping_add(1);
     tr.translations.clear();
     tr.failed.clear();
+    tr.title_failed = None;
     tr.retry_block_id = None;
+    tr.rebuild_scheduled = false;
+    tr.rebuild_token = tr.rebuild_token.wrapping_add(1);
+    tr.display_spans_cache = None;
     tr.has_any = false;
     tr.pending_auto_start = false;
     tr.retranslating = false;
@@ -88,15 +96,28 @@ pub(crate) fn clear_reader_translation(tr: &mut ReaderTranslationState) {
     tr.status = TranslationStatus::Idle;
 }
 
-/// 单块重试只请求被点击的那一个可译块（其它失败块不动）。
+/// 单块/单元重试只请求被点击的那一个可译单元（其它失败项不动）。
 pub(crate) fn retry_request_blocks(
     blocks: &[ArticleBlock],
-    block_id: &str,
+    unit_id: &str,
 ) -> Option<Vec<ArticleBlock>> {
-    blocks
-        .iter()
-        .find(|b| b.id == block_id && b.translatable)
-        .map(|b| vec![b.clone()])
+    for block in blocks {
+        if let Some(unit) = block
+            .units
+            .iter()
+            .find(|u| u.id == unit_id && u.translatable)
+        {
+            let mut retry_block = block.clone();
+            retry_block.units = vec![unit.clone()];
+            retry_block.translatable = true;
+            return Some(vec![retry_block]);
+        }
+        // 兼容旧数据/仅块模型：没有单元的段落块按块 ID 重试。
+        if block.units.is_empty() && block.id == unit_id && block.translatable {
+            return Some(vec![block.clone()]);
+        }
+    }
+    None
 }
 
 /// 把译文存入已有批注：不覆盖原批注，以换行分隔追加；重复译文不重复追加。
@@ -113,6 +134,38 @@ pub(crate) fn append_note_text(existing: &str, translation: &str) -> String {
         return existing.to_string();
     }
     format!("{base}\n{incoming}")
+}
+
+/// 过滤本地缓存加载结果：只接受当前 schema 且 source_hash 与当前单元/标题源文本一致的行。
+/// 返回 `(接受条目, 是否含标题译文)`；旧版/失配行静默忽略并按缺失重译，不修改旧缓存文件本身。
+pub(crate) fn accept_loaded_translation_rows(
+    blocks: &[ArticleBlock],
+    title: &str,
+    rows: Vec<TranslationRecord>,
+) -> (HashMap<String, String>, bool) {
+    let mut accepted = HashMap::new();
+    let mut had_title = false;
+    for row in rows {
+        let text = row.translated_text;
+        if text.trim().is_empty() {
+            continue;
+        }
+        if row.item_kind == "title" || row.item_id == TITLE_BLOCK_ID {
+            if record_matches_source(&row.source_hash, title.trim()) {
+                accepted.insert(TITLE_BLOCK_ID.to_string(), text);
+                had_title = true;
+            }
+        } else if let Some(unit) = blocks
+            .iter()
+            .flat_map(|b| b.units.iter())
+            .find(|u| u.id == row.item_id && u.translatable)
+        {
+            if record_matches_source(&row.source_hash, &unit.source) {
+                accepted.insert(row.item_id, text);
+            }
+        }
+    }
+    (accepted, had_title)
 }
 
 /// 按导出开关生成双语 Markdown：关闭或当前文章无译文时保持原文逐字节不变。
@@ -188,7 +241,7 @@ fn floor_char_boundary(text: &str, mut at: usize) -> usize {
 }
 
 /// 与 TextView 顶层块一一对应的 mdast 块字节区间（GFM + 数学构造，与目录/可见块同源）。
-fn top_level_block_spans(markdown: &str) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn top_level_block_spans(markdown: &str) -> Vec<std::ops::Range<usize>> {
     if markdown.trim().is_empty() {
         return Vec::new();
     }
@@ -223,6 +276,24 @@ pub(crate) fn source_anchor_from_display_scroll(
     item_height_px: Option<f32>,
 ) -> Option<SourceByteAnchor> {
     let spans = top_level_block_spans(display_markdown);
+    source_anchor_from_display_scroll_with_spans(
+        display_markdown,
+        &spans,
+        indent_map,
+        scroll,
+        item_height_px,
+    )
+}
+
+/// 与 [`source_anchor_from_display_scroll`] 同源，但复用调用方缓存好的顶层块区间，
+/// 避免每批译文到达都全量 mdast 解析旧展示串。
+pub(crate) fn source_anchor_from_display_scroll_with_spans(
+    display_markdown: &str,
+    spans: &[std::ops::Range<usize>],
+    indent_map: &IndentMap,
+    scroll: ScrollAnchor,
+    item_height_px: Option<f32>,
+) -> Option<SourceByteAnchor> {
     let span = spans.get(scroll.item_ix)?.clone();
     let source_span = indent_map.to_source(span.clone());
     let prefer_collapsed_match = is_translation_marker_block(display_markdown, span.clone())
@@ -255,6 +326,23 @@ pub(crate) fn resolve_display_scroll_target(
     preferred_offset_in_item: f32,
 ) -> Option<DisplayScrollTarget> {
     let spans = top_level_block_spans(display_markdown);
+    resolve_display_scroll_target_with_spans(
+        display_markdown,
+        &spans,
+        indent_map,
+        anchor,
+        preferred_offset_in_item,
+    )
+}
+
+/// 与 [`resolve_display_scroll_target`] 同源，但复用新展示串已解析好的顶层块区间。
+pub(crate) fn resolve_display_scroll_target_with_spans(
+    display_markdown: &str,
+    spans: &[std::ops::Range<usize>],
+    indent_map: &IndentMap,
+    anchor: SourceByteAnchor,
+    preferred_offset_in_item: f32,
+) -> Option<DisplayScrollTarget> {
     if spans.is_empty() {
         return None;
     }

@@ -38,7 +38,11 @@ impl AppView {
                         .text_ellipsis()
                         .text_size(px(12.5))
                         .text_color(s.text)
-                        .child(crate::i18n::t("附带高亮与批注")),
+                        .child(if target == ExportTarget::Pdf {
+                            crate::i18n::t("文末附带高亮与批注汇总")
+                        } else {
+                            crate::i18n::t("附带高亮与批注")
+                        }),
                 )
                 .child(mono_switch(&s, include_hl))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -59,6 +63,7 @@ impl AppView {
             section = section.child(row);
         }
 
+        if target != ExportTarget::Pdf {
         let mut open_row = h_flex()
             .id("qd:opt-open")
             .relative()
@@ -81,6 +86,7 @@ impl AppView {
                         ExportTarget::Quiet => crate::i18n::t("导出后在 Quiet 中打开"),
                         ExportTarget::Obsidian => crate::i18n::t("导出后在 Obsidian 中打开"),
                         ExportTarget::Folder => crate::i18n::t("导出后打开所在文件夹"),
+                        ExportTarget::Pdf => "",
                     }),
             )
             .child(mono_switch(&s, open_after))
@@ -100,6 +106,7 @@ impl AppView {
             ));
         }
         section = section.child(open_row);
+        }
 
         Some(section)
     }

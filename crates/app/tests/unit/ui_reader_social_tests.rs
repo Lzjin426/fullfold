@@ -83,6 +83,26 @@ fn detects_x_and_xiaohongshu_excluding_x_articles() {
 }
 
 #[::core::prelude::v1::test]
+fn detects_jike_and_telegram_short_post_styles() {
+    let jike = sample_item("t", Some("https://m.okjike.com/originalPosts/647dc4dc9bf20065766d2fba"));
+    assert_eq!(detect_social_kind_in(&jike, "短帖正文"), Some(SocialKind::Jike));
+    assert_eq!(detect_social_kind(&jike), Some(SocialKind::Jike));
+    assert!(should_hide_social_title(&jike, SocialKind::Jike, "短帖正文"));
+
+    let jike_article = sample_item("长文标题", Some("https://m.okjike.com/originalPosts/6b11374c"));
+    let long_md = "<!--fullfold-jike-article-->
+
+## 小节
+
+正文";
+    assert_eq!(detect_social_kind_in(&jike_article, long_md), None);
+
+    let tg = sample_item("首句", Some("https://t.me/telegram/441"));
+    assert_eq!(detect_social_kind_in(&tg, "消息正文"), Some(SocialKind::Telegram));
+    assert!(should_hide_social_title(&tg, SocialKind::Telegram, "消息正文"));
+}
+
+#[::core::prelude::v1::test]
 fn splits_author_and_formats_timestamp() {
     assert_eq!(
         split_social_author("Alice (@alice)"),
@@ -830,4 +850,55 @@ fn marked_x_status_article_keeps_images_in_the_body() {
             Some(ImageFocusTarget::Block(_))
         ));
     }
+}
+
+#[::core::prelude::v1::test]
+fn avatar_cache_paths_targets_main_and_quote_avatars_only() {
+    let mut item = sample_item("tweet", Some("https://x.com/alice/status/123"));
+    item.author_avatar = Some("files/avatar.png".to_string());
+    let base = std::env::temp_dir().join(format!(
+        "fullfold_avatar_cache_paths_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let md = concat!(
+        "正文
+
+",
+        "> **引用 Bob** <!--fullfold-quote-avatar:files/quote-avatar-1.png-->
+",
+        "> **引用 Carol** <!--fullfold-quote-avatar:files/quote-avatar-1.png-->
+",
+        "> **引用 Dave** <!--fullfold-quote-avatar:files/quote-avatar-2.png-->
+",
+        "<!--fullfold-quote-avatar:files/avatar.png-->
+",
+        "<!--fullfold-quote-avatar:../escape.png-->
+",
+        "<!--fullfold-quote-avatar:files/inline/not-avatar.jpg-->
+",
+        "<!--fullfold-quote-avatar:files/quote-avatar-x.png-->
+"
+    );
+    let paths = avatar_cache_paths(Some(&item), Some(&base), Some(md));
+    let want_main = base.join("files/avatar.png");
+    let want_q1 = base.join("files/quote-avatar-1.png");
+    let want_q2 = base.join("files/quote-avatar-2.png");
+    assert!(paths.contains(&want_main), "必须包含主头像路径：{paths:?}");
+    assert_eq!(
+        paths.iter().filter(|path| **path == want_q1).count(),
+        1,
+        "同一引用头像标记只登记一次"
+    );
+    assert!(paths.contains(&want_q2));
+    assert!(
+        paths.iter().all(|path| {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            name == "avatar.png" || name.starts_with("quote-avatar-")
+        }),
+        "只能失效头像相关文件：{paths:?}"
+    );
+    assert!(avatar_cache_paths(None, None, Some(md)).is_empty());
+    assert_eq!(avatar_cache_paths(None, Some(&base), None).len(), 1);
+    let _ = std::fs::remove_dir_all(&base);
 }

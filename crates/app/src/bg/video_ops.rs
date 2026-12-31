@@ -184,6 +184,8 @@ impl Worker {
                                         accepted: report.accepted,
                                         duplicates: report.duplicates,
                                         kind: payload.kind,
+                                        items: report.items.clone(),
+                                        refresh: payload.refresh,
                                         videos,
                                     });
                                 }

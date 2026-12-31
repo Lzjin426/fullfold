@@ -96,13 +96,17 @@ fn export_target_round_trips_known_names() {
     );
     assert_eq!(ExportTarget::from_str("folder"), Some(ExportTarget::Folder));
     assert_eq!(ExportTarget::from_str("local"), Some(ExportTarget::Folder));
+    assert_eq!(ExportTarget::from_str("pdf"), Some(ExportTarget::Pdf));
+    assert_eq!(ExportTarget::from_str("a4"), Some(ExportTarget::Pdf));
     assert_eq!(ExportTarget::from_str("other"), None);
     assert_eq!(ExportTarget::Obsidian.as_str(), "obsidian");
     assert_eq!(ExportTarget::Folder.as_str(), "folder");
+    assert_eq!(ExportTarget::Pdf.as_str(), "pdf");
     assert_eq!(ExportTarget::Quiet.step(1), ExportTarget::Obsidian);
     assert_eq!(ExportTarget::Obsidian.step(1), ExportTarget::Folder);
-    assert_eq!(ExportTarget::Folder.step(1), ExportTarget::Quiet);
-    assert_eq!(ExportTarget::Quiet.step(-1), ExportTarget::Folder);
+    assert_eq!(ExportTarget::Folder.step(1), ExportTarget::Pdf);
+    assert_eq!(ExportTarget::Pdf.step(1), ExportTarget::Quiet);
+    assert_eq!(ExportTarget::Quiet.step(-1), ExportTarget::Pdf);
 }
 
 #[::core::prelude::v1::test]
@@ -334,6 +338,7 @@ fn missing_connector_replaces_only_the_unavailable_quiet_action() {
     assert!(!connector_missing(ExportTarget::Quiet, true, false));
     assert!(!connector_missing(ExportTarget::Obsidian, false, false));
     assert!(!connector_missing(ExportTarget::Folder, false, false));
+    assert!(!connector_missing(ExportTarget::Pdf, false, false));
 }
 
 // ---- 菜单项关闭后开弹窗/浮层：焦点兜底回归（缺陷 D） ----

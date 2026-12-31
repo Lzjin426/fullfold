@@ -431,6 +431,8 @@ pub enum Msg {
     },
     /// Obsidian 导出完成：成功提示或错误文本。
     ObsidianExportDone(std::result::Result<String, String>),
+    /// A4 PDF 导出完成：成功返回各篇最终路径，失败返回人话错误。
+    PdfExportDone(std::result::Result<Vec<PathBuf>, String>),
     /// Obsidian 库内子文件夹列表。
     ObsidianFolders {
         vault_root: PathBuf,
@@ -517,6 +519,10 @@ pub enum Msg {
         accepted: usize,
         duplicates: usize,
         kind: CaptureKind,
+        /// 本次落库涉及的条目 ID（含强制重抓直落覆盖的旧条目）。
+        items: Vec<ItemId>,
+        /// 原始载荷带有强制重抓标记；重复命中时可能是原地覆盖。
+        refresh: bool,
         /// 新落库条目中尚未就绪的视频槽位（用于开启「剪藏时自动离线下载」后按需触发）。
         videos: Vec<(ItemId, Vec<String>)>,
     },

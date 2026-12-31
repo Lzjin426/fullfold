@@ -326,6 +326,49 @@ fn update_disc(p: &Palette, visual: &update::BadgeVisual, spin_deg: f32) -> AnyE
         .into_any_element()
 }
 
+/// 更新结果弹窗标题区的更新线稿圆徽（复用同一 20px 坐标系/线宽/配色语义，不用成功对勾）。
+pub(crate) fn update_dialog_disc(p: &Palette, visual: update::UpdateDialogVisual) -> AnyElement {
+    let colors = badge_colors(p);
+    let canvas_el = canvas(
+        move |_, _, _| {},
+        move |bounds, _, window, _| {
+            let geo = Geo::from_bounds(bounds);
+            match visual {
+                update::UpdateDialogVisual::Available => {
+                    paint_fill_circle(window, geo, 10.0, 10.0, RING_R, colors.green_tint);
+                    paint_stroke_circle(window, geo, 10.0, 10.0, RING_R, colors.green, STROKE_W);
+                    paint_down_arrow(window, geo, colors.green);
+                }
+                update::UpdateDialogVisual::Staged => {
+                    paint_restart_arc(window, geo, colors.green);
+                }
+                update::UpdateDialogVisual::Failed => {
+                    paint_fill_circle(window, geo, 10.0, 10.0, RING_R, colors.red_tint);
+                    paint_stroke_circle(window, geo, 10.0, 10.0, RING_R, colors.red, STROKE_W);
+                    paint_stroke_polyline(
+                        window,
+                        geo,
+                        &[(10.0, 6.6), (10.0, 10.7)],
+                        colors.red,
+                        STROKE_W,
+                    );
+                    paint_fill_circle(window, geo, 10.0, 13.4, 1.0, colors.red);
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    div()
+        .relative()
+        .w(px(BADGE_DISC))
+        .h(px(BADGE_DISC))
+        .child(canvas_el)
+        .into_any_element()
+}
+
 impl AppView {
     /// 渲染 28x28 可点圆徽；静默状态返回 `None`（零存在感）。
     pub(crate) fn render_update_badge(

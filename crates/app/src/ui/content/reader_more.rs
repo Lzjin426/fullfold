@@ -244,6 +244,33 @@ impl AppView {
             }));
             menu.push(row, menu_metrics::ROW_H);
         }
+        // 阅读器快捷直达：零弹窗直存系统「下载」文件夹。
+        {
+            let can_export_pdf = self
+                .clip_reader
+                .as_ref()
+                .and_then(|c| c.item.as_ref())
+                .is_some_and(|item| matches!(item.kind, ItemKind::Article | ItemKind::Video));
+            if can_export_pdf {
+                let key = "pop:reader:export-pdf";
+                let row = menu_item(
+                    key,
+                    IconName::FileText,
+                    crate::i18n::t("导出为 A4 PDF"),
+                    None,
+                    false,
+                    &p,
+                    self.hover_value(key),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.close_popup();
+                    this.export_reader_pdf_direct(cx);
+                    cx.notify();
+                }));
+                menu.push(row, menu_metrics::ROW_H);
+            }
+        }
         for entry in reader_more_entries(false, false) {
             let (key, icon, label) = match entry {
                 ReaderMoreEntry::CopyMarkdown => (

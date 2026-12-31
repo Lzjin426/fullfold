@@ -125,16 +125,12 @@ impl AppView {
             target,
             obsidian,
             folder_dir: self.quiet_integration.last_export_folder.clone(),
-            target_titles: [default_title.clone(), default_title.clone(), default_title],
+            target_titles: [default_title.clone(), default_title.clone(), default_title.clone(), default_title],
             target_ribbon_open: false,
             target_ribbon_locked: false,
             target_ribbon_x: {
                 let (_, xs) = export_ribbon_layout(false);
-                [
-                    crate::motion::Tween::new(xs[0]),
-                    crate::motion::Tween::new(xs[1]),
-                    crate::motion::Tween::new(xs[2]),
-                ]
+                xs.map(crate::motion::Tween::new)
             },
             target_ribbon_w: crate::motion::Tween::new(export_ribbon_layout(false).0),
             target_ribbon_leave_seq: 0,
@@ -200,7 +196,7 @@ impl AppView {
         match target {
             ExportTarget::Quiet => self.bg.send(Job::QuietLoadLibraries),
             ExportTarget::Obsidian => self.bg.send(Job::ObsidianLoadVaults),
-            ExportTarget::Folder => {}
+            ExportTarget::Folder | ExportTarget::Pdf => {}
         }
         cx.notify();
     }

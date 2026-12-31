@@ -89,6 +89,34 @@ fn apply_translation(
             app.translation_reload_reader_cache(cx);
             true
         }
+        "start" => {
+            app.translation_start(false, cx);
+            true
+        }
+        "refresh" => {
+            app.translation_start(true, cx);
+            true
+        }
+        "retry_all" | "retry_all_failed" => {
+            app.translation_retry_all_failed(cx);
+            true
+        }
+        "retry" => {
+            if arg.trim().is_empty() {
+                app.devtools_hub.action_error = Some("translation-retry-missing-id".to_string());
+                false
+            } else {
+                let id = if arg.trim() == "title" {
+                    fullfold_core::translate::TITLE_BLOCK_ID.to_string()
+                } else {
+                    arg.trim().to_string()
+                };
+                app.translation_retry_block(id, cx);
+                true
+            }
+        }
+        "copy_markdown" => app.clip_reader_copy_markdown(cx),
+        "copy_html" => app.clip_reader_copy_html(cx),
         "menu" => match arg.to_ascii_lowercase().as_str() {
             "open" | "1" | "true" => {
                 if !app.translation.reader.menu_open {
@@ -146,6 +174,21 @@ pub(super) fn apply_reader_command(
             true
         }
         "translation" => apply_translation(app, value, window, cx),
+        "recapture" => {
+            if app.modal.recapture_queue.is_empty() {
+                app.devtools_hub.action_error = Some("recapture-prompt-not-open".into());
+                return false;
+            }
+            let choice = match value.trim().to_ascii_lowercase().as_str() {
+                "new" | "create-new" | "createnew" => {
+                    fullfold_core::recapture::RecaptureChoice::CreateNew
+                }
+                _ => fullfold_core::recapture::RecaptureChoice::Overwrite,
+            };
+            app.submit_recapture_choice(choice, cx);
+            cx.notify();
+            true
+        }
         _ => false,
     }
 }

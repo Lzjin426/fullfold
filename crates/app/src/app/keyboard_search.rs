@@ -43,7 +43,7 @@ pub(crate) enum SearchShortcutView {
     ExternalRepo,
 }
 
-/// 指定生效和弦（默认 `mod+k`）时的全局搜索路由：只有独立设置大弹窗或 IME 组字态才避让；
+/// 指定生效和弦（默认 `mod+k`）时的全局搜索路由：模态层打开或 IME 组字时避让；
 /// 面板已打开时再按一次立即关闭（绝不被输入法或焦点丢失吞掉）。
 pub(crate) fn global_search_shortcut_action_for_chord(
     chord: &crate::keymap::Chord,
@@ -51,7 +51,7 @@ pub(crate) fn global_search_shortcut_action_for_chord(
     mods: GlobalKeyMods,
     mac: bool,
     panel_open: bool,
-    settings_modal_open: bool,
+    modal_blocks_search: bool,
     ime_composing: bool,
 ) -> GlobalSearchShortcut {
     let key_mods = crate::keymap::KeyMods {
@@ -63,7 +63,7 @@ pub(crate) fn global_search_shortcut_action_for_chord(
     if !chord.matches(key, key_mods, mac) {
         return GlobalSearchShortcut::Ignore;
     }
-    if settings_modal_open {
+    if modal_blocks_search {
         return GlobalSearchShortcut::Ignore;
     }
     if panel_open {
@@ -80,7 +80,7 @@ pub(crate) fn global_search_shortcut_action(
     key: &str,
     mods: GlobalKeyMods,
     panel_open: bool,
-    settings_modal_open: bool,
+    modal_blocks_search: bool,
     ime_composing: bool,
 ) -> GlobalSearchShortcut {
     let chord = crate::keymap::Chord::parse("mod+k").expect("默认全局搜索和弦合法");
@@ -90,7 +90,7 @@ pub(crate) fn global_search_shortcut_action(
         mods,
         false,
         panel_open,
-        settings_modal_open,
+        modal_blocks_search,
         ime_composing,
     )
 }
@@ -101,10 +101,10 @@ pub(crate) fn global_search_shortcut_for_view(
     key: &str,
     mods: GlobalKeyMods,
     panel_open: bool,
-    settings_modal_open: bool,
+    modal_blocks_search: bool,
     ime_composing: bool,
 ) -> GlobalSearchShortcut {
-    global_search_shortcut_action(key, mods, panel_open, settings_modal_open, ime_composing)
+    global_search_shortcut_action(key, mods, panel_open, modal_blocks_search, ime_composing)
 }
 
 impl AppView {
@@ -274,6 +274,13 @@ impl AppView {
         false
     }
 
+    /// 主窗口弹窗拥有键盘和焦点，搜索入口不能在其上打开面板。
+    pub(crate) fn search_panel_blocked_by_modal(&self) -> bool {
+        self.window_controls.settings_tab.is_some()
+            || self.video.close_guard_open
+            || self.modal.dialog.is_some()
+    }
+
     /// 窗口根捕获阶段的全局搜索快捷键：先于任何子控件动作与冒泡处理，
     /// 没有焦点或焦点失联时也能稳定拉起/关闭面板。
     pub(crate) fn handle_global_search_capture(
@@ -294,8 +301,7 @@ impl AppView {
             mods,
             crate::platform::caps().is_macos,
             self.navigation.search_panel.is_some(),
-            self.window_controls.settings_tab.is_some()
-                || self.video.close_guard_open
+            self.search_panel_blocked_by_modal()
                 || self.navigation.quick_jump.is_some()
                 || self.quiet.external_mount.is_some(),
             self.any_input_composing(cx),

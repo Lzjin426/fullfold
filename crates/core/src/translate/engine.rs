@@ -313,14 +313,33 @@ impl HttpProvider {
         tl: &str,
         text: &str,
     ) -> Result<String, TranslateError> {
-        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        serializer
-            .append_pair("client", "gtx")
-            .append_pair("sl", "auto")
-            .append_pair("tl", tl)
-            .append_pair("dt", "t")
-            .append_pair("q", text);
-        let url = format!("{}?{}", self.endpoints.free_google, serializer.finish());
+        const GOOGLE_MAX_QUERY_URL: usize = 1800;
+        let build_url = |chunk: &str| {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            serializer
+                .append_pair("client", "gtx")
+                .append_pair("sl", "auto")
+                .append_pair("tl", tl)
+                .append_pair("dt", "t")
+                .append_pair("q", chunk);
+            format!("{}?{}", self.endpoints.free_google, serializer.finish())
+        };
+        let url = build_url(text);
+        if url.len() > GOOGLE_MAX_QUERY_URL && text.chars().count() > 80 {
+            // 免费 Google 走 GET query：超长文本按句子/空白分片请求后拼接，避免 414/URL 截断。
+            let budget = (text.chars().count() / 2).clamp(80, 400);
+            let chunks = super::split_text_chunks(text, budget);
+            if chunks.len() > 1 {
+                let mut out = Vec::with_capacity(chunks.len());
+                for chunk in chunks {
+                    if chunk.trim().is_empty() {
+                        continue;
+                    }
+                    out.push(self.translate_google_one(agent, tl, &chunk)?);
+                }
+                return Ok(out.join(" "));
+            }
+        }
         self.free_retry(|| {
             let resp = agent
                 .get(&url)
@@ -394,12 +413,7 @@ impl HttpProvider {
         let preset = AiPreset::from_wire(&self.settings.ai_preset);
         let (url, model, key) = self.ai_endpoint(preset)?;
         let lang = target_lang_english_name(&self.settings.target_lang_code());
-        let system = format!(
-            "You are a fast translation engine. Translate each numbered input segment into {lang}. \
-Do not explain and do not think step by step. Preserve inline code placeholders like \u{E000}0\u{E001} exactly. \
-Return ONLY a JSON array of strings with exactly {} elements in the same order.",
-            texts.len()
-        );
+        let system = translation_system_prompt(lang, texts.len());
         let user = serde_json::to_string(texts).map_err(|e| TranslateError::Parse(e.to_string()))?;
         let payload = ai_payload(preset, &model, &system, &user)?;
         let body = serde_json::to_string(&payload)
@@ -807,6 +821,18 @@ fn parse_microsoft_response(raw: &str, expected: usize) -> Result<Vec<String>, T
         .collect()
 }
 
+
+/// 全文翻译 AI system prompt：明确要求保留 Markdown 行内/链接/公式结构与占位符。
+pub(crate) fn translation_system_prompt(lang: &str, count: usize) -> String {
+    format!(
+        "You are a fast translation engine. Translate each input segment into {lang}. \
+Do not explain and do not think step by step. Preserve Markdown inline structure exactly: \
+keep links [label](url), images, **bold**, *italic*, inline code, and math syntax; translate only \
+human-readable text, never URLs or code. Preserve protected placeholders like \u{E000}0\u{E001} and \u{E000}/l0\u{E001} exactly. \
+Return ONLY a JSON array of strings with exactly {count} elements in the same order."
+    )
+}
+
 fn parse_google_response(raw: &str) -> Result<String, TranslateError> {
     let value: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| TranslateError::Parse(format!("Google 响应：{e}")))?;
@@ -1083,4 +1109,72 @@ mod tests {
         assert!(!bare.contains("BARE_SECRET_ZTX"), "{bare}");
         assert!(!bare.contains("q="), "{bare}");
     }
+    #[test]
+    fn ai_system_prompt_requires_markdown_links_and_placeholder_preservation() {
+        let prompt = translation_system_prompt("Simplified Chinese", 3);
+        assert!(prompt.contains("Preserve Markdown inline structure"));
+        assert!(prompt.contains("links [label](url)"));
+        assert!(prompt.contains("images"));
+        assert!(prompt.contains("placeholders"));
+        assert!(prompt.contains("exactly 3 elements"));
+    }
+
+    #[test]
+    fn google_long_text_is_split_into_bounded_get_requests() {
+        use std::sync::atomic::AtomicUsize;
+        // 复用内置迷你服务器：每次 GET 都返回成功，记录请求行长度。
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_c = stop.clone();
+        let lengths = Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+        let lengths_c = lengths.clone();
+        let handle = std::thread::spawn(move || {
+            while !stop_c.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        use std::io::{Read, Write};
+                        let _ = stream.set_nonblocking(false);
+                        let mut buf = [0u8; 8192];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let path = req.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("").to_string();
+                        lengths_c.lock().unwrap().push(path.len());
+                        let body = r#"[[["长文分片译文","x",null,null,10]],null,"en"]"#;
+                        let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let url = format!("http://{addr}");
+        let endpoints = EngineEndpoints {
+            free_ms_auth: format!("{url}/ms/auth"),
+            free_ms_translate: format!("{url}/ms/translate"),
+            free_google: format!("{url}/google"),
+            deepl_free: format!("{url}/deepl/free"),
+            deepl_pro: format!("{url}/deepl/pro"),
+        };
+        let mut settings = TranslationSettings::default();
+        settings.engine = "free".into();
+        settings.free_channel = "google".into();
+        let provider = HttpProvider::with_endpoints(settings, TranslationSecrets::default(), endpoints)
+            .with_timeouts(Duration::from_millis(500), Duration::from_millis(800));
+        let long = "A long paragraph sentence that should split into multiple GET requests. ".repeat(40);
+        let out = provider.translate_batch(&[long]).unwrap();
+        assert!(!out.is_empty());
+        let lens = lengths.lock().unwrap().clone();
+        assert!(lens.len() > 1, "long text must be split into multiple Google GET requests: {lens:?}");
+        assert!(lens.iter().all(|len| *len <= 2000), "each GET request URL/query stays bounded: {lens:?}");
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        let _ = AtomicUsize::new(0);
+    }
+
 }

@@ -239,6 +239,10 @@ impl AppView {
             .w_full()
             .items_center()
             .overflow_hidden();
+        // 目录按工具栏下方真实可见阅读区测量定位，不用示意图像素硬猜。
+        if let Some(slot) = self.clip_reader.as_ref().map(|clip| clip.toc_body_h.clone()) {
+            body = body.child(super::toc::toc_height_probe(slot, cx.weak_entity()));
+        }
 
         // 状态化虚拟滚动 Markdown 正文（高亮条已移至窗口根层 absolute 悬浮，彻底零抖动）
         if let Some(state) = tv_state {
@@ -399,6 +403,10 @@ impl AppView {
                                     if let Some(target) =
                                         resolve_link_url(url.as_ref(), base_url.as_deref())
                                     {
+                                        #[cfg(feature = "devtools")]
+                                        if crate::devtools::intercept_open_url(&target) {
+                                            return;
+                                        }
                                         cx.open_url(&target);
                                     }
                                 });

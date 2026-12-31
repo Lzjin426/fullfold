@@ -46,6 +46,7 @@ pub fn run_desktop() {
         })
         .detach();
         gpui_kit::init(cx);
+        crate::ui::update_dialog::install_key_bindings(cx);
         // macOS 顶部应用菜单：注册全局动作监听与原生菜单，窗口关闭到 Dock 后仍可用。
         crate::platform::app_menu::install(cx);
         // 进程级身份：只有开发版设置显式 AppUserModelID（Windows 任务栏/通知）；
@@ -164,7 +165,8 @@ pub(crate) fn main_menu_effect(command: MainMenuCommand) -> MainMenuEffect {
             manual_update_check: false,
         },
         MainMenuCommand::CheckUpdates => MainMenuEffect {
-            open_settings: Some(crate::ui::settings_modal::SettingsTab::About),
+            // 直接检查并就地反馈：不自动跳设置关于页，保留当前页签/选区/滚动/搜索。
+            open_settings: None,
             manual_update_check: true,
         },
     }
@@ -228,9 +230,9 @@ fn apply_main_menu_command(cx: &mut App, main: MainWindow, command: MainMenuComm
                 view.open_settings(tab, cx);
             }
             if effect.manual_update_check {
-                view.check_updates(true, false, cx);
+                view.check_updates_from_menu(cx);
             }
-            // 从 Dock / 后台隐藏状态点击菜单打开设置时，恢复并置前主窗。
+            // 从 Dock / 后台隐藏状态点击菜单打开设置/触发检查时，恢复并置前主窗。
             crate::platform::shortcut_window::set_main_window_visible(window, cx, true, None);
         });
     });

@@ -9,22 +9,25 @@ use super::theme::ExportStyle;
 use super::*;
 use fullfold_core::external_source::ObsidianVault;
 
-/// 导出目标：Quiet、Obsidian 与自选文件夹共用同一套弹窗外壳与状态机。
+/// 导出目标：Quiet、Obsidian、自选文件夹与 A4 PDF 共用同一套弹窗外壳与状态机。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExportTarget {
     Quiet,
     Obsidian,
     Folder,
+    Pdf,
 }
 
 impl ExportTarget {
-    pub(crate) const ALL: [Self; 3] = [Self::Quiet, Self::Obsidian, Self::Folder];
+    pub(crate) const ALL: [Self; 4] =
+        [Self::Quiet, Self::Obsidian, Self::Folder, Self::Pdf];
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             ExportTarget::Quiet => "quiet",
             ExportTarget::Obsidian => "obsidian",
             ExportTarget::Folder => "folder",
+            ExportTarget::Pdf => "pdf",
         }
     }
 
@@ -33,6 +36,7 @@ impl ExportTarget {
             "quiet" => Some(ExportTarget::Quiet),
             "obsidian" | "ob" => Some(ExportTarget::Obsidian),
             "folder" | "local" | "dir" => Some(ExportTarget::Folder),
+            "pdf" | "a4" | "a4-pdf" => Some(ExportTarget::Pdf),
             _ => None,
         }
     }
@@ -42,6 +46,7 @@ impl ExportTarget {
             ExportTarget::Quiet => "Quiet",
             ExportTarget::Obsidian => "Obsidian",
             ExportTarget::Folder => crate::i18n::t("自选文件夹"),
+            ExportTarget::Pdf => "PDF",
         }
     }
 
@@ -50,6 +55,7 @@ impl ExportTarget {
             ExportTarget::Quiet => 0,
             ExportTarget::Obsidian => 1,
             ExportTarget::Folder => 2,
+            ExportTarget::Pdf => 3,
         }
     }
 

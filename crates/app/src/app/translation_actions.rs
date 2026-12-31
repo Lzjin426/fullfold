@@ -88,6 +88,7 @@ impl AppView {
         self.translation.reader.mode = mode;
         self.translation.reader.menu_open = false;
         self.translation.reader.visible_items = None;
+        self.cancel_scheduled_translation_rebuild();
         let has_tr = self.translation.reader.has_translations();
         let busy = self.translation.reader.status.is_busy();
         if mode != TranslationMode::Original && !has_tr && !busy {
@@ -172,6 +173,9 @@ impl AppView {
             tr.retry_block_id = None;
             tr.done_batches = 0;
             tr.failed.clear();
+            tr.title_failed = None;
+            tr.rebuild_scheduled = false;
+            tr.rebuild_token = tr.rebuild_token.wrapping_add(1);
             if force_refresh {
                 tr.translations.clear();
                 tr.has_any = false;
@@ -179,7 +183,10 @@ impl AppView {
             let pending_blocks = tr
                 .blocks
                 .iter()
-                .filter(|b| b.translatable && (force_refresh || !tr.translations.contains_key(&b.id)))
+                .flat_map(|b| b.units.iter())
+                .filter(|u| {
+                    u.translatable && (force_refresh || !tr.translations.contains_key(&u.id))
+                })
                 .count()
                 + usize::from(force_refresh || !tr.translations.contains_key(TITLE_BLOCK_ID));
             tr.total_batches = pending_blocks.div_ceil(4).max(1);
@@ -258,7 +265,8 @@ impl AppView {
         }
     }
 
-    /// 单段失败原地重试：只请求被点击的这一个块，保留其它失败块及其「翻译失败 · 重试」。
+    /// 单单元失败原地重试：只请求被点击的这一个单元，保留其它失败项及其重试提示。
+    /// 翻译进行中或已有重试时点击也不静默无响应：取消旧任务并改为此单元重试。
     pub(crate) fn translation_retry_block(&mut self, block_id: String, cx: &mut Context<Self>) {
         let Some(item) = self.clip_reader.as_ref().and_then(|c| c.item.clone()) else {
             return;
@@ -268,16 +276,19 @@ impl AppView {
         {
             return;
         }
-        let Some(blocks) = crate::app::translation_helpers::retry_request_blocks(
-            &self.translation.reader.blocks,
-            &block_id,
-        ) else {
-            return;
+        let is_title = block_id == TITLE_BLOCK_ID;
+        let blocks = if is_title {
+            Vec::new()
+        } else {
+            let Some(blocks) = crate::app::translation_helpers::retry_request_blocks(
+                &self.translation.reader.blocks,
+                &block_id,
+            ) else {
+                return;
+            };
+            blocks
         };
-        if self.translation.reader.clip_id.is_none()
-            || self.translation.reader.status.is_busy()
-            || self.translation.reader.retry_block_id.is_some()
-        {
+        if self.translation.reader.clip_id.is_none() {
             return;
         }
         let mut settings = self.settings.translation.clone();
@@ -293,6 +304,13 @@ impl AppView {
         let engine_key = settings.engine_key();
         let cancel = {
             let tr = &mut self.translation.reader;
+            // 取消正在进行的翻译/旧重试，排队改为本次单单元重试，避免静默无响应。
+            if let Some(token) = tr.cancel.take() {
+                token.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            tr.retry_block_id = None;
+            tr.rebuild_scheduled = false;
+            tr.rebuild_token = tr.rebuild_token.wrapping_add(1);
             if !tr.begin_block_retry(&block_id) {
                 return;
             }
@@ -309,7 +327,11 @@ impl AppView {
         let request = TranslationRunRequest {
             key,
             blocks,
-            title: None,
+            title: if is_title {
+                Some(item.title.clone()).filter(|t| !t.trim().is_empty())
+            } else {
+                None
+            },
             visible_block_ids: vec![block_id.clone()],
             batch_size: 1,
             concurrency: 1,
@@ -323,43 +345,127 @@ impl AppView {
             request_id,
             request,
         });
-        self.translation_rebuild_display(cx);
+        if self.translation.reader.mode != TranslationMode::Original {
+            self.translation_rebuild_display(cx);
+        }
         cx.notify();
+    }
+
+    /// 全部失败项重试：取消在飞任务并从失败单元继续请求（成功项不重复请求）。
+    pub(crate) fn translation_retry_all_failed(&mut self, cx: &mut Context<Self>) {
+        let (has_failures, has_clip) = {
+            let tr = &self.translation.reader;
+            (
+                !tr.failed.is_empty() || tr.title_failed.is_some(),
+                tr.clip_id.is_some(),
+            )
+        };
+        if !has_failures || !has_clip {
+            return;
+        }
+        if let Some(token) = self.translation.reader.cancel.take() {
+            token.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.cancel_scheduled_translation_rebuild();
+        self.translation_start(false, cx);
+    }
+
+    /// 取消已排定的合并重建定时器（立即重建/切模式/切文章时调用）。
+    pub(crate) fn cancel_scheduled_translation_rebuild(&mut self) {
+        let tr = &mut self.translation.reader;
+        tr.rebuild_scheduled = false;
+        tr.rebuild_token = tr.rebuild_token.wrapping_add(1);
+    }
+
+    /// 批次到达后合并/节流展示重建：120ms 窗口内的多个批次只重建一次。
+    pub(crate) fn schedule_translation_rebuild(&mut self, cx: &mut Context<Self>) {
+        if self.translation.reader.mode == TranslationMode::Original {
+            return;
+        }
+        let tr = &mut self.translation.reader;
+        tr.batch_events = tr.batch_events.saturating_add(1);
+        if tr.rebuild_scheduled {
+            return;
+        }
+        tr.rebuild_scheduled = true;
+        tr.rebuild_token = tr.rebuild_token.wrapping_add(1);
+        let token = tr.rebuild_token;
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(120))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.translation.reader.rebuild_token != token {
+                    return;
+                }
+                this.translation.reader.rebuild_scheduled = false;
+                if this.translation.reader.mode != TranslationMode::Original {
+                    this.translation_rebuild_display(cx);
+                    cx.notify();
+                }
+            });
+        });
+        task.detach();
     }
 
     /// 用当前译文状态重建阅读器展示（原文/双语/仅译文 0 延迟切换）。
     pub(crate) fn translation_rebuild_display(&mut self, cx: &mut Context<Self>) {
-        let Some((display, indent_map, toc, tv)) = (|| {
+        let Some((display, indent_map, toc, spans, tv)) = (|| {
             let clip = self.clip_reader.as_ref()?;
             let md = clip.markdown.clone()?;
             let tr = &self.translation.reader;
-            let (display, map, toc) = if tr.clip_id.as_deref() == Some(clip.id.as_str()) {
+            if tr.clip_id.as_deref() == Some(clip.id.as_str()) {
                 let input = crate::ui::reader_pane::translation_blocks::TranslationDisplayInput {
                     blocks: &tr.blocks,
                     translations: &tr.translations,
                     failed: &tr.failed,
                     mode: tr.mode,
                 };
-                Self::build_reader_display_translated(
+                let (display, map, toc, spans) =
+                    Self::build_reader_display_translated_with_spans(
+                        clip.item.as_ref(),
+                        &md,
+                        self.settings.reader_indent,
+                        &input,
+                    );
+                Some((display, map, toc, spans, clip.tv_state.clone()))
+            } else {
+                let (display, map, toc, spans) = Self::build_reader_display_with_spans(
                     clip.item.as_ref(),
                     &md,
                     self.settings.reader_indent,
-                    &input,
-                )
-            } else {
-                Self::build_reader_display(clip.item.as_ref(), &md, self.settings.reader_indent)
-            };
-            Some((display, map, toc, clip.tv_state.clone()))
+                );
+                Some((display, map, toc, spans, clip.tv_state.clone()))
+            }
         })() else {
             return;
         };
-        // 重建前把旧展示滚动位置换算成原文稳定字节锚；同文章连续重建沿用首个锚点，
-        // 避免异步解析尚未提交时重复换算错位。
+        self.translation.reader.rebuild_count = self.translation.reader.rebuild_count.saturating_add(1);
+        self.translation.reader.display_parse_count =
+            self.translation.reader.display_parse_count.saturating_add(1);
+        // 展示串未变化时跳过 set_text / 重测 / 高亮同步（例如原文模式或标题译文变化）。
+        let unchanged = self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|clip| clip.display_markdown.as_deref() == Some(display.as_str()));
+        if unchanged {
+            if let Some(clip) = &mut self.clip_reader {
+                clip.indent_map = indent_map;
+                clip.toc = toc;
+            }
+            self.translation.reader.display_spans_cache = Some((
+                super::translation_helpers::display_fingerprint(&display),
+                spans,
+            ));
+            cx.notify();
+            return;
+        }
+        // 重建前把旧展示滚动位置换算成原文稳定字节锚；优先复用缓存顶层块区间，避免重复全量解析。
         let clip_id = self.clip_reader.as_ref().map(|c| c.id.clone());
         let anchor_input = clip_id.as_ref().and_then(|clip_id| {
             use super::translation_helpers::{
                 ScrollAnchor, SourceByteAnchor, display_fingerprint,
-                source_anchor_from_display_scroll,
+                source_anchor_from_display_scroll_with_spans, top_level_block_spans,
             };
             let clip = self.clip_reader.as_ref()?;
             if let Some(existing) = self
@@ -397,13 +503,36 @@ impl AppView {
                 item_ix: top.item_ix,
                 offset_in_item: top.offset_in_item.as_f32(),
             };
-            source_anchor_from_display_scroll(old_display, &clip.indent_map, scroll, height)
-                .map(|source| (source, scroll.offset_in_item))
+            let old_hash = display_fingerprint(old_display);
+            let cached_spans = self
+                .translation
+                .reader
+                .display_spans_cache
+                .as_ref()
+                .filter(|(hash, _)| *hash == old_hash)
+                .map(|(_, spans)| spans.clone());
+            let (old_spans, parsed) = match cached_spans {
+                Some(spans) => (spans, false),
+                None => (top_level_block_spans(old_display), true),
+            };
+            if parsed {
+                self.translation.reader.display_parse_count =
+                    self.translation.reader.display_parse_count.saturating_add(1);
+            }
+            let source = source_anchor_from_display_scroll_with_spans(
+                old_display,
+                &old_spans,
+                &clip.indent_map,
+                scroll,
+                height,
+            )?;
+            Some((source, scroll.offset_in_item))
         });
         let pending_scroll = clip_id.as_ref().and_then(|clip_id| {
             let (source, offset_in_item) = anchor_input?;
-            let target = super::translation_helpers::resolve_display_scroll_target(
+            let target = super::translation_helpers::resolve_display_scroll_target_with_spans(
                 &display,
+                &spans,
                 &indent_map,
                 source,
                 offset_in_item,
@@ -418,6 +547,10 @@ impl AppView {
                 expected_block_count: target.block_count,
             })
         });
+        self.translation.reader.display_spans_cache = Some((
+            super::translation_helpers::display_fingerprint(&display),
+            spans,
+        ));
         if let Some(tv) = tv {
             if let Some(clip) = &mut self.clip_reader {
                 clip.display_markdown = Some(display.clone());
@@ -487,12 +620,12 @@ impl AppView {
         if list.item_count() != count {
             list.reset(count);
         }
+        // 只重测目标块（新块高度未测时夹取块内偏移），不再每批全量 remeasure_items(0..count)。
+        list.remeasure_items(item_ix..(item_ix + 1).min(count));
         list.scroll_to(gpui_kit::ListOffset {
             item_ix,
             offset_in_item: offset,
         });
-        // 新块高度未测时让列表按真实高度夹取块内偏移，避免长段偏移越过短译文块。
-        list.remeasure_items(0..count);
         self.translation.reader.pending_scroll = None;
     }
 
@@ -591,200 +724,4 @@ impl AppView {
         }
         cx.notify();
     }
-
-    // ---------- 划词轻译 ----------
-
-    /// 打开/展开划词轻译气泡并请求后台翻译。
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn translation_open_selection(
-        &mut self,
-        quote: String,
-        context: String,
-        highlight_id: Option<String>,
-        start: usize,
-        end: usize,
-        cx: &mut Context<Self>,
-    ) {
-        let quote = quote.trim().to_string();
-        if quote.is_empty() {
-            return;
-        }
-        let mut settings = self.settings.translation.clone();
-        settings.normalize();
-        let sel = &mut self.translation.sel;
-        sel.request_id = sel.request_id.wrapping_add(1);
-        sel.open = true;
-        sel.quote = quote.clone();
-        sel.context = context.clone();
-        sel.highlight_id = highlight_id;
-        sel.selection_start = start;
-        sel.selection_end = end;
-        sel.loading = true;
-        sel.result = None;
-        sel.error = None;
-        let request_id = sel.request_id;
-        let now = Instant::now();
-        let reduce = cx.reduce_motion() || !crate::motion::ui_motion_enabled();
-        if reduce {
-            sel.anim.jump(1.0);
-        } else {
-            sel.anim.retarget(1.0, 220.0, crate::motion::Curve::CssEase, now);
-        }
-        if !self.translation.secrets.is_configured(&settings) {
-            let sel = &mut self.translation.sel;
-            sel.loading = false;
-            sel.error = Some(crate::i18n::t("请先配置翻译引擎").to_string());
-            cx.notify();
-            return;
-        }
-        let clip_id = self
-            .clip_reader
-            .as_ref()
-            .map(|c| c.id.clone())
-            .unwrap_or_default();
-        self.bg.send(Job::TranslationSelection {
-            request_id,
-            clip_id,
-            text: quote,
-            context,
-            settings,
-            secrets: self.translation.secrets.clone(),
-        });
-        cx.notify();
-    }
-
-    /// 关闭划词轻译气泡（保留内容播放退场动画）并归还焦点。
-    pub(crate) fn translation_close_selection(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let sel = &mut self.translation.sel;
-        if !sel.open && sel.anim.value(Instant::now()) <= 0.001 {
-            return;
-        }
-        sel.open = false;
-        sel.loading = false;
-        sel.request_id = sel.request_id.wrapping_add(1);
-        let now = Instant::now();
-        if cx.reduce_motion() || !crate::motion::ui_motion_enabled() {
-            sel.anim.jump(0.0);
-        } else {
-            sel.anim.retarget(0.0, 160.0, crate::motion::Curve::CssEase, now);
-        }
-        self.grid_focus.focus(window, cx);
-        cx.notify();
-    }
-
-    /// 复制划词轻译结果。
-    pub(crate) fn translation_copy_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = self
-            .translation
-            .sel
-            .result
-            .as_ref()
-            .map(|r| r.translation.clone())
-            .filter(|t| !t.trim().is_empty())
-        else {
-            return;
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.show_notice(crate::i18n::t("已复制译文").into());
-        cx.notify();
-    }
-
-    /// 把轻译译文存为当前文章的批注。
-    pub(crate) fn translation_save_selection_as_note(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(translation) = self
-            .translation
-            .sel
-            .result
-            .as_ref()
-            .map(|r| r.translation.trim().to_string())
-            .filter(|t| !t.is_empty())
-        else {
-            return;
-        };
-        let hl_id = self.translation.sel.highlight_id.clone();
-        let mut patched: Option<(ItemId, crate::api::HighlightOp)> = None;
-        {
-            let Some(clip) = &mut self.clip_reader else {
-                return;
-            };
-            let Some(item) = &mut clip.item else {
-                return;
-            };
-            if let Some(id) = hl_id {
-                if item.highlights.iter().any(|h| h.id == id) {
-                    clip.hl_history.record(&item.highlights);
-                    if let Some(hl) = item.highlights.iter_mut().find(|h| h.id == id) {
-                        hl.note = super::translation_helpers::append_note_text(&hl.note, &translation);
-                    }
-                    let updated = item.highlights.iter().find(|h| h.id == id).cloned();
-                    patched = updated.map(|hl| (item.id.clone(), crate::api::HighlightOp::Update(hl)));
-                }
-            } else {
-                let fallback = PendingSelection {
-                    start: self.translation.sel.selection_start,
-                    end: self.translation.sel.selection_end,
-                    quote: self.translation.sel.quote.clone(),
-                };
-                let sel = clip.pending_sel.clone().unwrap_or(fallback);
-                if sel.start >= sel.end || sel.quote.trim().is_empty() {
-                    return;
-                }
-                let md = clip.markdown.clone().unwrap_or_default();
-                let (prefix, suffix) =
-                    fullfold_core::highlight::context_around(&md, sel.start, sel.end);
-                let color = clip.active_hl_color.clone();
-                let style = clip.active_hl_style;
-                clip.hl_history.record(&item.highlights);
-                let new_id = fullfold_core::highlight::new_highlight_id();
-                let hl = Highlight {
-                    id: new_id.clone(),
-                    start: sel.start,
-                    end: sel.end,
-                    quote: sel.quote,
-                    color,
-                    style,
-                    note: translation,
-                    created_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0),
-                    prefix,
-                    suffix,
-                };
-                item.highlights.push(hl.clone());
-                item.highlights.sort_by_key(|h| h.start);
-                clip.pending_sel = None;
-                clip.active_hl_id = Some(new_id);
-                patched = Some((item.id.clone(), crate::api::HighlightOp::Add(hl)));
-            }
-        }
-        if let Some((id, op)) = patched {
-            self.sync_clip_highlights(cx);
-            self.bg.send(Job::Patch {
-                id,
-                patch: Patch {
-                    highlight_ops: vec![op],
-                    ..Default::default()
-                },
-            });
-            self.show_notice(crate::i18n::t("已存为批注").into());
-        }
-        self.translation_close_selection(window, cx);
-    }
-
-}
-
-/// 预设切换时的默认填充（供设置页与测试复用）。
-pub(crate) fn apply_ai_preset(settings: &mut TranslationSettings, preset: AiPreset) {
-    crate::state::translation::TranslationState::apply_preset_defaults(settings, preset);
-}
-
-/// 当前选择轻译结果的辅助读取。
-pub(crate) fn selection_result_text(sel: &SelectionTranslationUi) -> Option<&SelectionTranslation> {
-    sel.result.as_ref()
 }

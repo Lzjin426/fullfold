@@ -148,7 +148,16 @@ impl AppView {
         let default_snapshot = is_article
             && self.settings.reader_default_mode == "snapshot"
             && snapshot.is_some();
-        self.queue_reader_image_releases();
+        let same_item_refresh = self
+            .clip_reader
+            .as_ref()
+            .and_then(|c| c.item.as_ref())
+            .is_some_and(|old| old.id == id);
+        if same_item_refresh {
+            self.queue_reader_image_releases_without_avatars();
+        } else {
+            self.queue_reader_image_releases();
+        }
         self.video.deactivate_video();
         let Some(clip) = self.clip_reader.as_mut() else {
             return false;
@@ -168,6 +177,12 @@ impl AppView {
         clip.loading = false;
         clip.tv_state = None;
         clip._tv_sub = None;
+        // 切文后旧头部高度/目录滚动位置作废，等新排版探针回填避免首帧错位。
+        clip.toc_head_h.set(0.0);
+        clip.toc_body_h.set(0.0);
+        clip.toc_scroll = gpui_kit::ScrollHandle::new();
+        clip.toc_scroll_anchor = None;
+        clip.toc_reset();
         clip.clear_annotation_transients();
         clip.image_adopt = crate::image_adopt::ImageAdoptState::default();
         clip.social_media_ix = 0;

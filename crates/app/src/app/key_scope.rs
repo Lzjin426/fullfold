@@ -32,6 +32,7 @@ pub(crate) enum BlockKind {
     CloseGuard,
     PairPrompt,
     Recapture,
+    UpdateDialog,
     Settings,
     Welcome,
     Dialog,
@@ -95,6 +96,7 @@ pub(crate) struct ScopeInputs {
     pub close_guard_open: bool,
     pub pair_prompt_open: bool,
     pub recapture_open: bool,
+    pub update_dialog_open: bool,
     pub settings_open: bool,
     pub migration_dialog_open: bool,
     pub welcome_open: bool,
@@ -144,6 +146,7 @@ impl Default for ScopeInputs {
             close_guard_open: false,
             pair_prompt_open: false,
             recapture_open: false,
+            update_dialog_open: false,
             settings_open: false,
             migration_dialog_open: false,
             welcome_open: false,
@@ -207,6 +210,9 @@ impl ScopeInputs {
         }
         if self.migration_dialog_open {
             return KeyScope::Blocked(MigrationDialog);
+        }
+        if self.update_dialog_open {
+            return KeyScope::Blocked(UpdateDialog);
         }
         if self.settings_open {
             return KeyScope::Blocked(Settings);

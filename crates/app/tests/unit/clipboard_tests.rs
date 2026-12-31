@@ -177,3 +177,16 @@ fn slugify_keeps_emoji_only_titles_usable() {
     assert_eq!(slugify("-_-"), "article");
     assert_ne!(slugify("标题 🙂"), "article");
 }
+
+#[test]
+fn render_html_preserves_table_task_list_and_math() {
+    let md = "| A | B |\n| --- | --- |\n| 1 | **2** |\n\n- [x] done\n- [ ] open\n\nMath $x^2$ and [link](https://example.com).\n";
+    let html = super::render_html("Title", "src", md, |dest| dest.to_string());
+    assert!(html.contains("<table>"), "{html}");
+    assert!(html.contains("<thead><tr><th>A</th><th>B</th></tr></thead>"), "{html}");
+    assert!(html.contains("<tbody><tr><td>1</td><td><strong>2</strong></td></tr></tbody></table>"), "{html}");
+    assert!(html.contains("type=\"checkbox\" disabled checked"), "{html}");
+    assert!(html.contains("type=\"checkbox\" disabled/>"), "{html}");
+    assert!(html.contains("<span class=\"math-inline\">$x^2$</span>"), "{html}");
+    assert!(html.contains("<a href=\"https://example.com\">link</a>"), "{html}");
+}

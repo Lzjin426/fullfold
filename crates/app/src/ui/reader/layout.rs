@@ -143,7 +143,7 @@ impl AppView {
             .item
             .as_ref()
             .zip(clip.markdown.as_deref())
-            .filter(|(item, _)| social::detect_social_kind(item).is_some())
+            .filter(|(item, md)| social::detect_social_kind_in(item, md).is_some())
             .map(|(item, md)| social::collect_social_media_slots(item, md))
             .filter(|slots| slots.len() >= 2)
             .unwrap_or_default();
@@ -179,7 +179,8 @@ impl AppView {
                 .with_weak(weak.clone()),
             )
             .plugin(crate::reader_images::SizedImagePlugin::new(
-                sizes,
+                sizes.clone(),
+                content_w,
                 resolver.clone(),
                 Some(on_click),
             ))
@@ -194,11 +195,15 @@ impl AppView {
         let translation_style = super::translation_blocks::TranslationTextStyle::from_setting(
             &self.settings.translation.text_style,
         );
+        let base_url = clip.item.as_ref().and_then(|item| item.source_url.clone());
         let translation_plugin = super::translation_blocks::ReaderTranslationPlugin::new(
             weak.clone(),
             body_px,
             line_height,
             translation_style,
+            base_url,
+            resolver.clone(),
+            sizes,
         );
         let extensions = extensions.plugin(translation_plugin);
         let extensions = crate::ui::reader_blocks::register_reader_blocks(
@@ -279,6 +284,16 @@ impl AppView {
         md: &str,
         reader_indent: bool,
     ) -> (String, IndentMap, Vec<TocEntry>) {
+        let (display, map, toc, _spans) = Self::build_reader_display_with_spans(item, md, reader_indent);
+        (display, map, toc)
+    }
+
+    /// 与 [`Self::build_reader_display`] 同源，额外返回顶层块区间（单次 mdast 解析同时产出目录与滚动锚数据）。
+    pub(crate) fn build_reader_display_with_spans(
+        item: Option<&Item>,
+        md: &str,
+        reader_indent: bool,
+    ) -> (String, IndentMap, Vec<TocEntry>, Vec<std::ops::Range<usize>>) {
         let video_prefix = item
             .map(|it| crate::ui::reader_video::legacy_video_prefix(it, md))
             .unwrap_or_default();
@@ -302,8 +317,8 @@ impl AppView {
             None,
             chat_plan.as_ref(),
         );
-        let toc = extract_toc(&display);
-        (display, indent_map, toc)
+        let (toc, spans) = extract_toc_with_spans(&display);
+        (display, indent_map, toc, spans)
     }
 
     /// 与 `build_reader_display` 同源，额外叠加译文块（双语/仅译文）。
@@ -313,6 +328,18 @@ impl AppView {
         reader_indent: bool,
         translation: &super::translation_blocks::TranslationDisplayInput<'_>,
     ) -> (String, IndentMap, Vec<TocEntry>) {
+        let (display, map, toc, _spans) =
+            Self::build_reader_display_translated_with_spans(item, md, reader_indent, translation);
+        (display, map, toc)
+    }
+
+    /// 与 [`Self::build_reader_display_translated`] 同源，额外返回顶层块区间。
+    pub(crate) fn build_reader_display_translated_with_spans(
+        item: Option<&Item>,
+        md: &str,
+        reader_indent: bool,
+        translation: &super::translation_blocks::TranslationDisplayInput<'_>,
+    ) -> (String, IndentMap, Vec<TocEntry>, Vec<std::ops::Range<usize>>) {
         let video_prefix = item
             .map(|it| crate::ui::reader_video::legacy_video_prefix(it, md))
             .unwrap_or_default();
@@ -333,8 +360,8 @@ impl AppView {
             Some(translation),
             chat_plan.as_ref(),
         );
-        let toc = extract_toc(&display);
-        (display, indent_map, toc)
+        let (toc, spans) = extract_toc_with_spans(&display);
+        (display, indent_map, toc, spans)
     }
 
     pub(crate) fn rebuild_clip_text_view(&mut self, cx: &mut Context<Self>) {
@@ -379,6 +406,7 @@ impl AppView {
         if let Some(clip) = &mut self.clip_reader {
             clip.toc = toc;
             clip.toc_current = None;
+            clip.toc_scroll_anchor = None;
         }
         {
             let weak = cx.weak_entity();

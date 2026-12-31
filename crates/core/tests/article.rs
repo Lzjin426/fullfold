@@ -1009,15 +1009,19 @@ fn article_capture_saves_author_avatar_and_ignores_invalid_avatar() {
     let backend = Fullfold::open(&library).unwrap();
 
     let mut payload = article_payload(&server);
+    let main_avatar = png(192, 192, [10, 20, 30, 255]);
     payload.author_avatar = Some(format!(
         "data:image/png;base64,{}",
-        to_base64(&png(96, 96, [10, 20, 30, 255]))
+        to_base64(&main_avatar)
     ));
     let report = backend.save_capture(&payload, &mut |_| {}).unwrap();
     assert_eq!(report.accepted, 1);
     let id = report.items[0].clone();
     let dir = dir_of(&library, &id);
-    assert!(dir.join("files/avatar.png").is_file());
+    let saved_avatar = fs::read(dir.join("files/avatar.png")).unwrap();
+    assert_eq!(saved_avatar, main_avatar);
+    let decoded = image::load_from_memory(&saved_avatar).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (192, 192));
     let json = read_json(&dir);
     assert_eq!(json["author_avatar"], "files/avatar.png");
     // 头像不占正文配图清单名额、也不写进 inline_images。
@@ -1040,6 +1044,69 @@ fn article_capture_saves_author_avatar_and_ignores_invalid_avatar() {
         read_json(&bad_dir).get("author_avatar").is_none(),
         "没有头像时 item.json 不应出现空字段"
     );
+
+    // 解码合法但超过 256KB 上限的头像同样拒绝，文章照常入库。
+    let mut noise = vec![0u8; 512 * 512 * 4];
+    let mut state = 0x1234_5678u32;
+    for byte in &mut noise {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *byte = (state >> 24) as u8;
+    }
+    let mut oversized_png = Vec::new();
+    PngEncoder::new(&mut oversized_png)
+        .write_image(&noise, 512, 512, ExtendedColorType::Rgba8)
+        .unwrap();
+    assert!(oversized_png.len() > 256 * 1024);
+    let mut oversized = article_payload(&server);
+    oversized.source.url = "https://example.com/oversized-avatar-post".to_string();
+    oversized.author_avatar = Some(format!(
+        "data:image/png;base64,{}",
+        to_base64(&oversized_png)
+    ));
+    let report = backend.save_capture(&oversized, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1, "超限头像不能拖垮文章捕获");
+    let oversized_dir = dir_of(&library, &report.items[0]);
+    assert!(!oversized_dir.join("files/avatar.png").is_file());
+    assert!(read_json(&oversized_dir).get("author_avatar").is_none());
+}
+
+#[test]
+fn duplicate_article_keeps_old_avatar_and_refresh_replaces_it() {
+    let server = spawn_http_server();
+    let tmp = tempfile::tempdir().unwrap();
+    let library = tmp.path().join("library");
+    let backend = Fullfold::open(&library).unwrap();
+
+    // 模拟旧记录里的 96×96 头像。
+    let old_avatar = png(96, 96, [8, 16, 24, 255]);
+    let new_avatar = png(192, 192, [64, 32, 16, 255]);
+    let mut payload = article_payload(&server);
+    payload.author_avatar = Some(format!("data:image/png;base64,{}", to_base64(&old_avatar)));
+    let saved = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(saved.accepted, 1);
+    let id = saved.items[0].clone();
+    let dir = dir_of(&library, &id);
+    let avatar_path = dir.join("files/avatar.png");
+    assert_eq!(fs::read(&avatar_path).unwrap(), old_avatar);
+    let old_sha = sha256_hex(&fs::read(&avatar_path).unwrap());
+
+    // 普通重复保存不会覆盖旧头像（字节与 SHA 均不变）。
+    payload.author_avatar = Some(format!("data:image/png;base64,{}", to_base64(&new_avatar)));
+    let duplicate = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(duplicate.duplicates, 1);
+    assert_eq!(duplicate.items, vec![id.clone()]);
+    assert_eq!(fs::read(&avatar_path).unwrap(), old_avatar);
+    assert_eq!(sha256_hex(&fs::read(&avatar_path).unwrap()), old_sha);
+
+    // 强制重抓才写新头像。
+    payload.refresh = true;
+    let refreshed = backend.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(refreshed.items, vec![id]);
+    let updated = fs::read(&avatar_path).unwrap();
+    assert_eq!(updated, new_avatar);
+    assert_ne!(sha256_hex(&updated), old_sha);
+    let decoded = image::load_from_memory(&updated).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (192, 192));
 }
 
 #[test]
@@ -1047,8 +1114,8 @@ fn quote_avatar_files_stay_independent_and_update_on_recapture() {
     let tmp = tempfile::tempdir().unwrap();
     let library = tmp.path().join("library");
     let backend = Fullfold::open(&library).unwrap();
-    let main_avatar = png(16, 16, [10, 20, 30, 255]);
-    let quote_avatar = png(16, 16, [30, 20, 10, 255]);
+    let main_avatar = png(192, 192, [10, 20, 30, 255]);
+    let quote_avatar = png(96, 96, [30, 20, 10, 255]);
     let source = CaptureSource {
         url: "https://x.com/alice/status/123".into(),
         title: "原帖".into(),
@@ -1094,7 +1161,7 @@ fn quote_avatar_files_stay_independent_and_update_on_recapture() {
     assert!(item["cover"].is_null());
     assert!(item["failed_images"].as_array().is_none_or(Vec::is_empty));
 
-    let new_avatar = png(16, 16, [20, 30, 40, 255]);
+    let new_avatar = png(96, 96, [20, 30, 40, 255]);
     payload.refresh = true;
     payload.article.as_mut().unwrap().quote_avatars[0] = Some(to_base64(&new_avatar));
     let refreshed = backend.save_capture(&payload, &mut |_| {}).unwrap();
@@ -1434,7 +1501,7 @@ fn recapture_preview_overwrite_with_backup_reanchor_and_create_new() {
     updated_payload.source.title = "新标题".to_string();
     updated_payload.author_avatar = Some(format!(
         "data:image/png;base64,{}",
-        to_base64(&png(32, 32, [10, 20, 30, 255]))
+        to_base64(&png(192, 192, [10, 20, 30, 255]))
     ));
     updated_payload.article.as_mut().unwrap().markdown = new_md.to_string();
 

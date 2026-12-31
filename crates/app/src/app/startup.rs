@@ -141,7 +141,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
         }));
 
         #[cfg(feature = "devtools")]
-        let demo_update = demo_update_state();
+        let demo_update = crate::devtools::demo_update_state();
         #[cfg(not(feature = "devtools"))]
         let demo_update: Option<update::State> = None;
         let demo_update_active = demo_update.is_some();
@@ -393,6 +393,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             undo_stack: Vec::new(),
             hover_intent: hover_intent::HoverIntent::new(),
             notices: ui::notifications::NoticeCenter::new(),
+            pdf_export: state::pdf_export::PdfExportState::new(),
             pair_prompt: None, pair_prompt_timer: Default::default(), clipboard_prompt: state::clipboard_prompt::ClipboardPromptState::default(),
             interaction: state::interaction::InteractionState {
             tag_picker_open: false,
@@ -429,7 +430,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             reader_find_focus: cx.focus_handle(),
             inspector_focus: cx.focus_handle(),
             inspector_focus_scroll: ScrollHandle::new(),
-            dialog_focus: cx.focus_handle(), danger_focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(), danger_focus: cx.focus_handle(), update_dialog_focus: cx.focus_handle(),
             manage_videos_focus: cx.focus_handle(), video_manager_focus: cx.focus_handle(), video_manager_primary_focus: cx.focus_handle(), video_manager_cancel_focus: cx.focus_handle(), video_manager_danger_focus: cx.focus_handle(), exit_draft_return_focus: cx.focus_handle(), exit_draft_discard_focus: cx.focus_handle(),
             focused_once: false,
             perf_on: std::env::var("FULLFOLD_PERF").is_ok(),

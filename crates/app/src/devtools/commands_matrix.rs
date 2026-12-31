@@ -5,6 +5,33 @@ use gpui_kit::component::scroll::ScrollbarHandle;
 
 use super::*;
 
+/// 启动规格 `dialog=` 扩展：移入回收站 / 删除标签（供认可性验收真窗验证）。
+pub(super) fn apply_dialog_spec(app: &mut AppView, kind: &str, cx: &mut Context<AppView>) -> bool {
+    match kind.to_ascii_lowercase().as_str() {
+        "trash" | "confirm-trash" => {
+            let ids = app
+                .collection
+                .selection
+                .first()
+                .cloned()
+                .or_else(|| app.collection.items.first().map(|item| item.id.clone()))
+                .into_iter()
+                .collect::<Vec<_>>();
+            app.open_confirm_trash_dialog(ids, cx);
+            true
+        }
+        "deletetag" | "delete-tag" => {
+            if let Some(tag) = app.collection.tags.first() {
+                app.open_confirm_delete_tag_dialog(tag.name.clone(), cx);
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
 /// 执行矩阵真机脚本专用命令（不改产品行为，全部走现有真实界面入口）。
 pub(super) fn apply_matrix_command(
     app: &mut AppView,
@@ -15,6 +42,17 @@ pub(super) fn apply_matrix_command(
     let mut acted = false;
     for (key, value) in pairs {
         match key.as_str() {
+            // 在同一次窗口更新中清除子控件焦点并经正常窗口根路由派发快捷键。
+            "dialog_search_without_focus" if app.modal.dialog.is_some() => {
+                let chord = if crate::platform::caps().is_macos { "cmd-k" } else { "ctrl-k" };
+                let key = Keystroke::parse(chord).expect("search test shortcut");
+                window.defer(cx, move |window, cx| {
+                    window.blur(cx);
+                    debug_assert!(window.focused(cx).is_none());
+                    window.dispatch_keystroke(key, cx);
+                });
+                acted = true;
+            }
             // 列表滚动：相对当前偏移滚动指定逻辑像素，夹在合法内容范围内。
             "scroll_list" => {
                 let Ok(dy) = value.trim().parse::<f32>() else { continue };
@@ -91,6 +129,76 @@ pub(super) fn apply_matrix_command(
                     "close" | "none" | "off" | "0" | "false"
                 ) {
                     app.close_context_menu();
+                    cx.notify();
+                    touched(app, cx);
+                    acted = true;
+                }
+            }
+            // 原生应用菜单「检查更新…」同路径入口（与 apply_main_menu_command 共用 AppView 方法）。
+            "app_menu" => {
+                if matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "check" | "check_updates" | "check-updates" | "update"
+                ) {
+                    app.check_updates_from_menu(cx);
+                    touched(app, cx);
+                    acted = true;
+                }
+            }
+            // 受控更新状态：真实走 AppView 结果反馈/弹窗打开路径（不改更新源与安装语义）。
+            "update_demo" => {
+                if let Some(state) = crate::devtools::demo_update_state_for_scene(value) {
+                    app.updates.status = state;
+                    app.updates.menu_feedback_pending = false;
+                    app.show_menu_update_feedback(cx);
+                    touched(app, cx);
+                    acted = true;
+                }
+            }
+            // 更新结果弹窗动作接线：与真实按钮点击/键盘确认共用同一入口。
+            "update_dialog" => match value.trim().to_ascii_lowercase().as_str() {
+                "primary" | "confirm" => {
+                    app.activate_update_dialog_primary(window, cx);
+                    touched(app, cx);
+                    acted = true;
+                }
+                "secondary" | "cancel" | "dismiss" | "close" => {
+                    app.close_update_dialog(window, cx);
+                    touched(app, cx);
+                    acted = true;
+                }
+                "toggle" => {
+                    if let Some(dialog) = app.updates.update_dialog.as_mut() {
+                        dialog.focus = match dialog.focus {
+                            crate::state::update::UpdateDialogFocus::Secondary => {
+                                crate::state::update::UpdateDialogFocus::Primary
+                            }
+                            crate::state::update::UpdateDialogFocus::Primary => {
+                                crate::state::update::UpdateDialogFocus::Secondary
+                            }
+                        };
+                    }
+                    cx.notify();
+                    touched(app, cx);
+                    acted = true;
+                }
+                _ => {}
+            },
+            // 受控滚动更新说明区：验证长 Release Notes 在弹窗正文内部滚动（不撑破卡片）。
+            "update_dialog_scroll" => {
+                let Ok(dy) = value.trim().parse::<f32>() else {
+                    continue;
+                };
+                if !dy.is_finite() {
+                    continue;
+                }
+                if let Some(dialog) = app.updates.update_dialog.as_mut() {
+                    let handle = &dialog.scroll;
+                    let viewport = handle.bounds().size.height.as_f32();
+                    let content = handle.content_size().height.as_f32();
+                    let current = -handle.offset().y.as_f32();
+                    let target = (current + dy).clamp(0.0, (content - viewport).max(0.0));
+                    handle.set_offset(point(px(0.), px(-target)));
                     cx.notify();
                     touched(app, cx);
                     acted = true;

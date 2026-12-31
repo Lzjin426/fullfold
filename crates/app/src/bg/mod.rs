@@ -22,6 +22,9 @@ use quiet_sync::{quiet_import, quiet_push_notes, quiet_sync_scan, stage_xml_asse
 
 pub type SharedBackend = Arc<dyn Backend + Send + Sync>;
 
+#[cfg(feature = "devtools")]
+pub(crate) static DEVTOOLS_JOB_SUBMISSIONS: AtomicUsize = AtomicUsize::new(0);
+
 mod protocol;
 mod protocol_msgs;
 mod protocol_migration;
@@ -63,6 +66,8 @@ pub(crate) use web_ops::web_silent_job;
 mod external_count;
 #[cfg(not(target_family = "wasm"))]
 mod obsidian_export;
+#[cfg(not(target_family = "wasm"))]
+mod pdf_export;
 #[cfg(not(target_family = "wasm"))]
 mod video_ops;
 #[cfg(not(target_family = "wasm"))]
@@ -294,6 +299,8 @@ impl Worker {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::ObsidianExport { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
+            job @ Job::PdfExport { .. } => self.run_desktop_ops(job),
+            #[cfg(not(target_family = "wasm"))]
             job @ Job::ObsidianLoadFolders { .. } => self.run_desktop_ops(job),
             #[cfg(not(target_family = "wasm"))]
             job @ Job::ObsidianCreateFolder { .. } => self.run_desktop_ops(job),
@@ -446,6 +453,8 @@ impl Bg {
     }
 
     pub fn send(&self, job: Job) {
+        #[cfg(feature = "devtools")]
+        DEVTOOLS_JOB_SUBMISSIONS.fetch_add(1, Ordering::Relaxed);
         self.pending.fetch_add(1, Ordering::Relaxed);
         let _ = self.tx.send(job);
     }
@@ -513,6 +522,8 @@ impl Bg {
     }
 
     pub fn send(&self, job: Job) {
+        #[cfg(feature = "devtools")]
+        DEVTOOLS_JOB_SUBMISSIONS.fetch_add(1, Ordering::Relaxed);
         self.pending.fetch_add(1, Ordering::Relaxed);
         self.worker.borrow_mut().run(job);
         self.pending.fetch_sub(1, Ordering::Relaxed);

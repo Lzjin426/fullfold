@@ -35,6 +35,15 @@ impl TranslationCacheBackend for BackendTranslationCache {
             .map_err(|e| e.to_string())
     }
 
+    fn load_translation_records(
+        &self,
+        key: &TranslationKey,
+    ) -> Result<Vec<TranslationRecord>, String> {
+        self.backend
+            .translation_load(key)
+            .map_err(|e| e.to_string())
+    }
+
     fn save_translations(
         &self,
         key: &TranslationKey,

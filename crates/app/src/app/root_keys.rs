@@ -91,6 +91,12 @@ pub(crate) fn bind_root_keys(root: Div, focus: &FocusHandle, cx: &mut Context<Ap
             if this.handle_app_quit_shortcut(ev, window, cx) {
                 return;
             }
+            // 更新结果模态弹窗：捕获阶段独占按键，Esc 只关本层，Tab 只在本层按钮间切换。
+            if this.updates.update_dialog.is_some() {
+                this.handle_key(ev, window, cx);
+                cx.stop_propagation();
+                return;
+            }
             if this.handle_app_menu_shortcut_capture(ev, window, cx) {
                 return;
             }

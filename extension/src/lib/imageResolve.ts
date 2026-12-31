@@ -79,15 +79,33 @@ export function isXiaohongshuImageHost(host: string): boolean {
   );
 }
 
-/** 小红书图床升级：保留 WB_DFT 签名路径，只清洗明确的水印参数；非小红书域名原样返回。 */
+/**
+ * 小红书图床升级：保留 WB_DFT 签名路径，只清洗明确的水印/缩略图处理参数；
+ * 其它查询参数（如签名/防盗链参数）原样保留；非小红书域名原样返回。
+ */
 export function upgradeXiaohongshuImageUrl(raw: string): string {
   try {
     const normalized = raw.startsWith('//') ? `https:${raw}` : raw;
     const u = new URL(normalized);
     if (!isXiaohongshuImageHost(u.hostname)) return raw;
     u.protocol = 'https:';
-    if (/imageView2|watermark|(?:^|[?&])wm=/i.test(u.href)) {
-      u.search = '';
+    if (u.search) {
+      const kept: string[] = [];
+      for (const part of u.search.slice(1).split('&')) {
+        const lower = part.toLowerCase();
+        const key = lower.split('=', 1)[0] ?? '';
+        // imageView2 与 watermark/wm 是已确认的水印/缩放参数，整段剥离。
+        if (key === 'imageview2' || key === 'watermark' || key === 'wm' || lower.startsWith('imageview2/')) continue;
+        // imageMogr2：只去掉含缩略/缩放/裁切指令的处理段，保留 auto-orient 等无害处理与签名参数。
+        if (
+          (key === 'imagemogr2' || lower.startsWith('imagemogr2/')) &&
+          /(?:thumbnail|resize|crop)/.test(lower)
+        ) {
+          continue;
+        }
+        kept.push(part);
+      }
+      u.search = kept.length > 0 ? `?${kept.join('&')}` : '';
     }
     return u.href;
   } catch {

@@ -382,6 +382,52 @@ describe('X 头像与 UI 图标过滤', () => {
     expect(article.markdown).not.toContain('profile_images');
     expect(article.markdown).toContain(`![正文配图](${media})`);
   });
+
+  it('头像 data-src、引用头像与背景图分支都升级到 _400x400，无后缀原图保持', () => {
+    const doc = parse(`
+      <main>
+        <article data-testid="tweet">
+          <div data-testid="Tweet-User-Avatar">
+            <img data-src="https://pbs.twimg.com/profile_images/11/main_x96.jpg" alt="">
+          </div>
+          <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
+          <a href="/alice/status/6001"><time datetime="2026-12-20T01:00:00Z">刚刚</time></a>
+          <div data-testid="tweetText">主帖正文。</div>
+          <div data-testid="quoteTweet">
+            <div data-testid="Tweet-User-Avatar">
+              <img src="https://pbs.twimg.com/profile_images/12/quote_normal.jpg" alt="">
+            </div>
+            <div data-testid="User-Name"><span>Bob</span><span>@bob</span></div>
+            <a href="/bob/status/6002"><time datetime="2026-12-20T00:30:00Z">30分钟前</time></a>
+            <div data-testid="tweetText">引用正文。</div>
+          </div>
+        </article>
+        <article data-testid="tweet">
+          <div data-testid="Tweet-User-Avatar" style="background-image: url('https://pbs.twimg.com/profile_images/13/bg_bigger.jpg?format=jpg&amp;name=small')"></div>
+          <div data-testid="User-Name"><span>Carol</span><span>@carol</span></div>
+          <a href="/carol/status/6003"><time datetime="2026-12-20T01:00:00Z">刚刚</time></a>
+          <div data-testid="tweetText">背景头像正文。</div>
+        </article>
+        <article data-testid="tweet">
+          <div data-testid="Tweet-User-Avatar">
+            <img src="https://pbs.twimg.com/profile_images/14/plain.jpg" alt="">
+          </div>
+          <div data-testid="User-Name"><span>Dave</span><span>@dave</span></div>
+          <a href="/dave/status/6004"><time datetime="2026-12-20T01:00:00Z">刚刚</time></a>
+          <div data-testid="tweetText">无后缀头像正文。</div>
+        </article>
+      </main>`);
+    const articles = Array.from(doc.querySelectorAll('article'));
+    const main = parseXTweet(articles[0]!, 'https://x.com/alice/status/6001')!;
+    expect(main.avatarUrl).toBe('https://pbs.twimg.com/profile_images/11/main_400x400.jpg');
+    expect(main.quote?.avatarUrl).toBe('https://pbs.twimg.com/profile_images/12/quote_400x400.jpg');
+    const bg = parseXTweet(articles[1]!, 'https://x.com/carol/status/6003')!;
+    expect(bg.avatarUrl).toBe(
+      'https://pbs.twimg.com/profile_images/13/bg_400x400.jpg?format=jpg&name=small',
+    );
+    const plain = parseXTweet(articles[2]!, 'https://x.com/dave/status/6004')!;
+    expect(plain.avatarUrl).toBe('https://pbs.twimg.com/profile_images/14/plain.jpg');
+  });
 });
 
 describe('X 长文章', () => {
@@ -467,7 +513,7 @@ describe('X 长文章', () => {
     const parsed = parseXArticle(doc, url)!;
     expect(parsed.title).toBe('登录态长文章提取回归');
     expect(parsed.author).toEqual({ displayName: 'Alice', handle: '@alice' });
-    expect(parsed.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/9001/author_normal.jpg');
+    expect(parsed.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/9001/author_400x400.jpg');
     expect(parsed.markdown).toContain('正文第一段，登录态下长文章也必须完整提取。');
     expect(parsed.markdown).toContain('> **引用 Bob (@bob)**');
     expect(parsed.markdown).toContain('> 文内嵌入的推文应收成引用块。');
@@ -475,7 +521,7 @@ describe('X 长文章', () => {
     const extracted = extractXFromDocument(url, '登录态长文章提取回归 / X', doc)!;
     expect(extracted.title).toBe('登录态长文章提取回归');
     expect(extracted.author).toBe('Alice (@alice)');
-    expect(extracted.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/9001/author_normal.jpg');
+    expect(extracted.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/9001/author_400x400.jpg');
     expect(extracted.markdown).toContain('正文第一段，登录态下长文章也必须完整提取。');
     expect(extracted.markdown).not.toContain('profile_images');
   });
@@ -1679,10 +1725,10 @@ describe('X 真实缺陷回归（去隐私合成）', () => {
       description: 'Example description.',
       image: 'https://pbs.twimg.com/card_img/123/cover?format=jpg&name=orig',
     });
-    expect(tweet.avatarUrl).toBe('https://pbs.twimg.com/profile_images/2/alice_normal.jpg');
+    expect(tweet.avatarUrl).toBe('https://pbs.twimg.com/profile_images/2/alice_400x400.jpg');
     const article = extractXFromDocument('https://x.com/alice/status/5002', 'Alice on X', doc)!;
     expect(article.markdown).toContain('> Example description.');
-    expect(article.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/2/alice_normal.jpg');
+    expect(article.authorAvatarUrl).toBe('https://pbs.twimg.com/profile_images/2/alice_400x400.jpg');
   });
 });
 

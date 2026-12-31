@@ -15,6 +15,7 @@ pub(crate) mod live_photo;
 pub(crate) mod macos_cg;
 mod macos_focus;
 pub(crate) mod media_probe;
+pub(crate) mod pdf;
 pub(crate) mod process;
 pub(crate) mod quit_guard;
 pub(crate) mod shell;

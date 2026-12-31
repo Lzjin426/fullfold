@@ -87,6 +87,10 @@ impl AppView {
         if self.notices.tick(now) {
             active = true;
         }
+        // A4 PDF 导出轻提示：成功态自动淡出、失败态常驻等待重试/关闭。
+        if self.pdf_export.tick(now) {
+            active = true;
+        }
         // 剪贴板图片轻浮条：入场淡入/到期收起需要帧；收起后自动停帧。
         if self.clipboard_prompt.tick(now) {
             active = true;

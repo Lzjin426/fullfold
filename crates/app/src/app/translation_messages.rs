@@ -28,24 +28,26 @@ impl AppView {
                     return;
                 }
                 let mut had_title = false;
+                let item_title = self
+                    .clip_reader
+                    .as_ref()
+                    .and_then(|c| c.item.as_ref())
+                    .map(|item| item.title.clone())
+                    .unwrap_or_default();
                 if let Ok(rows) = result {
-                    for row in rows {
-                        if row.item_kind == "title" || row.item_id == TITLE_BLOCK_ID {
-                            if !row.translated_text.trim().is_empty() {
-                                had_title = true;
-                                self.translation
-                                    .reader
-                                    .translations
-                                    .insert(TITLE_BLOCK_ID.to_string(), row.translated_text);
-                                self.translation.reader.has_any = true;
-                            }
-                        } else if !row.translated_text.trim().is_empty() {
-                            self.translation
-                                .reader
-                                .translations
-                                .insert(row.item_id, row.translated_text);
-                            self.translation.reader.has_any = true;
-                        }
+                    let (accepted, got_title) =
+                        crate::app::translation_helpers::accept_loaded_translation_rows(
+                            &self.translation.reader.blocks,
+                            &item_title,
+                            rows,
+                        );
+                    had_title = got_title;
+                    if got_title {
+                        self.translation.reader.title_failed = None;
+                    }
+                    for (id, text) in accepted {
+                        self.translation.reader.translations.insert(id, text);
+                        self.translation.reader.has_any = true;
                     }
                 }
                 if !had_title && self.translation.titles.remove(&key.clip_id).is_some() {
@@ -66,7 +68,9 @@ impl AppView {
                     } else {
                         TranslationStatus::Idle
                     };
-                    if self.translation.reader.has_translations() {
+                    if self.translation.reader.has_translations()
+                        && self.translation.reader.mode != fullfold_core::translate::TranslationMode::Original
+                    {
                         self.translation_rebuild_display(cx);
                     }
                 }
@@ -99,7 +103,12 @@ impl AppView {
                     done: self.translation.reader.done_batches,
                     total,
                 };
-                self.translation_rebuild_display(cx);
+                if self.translation.reader.mode != fullfold_core::translate::TranslationMode::Original {
+                    self.schedule_translation_rebuild(cx);
+                } else {
+                    self.translation.reader.batch_events =
+                        self.translation.reader.batch_events.saturating_add(1);
+                }
                 if !self.translation.sync_echo {
                     self.broadcast_reader_translation_sync(&key.clip_id, cx);
                 }
@@ -141,7 +150,10 @@ impl AppView {
                             Some(&err),
                         ),
                     }
-                    self.translation_rebuild_display(cx);
+                    self.cancel_scheduled_translation_rebuild();
+                    if self.translation.reader.mode != fullfold_core::translate::TranslationMode::Original {
+                        self.translation_rebuild_display(cx);
+                    }
                     if !self.translation.sync_echo {
                         self.broadcast_reader_translation_sync(&key.clip_id, cx);
                     }
@@ -159,7 +171,10 @@ impl AppView {
                         self.translation.reader.status = TranslationStatus::Failed(err);
                     }
                 }
-                self.translation_rebuild_display(cx);
+                self.cancel_scheduled_translation_rebuild();
+                if self.translation.reader.mode != fullfold_core::translate::TranslationMode::Original {
+                    self.translation_rebuild_display(cx);
+                }
                 if !self.translation.sync_echo {
                     self.broadcast_reader_translation_sync(&key.clip_id, cx);
                 }
@@ -260,15 +275,19 @@ impl AppView {
         let tr = &self.translation.reader;
         tr.blocks
             .iter()
-            .any(|b| b.translatable && !tr.translations.contains_key(&b.id))
+            .flat_map(|b| b.units.iter())
+            .any(|u| u.translatable && !tr.translations.contains_key(&u.id))
     }
 
     fn apply_translation_finished(&mut self, summary: TranslationRunSummary, cx: &mut Context<Self>) {
         let tr = &mut self.translation.reader;
         tr.failed.clear();
+        tr.title_failed = None;
         for (ids, err) in &summary.failed_batches {
             for id in ids {
-                if id != TITLE_BLOCK_ID {
+                if id == TITLE_BLOCK_ID {
+                    tr.title_failed = Some(err.clone());
+                } else {
                     tr.failed.insert(id.clone(), err.clone());
                 }
             }
@@ -283,6 +302,7 @@ impl AppView {
             TranslationStatus::Ready
         };
         if let Some(title) = summary.title_translation.clone() {
+            tr.title_failed = None;
             if let Some(clip_id) = tr.clip_id.clone() {
                 self.translation.titles.insert(clip_id, title);
                 self.collection.layout_sig = (255, 0, 0, 0, false);
