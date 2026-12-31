@@ -150,16 +150,14 @@ impl AppView {
             self.dismiss_preview_immediately(cx);
         }
         self.dismiss_transient_overlays();
-        if self.space != AppSpace::Clips {
-            self.set_space(AppSpace::Clips, window, cx);
-        }
-        // 下载小球/任务卡/跨页提示属于列表外入口：到达文章后把中间列表定位到对应剪藏。
-        self.request_clip_reveal(&item_id);
         let already_loaded = self
             .clip_reader
             .as_ref()
             .is_some_and(|c| Self::clip_matches_loaded_item(c, &item_id));
         if already_loaded {
+            // 下载小球/任务卡/跨页提示属于列表外入口：目标被空间/筛选/搜索隐藏时
+            // 统一切回剪藏并重查，列表就绪后选中并一次性滚到目标；阅读器与续播语义不变。
+            let _ = self.locate_clip_target_or_query(&item_id, window, cx);
             if let Some(clip) = &mut self.clip_reader {
                 clip.view_mode = ui::reader_pane::ReaderViewMode::Clean;
             }
@@ -172,7 +170,7 @@ impl AppView {
             return;
         }
         self.video.pending_jump_play = Some((item_id.clone(), video_id, auto_play));
-        if let Some(ix) = self.collection.items.iter().position(|i| i.id == item_id) {
+        if let Some(ix) = self.locate_clip_target_or_query(&item_id, window, cx) {
             self.collection.selection = vec![item_id.clone()];
             self.collection.anchor_ix = Some(ix);
             self.load_selection();

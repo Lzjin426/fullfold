@@ -38,6 +38,7 @@ impl AppView {
         &mut self,
         _id: &str,
         _prefer_snapshot: bool,
+        _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
     }

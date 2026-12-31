@@ -165,6 +165,25 @@ fn apply_popout(
             }
             ok
         }
+        "locate" | "snapshot" => {
+            // 复用独立窗共享更多菜单的真实「在主窗口定位 / 查看网页快照」入口。
+            // 命令轮询本身运行在主窗更新内，这里延后一拍再更新主窗句柄，避免重入。
+            let prefer_snapshot = action.eq_ignore_ascii_case("snapshot");
+            let Some((_key, handle, weak, _)) = find_popout(app, arg) else {
+                app.devtools_hub.action_error = Some("popout-not-found".into());
+                return false;
+            };
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, _window, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        view.update(cx, |pop, cx| {
+                            pop.popout_locate_in_main(prefer_snapshot, cx);
+                        });
+                    }
+                });
+            });
+            true
+        }
         "trash" | "purge" | "restore" => {
             let Some((_, _, _, clip_id)) = find_popout(app, arg) else {
                 app.devtools_hub.action_error = Some(format!("popout-not-found:{arg}"));

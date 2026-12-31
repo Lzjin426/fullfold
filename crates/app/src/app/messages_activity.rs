@@ -436,27 +436,15 @@ impl AppView {
                 cx.notify();
             }
             Msg::BridgeOpenItem { id } => {
-                if let Some(ix) = self.collection.items.iter().position(|item| item.id == id) {
+                // 列表外入口：当前在 Gallery 或被筛选/搜索隐藏时统一切回剪藏并重查，
+                // 查询落地后按 id 选中/打开，再由一次性 reveal 滚到目标并高亮。
+                if let Some(ix) = self.locate_clip_target_or_query(&id, window, cx) {
                     self.collection.selection = vec![id.clone()];
                     self.collection.anchor_ix = Some(ix);
                     self.load_selection();
                     self.open_any(ix, window, cx);
-                    if self.space == AppSpace::Clips {
-                        self.request_clip_reveal(&id);
-                    }
-                    self.show_notice(crate::i18n::t("已在 Fullfold 中打开").into());
-                } else {
-                    // 当前筛选/导航看不到该条目：清筛选与搜索后重查，落地后按 id 选中/打开并 reveal。
-                    self.clear_filters_for_hit_jump();
-                    self.navigation.nav = NavSel::All;
-                    self.apply_inplace_search_text("", window, cx);
-                    self.navigation.pending_panel_open = Some(id.clone());
-                    if self.space == AppSpace::Clips {
-                        self.request_clip_reveal(&id);
-                    }
-                    self.request_query(true);
-                    self.show_notice(crate::i18n::t("已在 Fullfold 中打开").into());
                 }
+                self.show_notice(crate::i18n::t("已在 Fullfold 中打开").into());
                 cx.notify();
             }
             Msg::Items(mut items) => {

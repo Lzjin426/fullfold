@@ -201,6 +201,10 @@ impl AppView {
                                     && self.navigation.nav != NavSel::Archived
                                 {
                                     // 目标文章可能已归档：自动切到归档再查一次，仍找不到才放弃标记。
+                                    // 重新挂起 reveal，等归档查询落地后再滚动，避免第一次查询 Drop 后不定位。
+                                    if let Some(id) = self.clip_images.pending_reader_id.clone() {
+                                        self.request_clip_reveal(&id);
+                                    }
                                     self.navigation.nav = NavSel::Archived;
                                     self.collection.reset_scroll_pending = true;
                                     self.request_query(false);
@@ -303,6 +307,22 @@ impl AppView {
                                     self.load_selection();
                                     self.open_any(ix, window, cx);
                                     cx.notify();
+                                } else if !self.navigation.search_text.trim().is_empty()
+                                    || !self.navigation.conds.is_empty()
+                                    || !matches!(self.navigation.nav, NavSel::All)
+                                {
+                                    // 正文/批注命中词或筛选条件可能把目标排除在列表外：再清一次
+                                    // 筛选/搜索/导航后重查，保留待定位词与高亮，绝不静默丢目标。
+                                    self.clear_filters_for_hit_jump();
+                                    self.navigation.nav = NavSel::All;
+                                    self.apply_inplace_search_text("", window, cx);
+                                    self.navigation.pending_panel_open = Some(id);
+                                    self.request_query(true);
+                                } else if self.navigation.nav != NavSel::Archived {
+                                    // 已清空全部过滤仍找不到：再试归档视图一次（外部入口可能指向归档剪藏）。
+                                    self.navigation.nav = NavSel::Archived;
+                                    self.navigation.pending_panel_open = Some(id);
+                                    self.request_query(true);
                                 } else {
                                     self.navigation.pending_panel_find = None;
                                     self.navigation.pending_panel_highlight = None;

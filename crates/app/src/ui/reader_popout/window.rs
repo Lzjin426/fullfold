@@ -237,9 +237,9 @@ impl AppView {
         #[cfg(not(target_family = "wasm"))]
         if let Some(main) = crate::app::run::main_window(cx) {
             let _ = main.handle.update(cx, |_, window, cx| {
-                let _ = main
-                    .view
-                    .update(cx, |main, cx| main.locate_clip_in_main(&id, prefer_snapshot, cx));
+                let _ = main.view.update(cx, |main, cx| {
+                    main.locate_clip_in_main(&id, prefer_snapshot, window, cx)
+                });
                 window.activate_window();
             });
             cx.notify();

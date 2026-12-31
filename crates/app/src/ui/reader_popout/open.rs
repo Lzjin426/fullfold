@@ -558,19 +558,30 @@ mod native {
             &mut self,
             id: &str,
             prefer_snapshot: bool,
+            window: &mut Window,
             cx: &mut Context<Self>,
         ) {
-            self.open_clip_in_pane(id.to_string(), cx);
-            // 独立阅读窗「在主窗口定位」是列表外入口：主窗口剪藏列表滚到并高亮该条目。
-            if self.space == AppSpace::Clips {
-                self.request_clip_reveal(id);
+            // 独立阅读窗「在主窗口定位」是列表外入口：若主窗在 Gallery 或被筛选/搜索
+            // 隐藏目标，统一清筛选并切回剪藏重查，落地后选中；列表就绪后一次性滚到目标。
+            if let Some(ix) = self.locate_clip_target_or_query(id, window, cx) {
+                self.collection.selection = vec![id.to_string()];
+                self.collection.anchor_ix = Some(ix);
+                self.load_selection();
             }
-            if prefer_snapshot
-                && let Some(clip) = &mut self.clip_reader
-                && clip.id == id
-                && clip.snapshot.is_some()
-            {
-                clip.view_mode = crate::ui::reader_pane::ReaderViewMode::Snapshot;
+            self.open_clip_in_pane(id.to_string(), cx);
+            let snapshot_ready = prefer_snapshot
+                && self.clip_reader.as_ref().is_some_and(|clip| {
+                    clip.id == id && !clip.loading && clip.snapshot.is_some()
+                });
+            if snapshot_ready {
+                if let Some(clip) = &mut self.clip_reader {
+                    clip.view_mode = crate::ui::reader_pane::ReaderViewMode::Snapshot;
+                }
+                self.navigation.pending_reader_snapshot = None;
+            } else if prefer_snapshot {
+                self.navigation.pending_reader_snapshot = Some(id.to_string());
+            } else {
+                self.navigation.pending_reader_snapshot = None;
             }
             if let Some(pop) = &mut self.reader_popout
                 && pop.key == reader_popout_key(id)

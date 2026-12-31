@@ -169,11 +169,89 @@ fn list_interactions_never_request_reveal_but_external_entries_do() {
         ("ui/reader_popout/open.rs", include_str!("../../src/ui/reader_popout/open.rs")),
     ] {
         assert!(
-            source.contains("request_clip_reveal"),
-            "{path} 是列表外跳转入口，必须挂起统一 reveal 请求"
+            source.contains("request_clip_reveal")
+                || source.contains("locate_clip_target_or_query"),
+            "{path} 是列表外跳转入口，必须挂起统一 reveal 请求或走统一定位回退"
         );
     }
     let workspace = include_str!("../../src/ui/content/workspace.rs");
     assert!(workspace.contains("sync_pending_clip_reveal"));
     assert!(workspace.contains("cancel_clip_reveal"), "用户手动滚动/空白点击必须取消 pending reveal");
+}
+
+fn source_between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
+    let from = source.find(start).unwrap_or_else(|| panic!("缺少片段起点：{start}"));
+    let rest = &source[from + start.len()..];
+    let to = rest.find(end).unwrap_or_else(|| panic!("缺少片段终点：{end}"));
+    &rest[..to]
+}
+
+#[::core::prelude::v1::test]
+fn external_entries_share_target_or_query_fallback() {
+    let reveal = include_str!("../../src/app/clip_reveal.rs");
+    let helper = source_between(
+        reveal,
+        "pub(crate) fn locate_clip_target_or_query(",
+        "/// 列表外命中跳转前的统一筛选清理",
+    );
+    for marker in [
+        "self.space == AppSpace::Clips",
+        "self.request_clip_reveal(id);",
+        "self.clear_filters_for_hit_jump();",
+        "self.navigation.nav = NavSel::All;",
+        "self.apply_inplace_search_text(\"\", window, cx);",
+        "self.navigation.pending_panel_open = Some(id.to_string());",
+        "self.set_space(AppSpace::Clips, window, cx);",
+        "self.request_query(true);",
+    ] {
+        assert!(helper.contains(marker), "统一回退 helper 缺少：{marker}");
+    }
+
+    let activity = include_str!("../../src/app/messages_activity.rs");
+    let bridge = source_between(activity, "Msg::BridgeOpenItem { id } => {", "Msg::Items(mut items) => {");
+    assert!(bridge.contains("self.locate_clip_target_or_query(&id, window, cx)"));
+    assert!(bridge.contains("self.open_any(ix, window, cx)"));
+    assert!(
+        !bridge.contains("self.space == AppSpace::Clips"),
+        "扩展打开不得再只在剪藏空间挂起 reveal，Gallery 收到时也必须回退切回剪藏"
+    );
+
+    let video = include_str!("../../src/app/video_actions.rs");
+    let jump = source_between(video, "pub(crate) fn jump_to_video_article(", "pub(crate) fn consume_pending_video_jump(");
+    assert!(jump.contains("self.video.pending_jump_play = Some((item_id.clone(), video_id, auto_play));"));
+    assert!(jump.contains("self.locate_clip_target_or_query(&item_id, window, cx)"));
+    assert!(jump.contains("self.open_clip_in_pane(item_id, cx);"));
+    assert!(
+        !jump.contains("self.request_clip_reveal(&item_id);"),
+        "视频直达目标被筛选/空间隐藏时必须走统一重查回退，不能直接挂 pending reveal 后静默 Drop"
+    );
+
+    let popout = include_str!("../../src/ui/reader_popout/open.rs");
+    let locate = source_between(popout, "pub(crate) fn locate_clip_in_main(", "pub(crate) fn reader_popout_keys(");
+    assert!(locate.contains("window: &mut Window"));
+    assert!(locate.contains("self.locate_clip_target_or_query(id, window, cx)"));
+    assert!(locate.contains("self.collection.selection = vec![id.to_string()];"));
+    assert!(locate.contains("self.collection.anchor_ix = Some(ix);"));
+    assert!(locate.contains("self.load_selection();"));
+    assert!(locate.contains("self.open_clip_in_pane(id.to_string(), cx);"));
+    assert!(locate.contains("self.navigation.pending_reader_snapshot = Some(id.to_string());"));
+    assert!(!locate.contains("if self.space == AppSpace::Clips"));
+
+    let popout_window = include_str!("../../src/ui/reader_popout/window.rs");
+    assert!(popout_window.contains("main.locate_clip_in_main(&id, prefer_snapshot, window, cx)"));
+    let wasm_stub = include_str!("../../src/ui/reader_popout/wasm_stub.rs");
+    assert!(wasm_stub.contains("_window: &mut Window"));
+
+    let preview = include_str!("../../src/ui/search_panel/preview.rs");
+    assert!(preview.contains("this.locate_clip_target_or_query(&rid_c, window, cx)"));
+    let library = include_str!("../../src/app/messages_library.rs");
+    assert!(library.contains("self.navigation.nav = NavSel::Archived;"));
+    assert!(library.contains("self.apply_inplace_search_text(\"\", window, cx);"));
+    assert!(
+        library.contains("self.request_clip_reveal(&id);"),
+        "剪藏配图归档回退必须重挂 reveal，避免首次查询 Drop 后不定位"
+    );
+    let loading = include_str!("../../src/ui/reader/loading.rs");
+    assert!(loading.contains(".pending_reader_snapshot"));
+    assert!(loading.contains("let want_snapshot = default_snapshot || (prefer_snapshot && clip.snapshot.is_some());"));
 }

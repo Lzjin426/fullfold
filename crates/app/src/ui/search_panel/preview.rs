@@ -394,10 +394,14 @@ impl AppView {
                                     .child(icon_el(IconName::ChevronRight, 12., p.text_tertiary))
                                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                         this.close_search_panel(window, cx);
-                                        this.clear_filters_for_hit_jump();
-                                        this.navigation.pending_panel_open = Some(rid_c.clone());
-                                        this.request_clip_reveal(&rid_c);
-                                        this.set_space(AppSpace::Clips, window, cx);
+                                        if let Some(ix) =
+                                            this.locate_clip_target_or_query(&rid_c, window, cx)
+                                        {
+                                            this.collection.selection = vec![rid_c.clone()];
+                                            this.collection.anchor_ix = Some(ix);
+                                            this.load_selection();
+                                            this.open_any(ix, window, cx);
+                                        }
                                         cx.notify();
                                     })),
                             );

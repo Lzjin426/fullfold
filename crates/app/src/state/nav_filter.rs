@@ -156,6 +156,8 @@ pub(crate) struct NavFilterState {
     pub(crate) pending_panel_find: Option<String>,
     /// 面板批注命中点击后要定位的高亮 ID；打开剪藏阅读器时消费。
     pub(crate) pending_panel_highlight: Option<String>,
+    /// 独立窗「查看网页快照」定位：目标正文提交后优先切快照并消费一次。
+    pub(crate) pending_reader_snapshot: Option<ItemId>,
     /// 会话内最近搜索（不持久化）。
     pub(crate) panel_recents: Vec<String>,
     /// 会话内最近打开（搜索面板「最近打开」分组，不持久化）。
@@ -203,6 +205,7 @@ impl NavFilterState {
         self.pending_panel_open = None;
         self.pending_panel_find = None;
         self.pending_panel_highlight = None;
+        self.pending_reader_snapshot = None;
         self.panel_recents.clear();
         self.panel_recent_opened.clear();
         self.panel_move_pending = None;

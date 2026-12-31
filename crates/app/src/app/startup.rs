@@ -243,6 +243,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             collapsed_folders: HashSet::new(),
             search_panel: None,
             pending_panel_open: None, pending_panel_find: None, pending_panel_highlight: None,
+            pending_reader_snapshot: None,
             panel_recents: Vec::new(), panel_recent_opened: Vec::new(), panel_move_pending: None, last_search_return: None,
             quick_jump: None, quick_jump_recents: state::quick_jump::load_persisted(),
             quick_jump_destinations: state::quick_jump::QuickJumpDestinationState::default(),

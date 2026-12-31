@@ -82,6 +82,37 @@ impl AppView {
         }
     }
 
+    /// 列表外入口统一将剪藏目标带回当前可见列表并安排一次性 reveal：
+    /// - 目标已在剪藏列表：直接挂起 reveal 并返回其下标（调用方保持原选中/打开逻辑）；
+    /// - 目标被空间/筛选/搜索/导航隐藏：切回剪藏、清筛选/搜索/导航回全部、挂起按 id
+    ///   打开并重查；查询落地后由 `pending_panel_open` 选中/打开，再由 reveal 滚到目标。
+    pub(crate) fn locate_clip_target_or_query(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        if self.space == AppSpace::Clips
+            && let Some(ix) = self.collection.items.iter().position(|item| item.id == id)
+        {
+            // 新的外部跳转取代尚未落地的旧按 id 打开/揭示请求。
+            self.navigation.pending_panel_open = None;
+            self.request_clip_reveal(id);
+            return Some(ix);
+        }
+        self.clear_filters_for_hit_jump();
+        self.navigation.nav = NavSel::All;
+        self.apply_inplace_search_text("", window, cx);
+        self.navigation.pending_panel_open = Some(id.to_string());
+        if self.space != AppSpace::Clips {
+            self.set_space(AppSpace::Clips, window, cx);
+        } else {
+            self.request_query(true);
+        }
+        self.request_clip_reveal(id);
+        None
+    }
+
     /// 列表外命中跳转前的统一筛选清理：退出配图视图、把会过滤目标的导航退回全部并清条件。
     pub(crate) fn clear_filters_for_hit_jump(&mut self) {
         self.leave_clip_images_view();

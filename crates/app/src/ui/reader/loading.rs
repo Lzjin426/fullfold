@@ -61,6 +61,8 @@ impl AppView {
             }
             return;
         }
+        // 切到别的文章即取代尚未提交的独立窗快照偏好。
+        self.navigation.pending_reader_snapshot = None;
         crate::boot_perf::article_open_begin();
         // 切文章立即取消上一篇在飞的全文翻译，迟到回包按文章键/请求号丢弃。
         self.translation.reader.cancel_in_flight();
@@ -143,6 +145,11 @@ impl AppView {
         if self.clip_reader.as_ref().map(|c| &c.id) != Some(&id) {
             return false;
         }
+        let prefer_snapshot = self
+            .navigation
+            .pending_reader_snapshot
+            .take()
+            .is_some_and(|target| target == id);
         let is_article = item.kind == ItemKind::Article;
         let template_state = TemplateViewState::for_template(item.template.as_ref());
         let default_snapshot = is_article
@@ -188,8 +195,9 @@ impl AppView {
         clip.image_adopt = crate::image_adopt::ImageAdoptState::default();
         clip.social_media_ix = 0;
         clip.social_deck_expanded = false;
-        // 与旧行为一致：切到新条目统一落回纯净阅读；快照入口由顶栏按需再开。
-        clip.view_mode = if default_snapshot {
+        // 与旧行为一致：切到新条目统一落回纯净阅读；独立窗显式偏好或顶栏快照入口另行打开。
+        let want_snapshot = default_snapshot || (prefer_snapshot && clip.snapshot.is_some());
+        clip.view_mode = if want_snapshot {
             ReaderViewMode::Snapshot
         } else {
             ReaderViewMode::Clean
@@ -198,7 +206,7 @@ impl AppView {
         // 文章复位不带动画：滑块直接落到默认模式，不从上一次的旧相位滑过来。
         self.presentation
             .reader_seg_slide
-            .jump(if default_snapshot { 1.0 } else { 0.0 });
+            .jump(if want_snapshot { 1.0 } else { 0.0 });
         let body_bytes = if clip.item.as_ref().is_some_and(|i| i.kind == ItemKind::Article) {
             clip.markdown.as_ref().map(|m| m.len()).unwrap_or(0)
         } else {
