@@ -2128,6 +2128,7 @@ function cleanParamsView(
       (ch === 'x' || ch === 'X') &&
       text[i - 1] !== '?' &&
       text[i - 1] !== '#' &&
+      /[.!)(,。！），]/.test(text.slice(tokenStart, i)) &&
       tailStartsXsecParam(text.slice(i))
     ) {
       tokens.push({ start: tokenStart, end: i, sep: pendingSep });
@@ -3162,9 +3163,9 @@ function decodeHtmlEntitiesCollapsed(input: string): string {
 
 function fallbackDecodedResidualSensitive(value: string): boolean {
   const lower = value.toLowerCase();
-  if (lower.includes('xiaohongshu')) return true;
   const hasKey = lower.includes('xsec_token') || lower.includes('xsec_source');
   if (!hasKey) return false;
+  if (lower.includes('xiaohongshu')) return true;
   if (lower.includes('http://') || lower.includes('https://') || lower.includes('//')) {
     return false;
   }

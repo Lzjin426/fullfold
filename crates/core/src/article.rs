@@ -3121,6 +3121,9 @@ fn clean_params_view(
             && i > token_start
             && matches!(b, b'x' | b'X')
             && !matches!(bytes.get(i.wrapping_sub(1)), Some(b'?' | b'#'))
+            && text[token_start..i]
+                .chars()
+                .any(|c| matches!(c, '.' | '!' | ')' | ',' | '。' | '！' | '）' | '，'))
             && tail_starts_xsec_param(&text[i..])
         {
             tokens.push((token_start, i, pending_sep));
@@ -4315,13 +4318,13 @@ fn decode_entities_collapsed(input: &str) -> String {
 }
 
 fn fallback_decoded_residual_sensitive(text: &str) -> bool {
-    if contains_ignore_ascii_case(text, "xiaohongshu") {
-        return true;
-    }
     let has_key = contains_ignore_ascii_case(text, "xsec_token")
         || contains_ignore_ascii_case(text, "xsec_source");
     if !has_key {
         return false;
+    }
+    if contains_ignore_ascii_case(text, "xiaohongshu") {
+        return true;
     }
     let lower = text.to_ascii_lowercase();
     if lower.contains("http://") || lower.contains("https://") || lower.contains("//") {
