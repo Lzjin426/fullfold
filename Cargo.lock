@@ -2427,6 +2427,7 @@ dependencies = [
  "kamadak-exif",
  "pulldown-cmark",
  "quick-xml 0.37.5",
+ "ring",
  "resvg",
  "rusqlite",
  "serde",

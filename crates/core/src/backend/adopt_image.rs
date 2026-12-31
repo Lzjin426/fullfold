@@ -852,7 +852,7 @@ impl super::Fullfold {
         };
         // 仅当同图条目里已记录当前库、当前文章、当前目标的出处时，才算“已记入当前出处”。
         let source_recorded = existing.sources.iter().any(|source| {
-            source.library_id == self.library_id
+            source.library_id == self.library_id()
                 && source.article_id == article.id
                 && source.dest == paths.normalized_dest
         });
@@ -953,7 +953,7 @@ impl super::Fullfold {
             self.restore_one_locked(item_id)?;
         }
         let source_ref = ItemSourceRef {
-            library_id: self.library_id.clone(),
+            library_id: self.library_id(),
             article_id: article.id.clone(),
             dest: prepared.dest.clone(),
         };
@@ -990,7 +990,7 @@ impl super::Fullfold {
         let (article, article_dir) = self.adopt_article_context(article_id)?;
         let prepared = self.prepare_article_image(&article, &article_dir, dest)?;
         let source_ref = ItemSourceRef {
-            library_id: self.library_id.clone(),
+            library_id: self.library_id(),
             article_id: article.id.clone(),
             dest: prepared.dest.clone(),
         };

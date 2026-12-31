@@ -4,6 +4,7 @@
 //! 返回 `202 {job_id}`（封面下载有界，通常数秒内）。失败或超时会返回明确错误，
 //! 桥据此回 503 让扩展保留离线队列重试；后台仍会执行并回推桌面端可见通知。
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -24,8 +25,8 @@ pub(crate) struct AppVideoSink {
     pending: Arc<AtomicUsize>,
     /// 桥共享的库状态：未开库时 submit 直接返回明确错误（扩展保留离线队列）。
     status: Arc<Mutex<BridgeStatus>>,
-    /// 本桥句柄所属图库的稳定身份：随任务携带，切库后旧任务由后台拒绝且不写新库。
-    library_stamp: String,
+    /// 库根随桥句柄固定。同目录采用新库 ID 时，下一条请求读取更新后的 ID。
+    library_root: PathBuf,
     counter: AtomicU64,
 }
 
@@ -34,16 +35,22 @@ impl AppVideoSink {
         jobs: Sender<Job>,
         pending: Arc<AtomicUsize>,
         status: Arc<Mutex<BridgeStatus>>,
-        library_stamp: String,
+        library_root: PathBuf,
     ) -> Self {
         Self {
             jobs,
             pending,
             status,
-            library_stamp,
+            library_root,
             counter: AtomicU64::new(0),
         }
     }
+}
+
+/// 在请求入队时读取本桥的图库 ID，并与该桥固定的库根绑定。
+pub(crate) fn bridge_library_stamp(status: &Mutex<BridgeStatus>, root: &Path) -> Option<String> {
+    let status = status.lock().ok()?;
+    Some(crate::bg::library_stamp_parts(status.library.as_deref()?, root))
 }
 
 /// 视频桥任务身份校验：请求必须携带非空且与当前后端一致的图库身份。
@@ -56,14 +63,9 @@ pub(crate) fn video_bridge_intake_library_matches(
 
 impl VideoCaptureSink for AppVideoSink {
     fn submit(&self, request: VideoCaptureRequest) -> Result<VideoSubmitOutcome, String> {
-        if self
-            .status
-            .lock()
-            .map(|status| status.library.is_none())
-            .unwrap_or(true)
-        {
+        let Some(library_stamp) = bridge_library_stamp(&self.status, &self.library_root) else {
             return Err(crate::i18n::t("桌面端尚未打开图库").to_string());
-        }
+        };
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis())
@@ -83,7 +85,7 @@ impl VideoCaptureSink for AppVideoSink {
             .send(Job::VideoBridgeIntake {
                 request,
                 job_id: job_id.clone(),
-                library_stamp: self.library_stamp.clone(),
+                library_stamp,
                 reply: reply_tx,
             })
             .is_err()
@@ -138,10 +140,34 @@ mod tests {
     }
 
     #[test]
+    fn desktop_sync_regression_adopted_library_is_used_by_existing_video_sink() {
+        let (tx, rx) = channel();
+        let status = open_status();
+        let sink = AppVideoSink::new(
+            tx,
+            Arc::new(AtomicUsize::new(0)),
+            status.clone(),
+            PathBuf::from("C:/example-library"),
+        );
+        status.lock().unwrap().library = Some("lib-adopted".into());
+        let worker = std::thread::spawn(move || {
+            sink.submit(request(fullfold_bridge::VideoPlatform::X))
+        });
+        let Job::VideoBridgeIntake { library_stamp, reply, .. } =
+            rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap()
+        else {
+            panic!("expected a video intake job");
+        };
+        reply.send(Ok(())).unwrap();
+        worker.join().unwrap().unwrap();
+        assert_eq!(library_stamp, "lib-adopted|C:/example-library");
+    }
+
+    #[test]
     fn submit_waits_for_persisted_reply_before_returning_receipt() {
         let (tx, rx) = channel();
         let pending = Arc::new(AtomicUsize::new(0));
-        let sink = Arc::new(AppVideoSink::new(tx, pending.clone(), open_status(), SAMPLE_LIBRARY_STAMP.to_string()));
+        let sink = Arc::new(AppVideoSink::new(tx, pending.clone(), open_status(), PathBuf::from("C:/example-library")));
         let worker = {
             let sink = sink.clone();
             std::thread::spawn(move || sink.submit(request(fullfold_bridge::VideoPlatform::Xiaohongshu)))
@@ -168,7 +194,7 @@ mod tests {
     fn submit_surfaces_background_failure_without_returning_202() {
         let (tx, rx) = channel();
         let pending = Arc::new(AtomicUsize::new(0));
-        let sink = Arc::new(AppVideoSink::new(tx, pending.clone(), open_status(), SAMPLE_LIBRARY_STAMP.to_string()));
+        let sink = Arc::new(AppVideoSink::new(tx, pending.clone(), open_status(), PathBuf::from("C:/example-library")));
         let worker = {
             let sink = sink.clone();
             std::thread::spawn(move || sink.submit(request(fullfold_bridge::VideoPlatform::X)))
@@ -185,7 +211,7 @@ mod tests {
     fn submit_without_library_returns_explicit_error() {
         let (tx, _rx) = channel();
         let status = Arc::new(Mutex::new(BridgeStatus::default()));
-        let sink = AppVideoSink::new(tx, Arc::new(AtomicUsize::new(0)), status, SAMPLE_LIBRARY_STAMP.to_string());
+        let sink = AppVideoSink::new(tx, Arc::new(AtomicUsize::new(0)), status, PathBuf::from("C:/example-library"));
         let error = sink
             .submit(request(fullfold_bridge::VideoPlatform::X))
             .expect_err("未开库必须明确报错，不能静默入队");
@@ -197,7 +223,7 @@ mod tests {
         let (tx, rx) = channel();
         drop(rx);
         let pending = Arc::new(AtomicUsize::new(0));
-        let sink = AppVideoSink::new(tx, pending.clone(), open_status(), SAMPLE_LIBRARY_STAMP.to_string());
+        let sink = AppVideoSink::new(tx, pending.clone(), open_status(), PathBuf::from("C:/example-library"));
         let error = sink
             .submit(request(fullfold_bridge::VideoPlatform::X))
             .expect_err("通道关闭必须报错而不是 panic");
@@ -216,7 +242,7 @@ mod tests {
     #[test]
     fn session_platforms_cover_all_supported_video_sites() {
         let (tx, rx) = channel();
-        let sink = AppVideoSink::new(tx, Arc::new(AtomicUsize::new(0)), open_status(), SAMPLE_LIBRARY_STAMP.to_string());
+        let sink = AppVideoSink::new(tx, Arc::new(AtomicUsize::new(0)), open_status(), PathBuf::from("C:/example-library"));
         let sink = Arc::new(sink);
         for (platform, expect) in [
             (fullfold_bridge::VideoPlatform::Xiaohongshu, Some("xiaohongshu")),

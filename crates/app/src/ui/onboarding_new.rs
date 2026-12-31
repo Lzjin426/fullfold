@@ -239,6 +239,9 @@ impl AppView {
                 cx.notify();
             }
             Ok(target) => {
+                if self.pending_cloud_join.is_some() {
+                    self.pending_cloud_join_root = Some(target.clone());
+                }
                 if let Some(w) = &mut self.welcome {
                     w.created_new = true;
                     w.place_menu_open = false;
@@ -416,6 +419,19 @@ impl AppView {
             );
 
         let mut col = v_flex().w_full().gap(px(10.)).child(form_box);
+        if self.pending_cloud_join.is_some() {
+            col = col.child(
+                div()
+                    .w_full()
+                    .px(px(6.))
+                    .text_size(px(12.))
+                    .line_height(relative(1.5))
+                    .text_color(s.text3)
+                    .child(crate::i18n::t(
+                        "已确认远端图库：请为本机选择新的空位置下载，原图库保持不动；两个同名但内容不同的非空图库不会自动合并。",
+                    )),
+            );
+        }
 
         if menu_open {
             let mut menu = group_surface(s).p(px(4.)).gap(px(2.));
@@ -581,6 +597,8 @@ impl AppView {
         let left_btn = if can_cancel {
             self.onboarding_back_button(cx)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.pending_cloud_join = None;
+                    this.pending_cloud_join_root = None;
                     if let Some(w) = &mut this.welcome {
                         w.mode_new = false;
                         w.error = None;

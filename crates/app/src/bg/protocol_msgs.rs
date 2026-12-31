@@ -544,8 +544,9 @@ pub enum Msg {
         choice: fullfold_core::recapture::RecaptureChoice,
         result: std::result::Result<CaptureReport, String>,
     },
-    /// 粘贴链接秒存完成。
+    /// 视频秒存完成，扩展入口携带它的图库身份。
     VideoIntakeDone {
+        library_stamp: Option<String>,
         result: std::result::Result<VideoIntakeNotice, String>,
     },
     /// 视频秒存失败（含桥「存视频」）：桌面端给持久通知，绝不只写日志。
@@ -667,6 +668,55 @@ pub enum Msg {
         request_id: u64,
         result: std::result::Result<u64, String>,
     },
+    /// 云同步状态读取完成。
+    CloudSyncStatusDone {
+        request_id: u64,
+        library_stamp: String,
+        result: std::result::Result<fullfold_core::CloudSyncStatus, String>,
+    },
+    /// 云同步只读连接测试结果。
+    CloudSyncTestDone {
+        request_id: u64,
+        library_stamp: String,
+        result: std::result::Result<(), String>,
+    },
+    /// 云同步阶段进度（自动同步的 `request_id` 为 `None`）。
+    CloudSyncProgress {
+        library_stamp: String,
+        request_id: Option<u64>,
+        auto: bool,
+        progress: fullfold_core::CloudSyncProgress,
+    },
+    /// 云同步一次运行完成（含自动有界重试提示）。
+    CloudSyncRunDone {
+        request_id: Option<u64>,
+        library_stamp: String,
+        library_id: Option<String>,
+        action: fullfold_core::CloudSyncAction,
+        auto: bool,
+        retry: Option<crate::state::cloud_sync::CloudSyncRetryInfo>,
+        auth_failed: bool,
+        result: std::result::Result<fullfold_core::CloudSyncSummary, String>,
+    },
+    /// 云同步冲突原稿列表读取完成。
+    CloudSyncConflictsDone {
+        request_id: u64,
+        library_stamp: String,
+        result: std::result::Result<Vec<fullfold_core::CloudSyncConflict>, String>,
+    },
+    /// 云同步正文冲突副本只读文本读取完成。
+    CloudSyncConflictBodyDone {
+        request_id: u64,
+        library_stamp: String,
+        result: std::result::Result<String, String>,
+    },
+    /// 云同步采用冲突原稿标题完成。
+    CloudSyncResolveTitleDone {
+        request_id: u64,
+        library_stamp: String,
+        item_id: ItemId,
+        result: std::result::Result<Item, String>,
+    },
     /// 迁移 / 导出预检完成（迟到回包按请求号与库代次丢弃）。
     MigrationScanDone {
         request_id: u64,
@@ -697,4 +747,24 @@ pub enum Msg {
         updated: usize,
         ms: u64,
     },
+}
+
+impl Msg {
+    /// 取已落盘剪藏的图库身份。重复文章也可能更新已有条目的标签和目录。
+    pub(crate) fn completed_capture_stamp(&self) -> Option<&str> {
+        match self {
+            Self::CaptureSaved {
+                library_stamp,
+                accepted,
+                duplicates,
+                kind,
+                ..
+            } if *accepted > 0 || (*kind == CaptureKind::Article && *duplicates > 0) => {
+                Some(library_stamp)
+            }
+            Self::RecaptureApplied { library_stamp, result: Ok(_), .. } => Some(library_stamp),
+            Self::VideoIntakeDone { library_stamp: Some(stamp), result: Ok(_) } => Some(stamp),
+            _ => None,
+        }
+    }
 }

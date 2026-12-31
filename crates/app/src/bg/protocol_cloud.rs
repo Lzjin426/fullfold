@@ -1,0 +1,60 @@
+//! 云同步后台 Job 载荷：独立于 `protocol.rs`，避免主协议文件继续膨胀。
+
+use std::path::PathBuf;
+
+use fullfold_core::{CloudSyncAction, CloudSyncTarget, ItemId};
+
+#[derive(Debug, Clone)]
+pub enum CloudJob {
+    /// 读取本地同步状态。
+    Status {
+        request_id: u64,
+        library_stamp: String,
+    },
+    /// 只读连接测试（不写远端、不开启自动同步）。
+    Test {
+        request_id: u64,
+        library_stamp: String,
+        target: CloudSyncTarget,
+    },
+    /// 创建/加入/立即同步/重试隔离项。
+    Run {
+        request_id: u64,
+        library_stamp: String,
+        action: CloudSyncAction,
+        target: CloudSyncTarget,
+    },
+    /// 读取本地冲突原稿列表。
+    Conflicts {
+        request_id: u64,
+        library_stamp: String,
+    },
+    /// 安全读取正文冲突副本（仅图库内 conflict-*content.md 文本）。
+    ReadConflictBody {
+        request_id: u64,
+        library_stamp: String,
+        path: PathBuf,
+    },
+    /// 采用某个冲突原稿标题。
+    ResolveTitle {
+        request_id: u64,
+        library_stamp: String,
+        item_id: ItemId,
+        title: String,
+    },
+    /// 更新当前会话的自动同步配置（仅内存凭据）。
+    UpdateSession {
+        library_stamp: String,
+        target: Option<CloudSyncTarget>,
+        auto_sync: bool,
+        trigger: bool,
+    },
+    /// 异步剪藏成功落盘后，按所属图库安排合并同步。
+    LocalChange { library_stamp: String },
+    /// 窗口回到前台：自动同步开启时检查一次。
+    Foreground { library_stamp: String },
+    /// 断开连接：取消任务与自动同步，不动本地图库。
+    Disconnect { library_stamp: String },
+    /// 退出/关窗：停止后台同步线程且不再自动重启。
+    Shutdown,
+}

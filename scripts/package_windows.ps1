@@ -5,6 +5,7 @@
 .EXAMPLE
 pwsh -File scripts/package_windows.ps1 -Tag v0.0.2 -Profile dist
 pwsh -File scripts/package_windows.ps1 -Tag v0.0.2 -Profile release -SkipBuild
+pwsh -File scripts/package_windows.ps1 -Trial -Profile dist
 #>
 param(
     [string]$Tag,
@@ -12,15 +13,20 @@ param(
     [string]$Profile = 'dist',
     [switch]$SkipBuild,
     [string]$OutDir,
-    [string]$Iscc
+    [string]$Iscc,
+    [switch]$Trial
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 
-# 正式发包固定正式版身份：即使本机环境里留着 FULLFOLD_DEV_EDITION=1，
-# 打出来的安装包也必须是 Fullfold（不是 Fullfold Dev）。
-$env:FULLFOLD_DEV_EDITION = '0'
+if ($Trial -and $SkipBuild) {
+    throw '-Trial requires a fresh Dev build and cannot be combined with -SkipBuild.'
+}
+if (!$Trial) {
+    # 正式发包保持正式版身份，不受调用者环境变量影响。
+    $env:FULLFOLD_DEV_EDITION = '0'
+}
 
 function Resolve-CargoVersion {
     param([string]$CargoToml)
@@ -77,8 +83,19 @@ if (!$Tag) {
     $Tag = "v$cargoVersion"
 }
 $appVersion = $Tag -replace '^[vV]', ''
+$packageName = 'Fullfold'
+$checksumsName = 'SHA256SUMS.txt'
+if ($Trial) {
+    if ($Tag -notmatch '^v?\d+\.\d+\.\d+([.-][0-9A-Za-z.-]+)?$') {
+        throw 'Invalid trial package version.'
+    }
+    $packageName = 'Fullfold Dev'
+    $checksumsName = 'SHA256SUMS-trial.txt'
+}
+$artifactPrefix = $packageName.Replace(' ', '-')
+$installedExeName = "${packageName}.exe"
 if (!$OutDir) {
-    $OutDir = Join-Path $root "dist\$Tag"
+    $OutDir = if ($Trial) { Join-Path $root "dist\trial\$Tag" } else { Join-Path $root "dist\$Tag" }
 }
 $isccPath = Resolve-Iscc $Iscc
 $redistDir = Resolve-VcRedistDir
@@ -94,11 +111,24 @@ foreach ($dll in $crtDlls) {
 }
 
 $stageRoot = Join-Path ([IO.Path]::GetTempPath()) ("fullfold-win-pkg-" + [guid]::NewGuid().ToString('N'))
-$stageDir = Join-Path $stageRoot 'Fullfold'
+$stageDir = Join-Path $stageRoot $packageName
+$binDir = Join-Path $root "target\$Profile"
+$previousEdition = $env:FULLFOLD_DEV_EDITION
+$previousTrial = $env:FULLFOLD_WINDOWS_TRIAL
 
 Push-Location $root
 try {
-    if (!$SkipBuild) {
+    if ($Trial) {
+        $env:FULLFOLD_DEV_EDITION = '1'
+        $env:FULLFOLD_WINDOWS_TRIAL = '1'
+        $targetRoot = Join-Path $root 'target\windows-trial'
+        $trialTarget = 'x86_64-pc-windows-msvc'
+        $cargoProfile = if ($Profile -eq 'debug') { 'dev' } else { $Profile }
+        $binDir = Join-Path $targetRoot "$trialTarget\$Profile"
+        Write-Output "Building Fullfold Dev trial (profile=$Profile, target=$trialTarget)..."
+        & cargo build --profile $cargoProfile --locked --target $trialTarget --target-dir $targetRoot -p fullfold-app
+        if ($LASTEXITCODE -ne 0) { throw "Trial cargo build failed with exit code $LASTEXITCODE" }
+    } elseif (!$SkipBuild) {
         Write-Output "Building fullfold-app & fullfold-cli (profile=$Profile)..."
         if ($Profile -eq 'release') {
             & cargo build --release --locked -p fullfold-app -p fullfold-cli
@@ -110,18 +140,20 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
     }
 
-    $binDir = Join-Path $root "target\$Profile"
     $appExe = Join-Path $binDir 'fullfold.exe'
     $cliExe = Join-Path $binDir 'fullfold-cli.exe'
     if (!(Test-Path -LiteralPath $appExe)) { throw "Missing built app binary: $appExe" }
-    if (!(Test-Path -LiteralPath $cliExe)) { throw "Missing built CLI binary: $cliExe" }
+    if (!$Trial -and !(Test-Path -LiteralPath $cliExe)) { throw "Missing built CLI binary: $cliExe" }
 
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-    Copy-Item -LiteralPath $appExe -Destination (Join-Path $stageDir 'Fullfold.exe') -Force
-    Copy-Item -LiteralPath $cliExe -Destination (Join-Path $stageDir 'fullfold-cli.exe') -Force
+    Copy-Item -LiteralPath $appExe -Destination (Join-Path $stageDir $installedExeName) -Force
+    # CLI 默认查找正式版设置，桌面试用包只带桌面程序。
+    if (!$Trial) {
+        Copy-Item -LiteralPath $cliExe -Destination (Join-Path $stageDir 'fullfold-cli.exe') -Force
+    }
     foreach ($dllPath in $crtPaths) {
         Copy-Item -LiteralPath $dllPath -Destination $stageDir -Force
     }
@@ -132,19 +164,21 @@ try {
     }
 
     # 1) 绿色便携压缩包（保留给免安装用户与老版本更新兼容）
-    $zipName = "Fullfold-$Tag-windows-x64.zip"
+    $zipName = "$artifactPrefix-$Tag-windows-x64.zip"
     $zipPath = Join-Path $OutDir $zipName
     if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
     Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal
 
     # 2) 一键安装向导（Inno Setup 6）
     $issFile = Join-Path $root 'packaging\windows\fullfold.iss'
-    $setupName = "Fullfold-$Tag-windows-x64-setup.exe"
+    $setupName = "$artifactPrefix-$Tag-windows-x64-setup.exe"
     $setupPath = Join-Path $OutDir $setupName
     if (Test-Path -LiteralPath $setupPath) { Remove-Item -LiteralPath $setupPath -Force }
 
     Write-Output "Compiling Windows installer with $isccPath..."
-    & $isccPath "/DAppVersion=$appVersion" "/DAppTag=$Tag" "/DAppSource=$stageDir" "/O$OutDir" $issFile
+    $isccArgs = @("/DAppVersion=$appVersion", "/DAppTag=$Tag", "/DAppSource=$stageDir", "/O$OutDir")
+    if ($Trial) { $isccArgs += '/DFullfoldTrial=1' }
+    & $isccPath @isccArgs $issFile
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE" }
 
     if (!(Test-Path -LiteralPath $setupPath)) { throw "Expected installer was not produced: $setupPath" }
@@ -157,7 +191,7 @@ try {
         $digest = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
         "$digest  $name"
     }
-    $checksumPath = Join-Path $OutDir 'SHA256SUMS.txt'
+    $checksumPath = Join-Path $OutDir $checksumsName
     [IO.File]::WriteAllText(
         $checksumPath,
         (($checksumLines -join "`n") + "`n"),
@@ -170,6 +204,10 @@ try {
     Write-Output "Windows portable zip ready: $zipPath ($zipMB MB)"
     Write-Output "Windows SHA256SUMS ready: $checksumPath"
 } finally {
+    if ($Trial) {
+        $env:FULLFOLD_DEV_EDITION = $previousEdition
+        $env:FULLFOLD_WINDOWS_TRIAL = $previousTrial
+    }
     Pop-Location
     if (Test-Path -LiteralPath $stageRoot) {
         Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue

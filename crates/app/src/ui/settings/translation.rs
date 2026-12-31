@@ -53,11 +53,11 @@ fn field_label_width_now() -> f32 {
 }
 
 /// 标签列 + 间距，供辅助链接与测试连接行与控件左缘对齐。
-fn field_control_inset() -> f32 {
+pub(super) fn field_control_inset() -> f32 {
     field_label_width_now() + FIELD_GAP
 }
 
-fn field_line(label: &str, s: &SettingsStyle, control: impl IntoElement) -> Div {
+pub(super) fn field_line(label: &str, s: &SettingsStyle, control: impl IntoElement) -> Div {
     h_flex()
         .w_full()
         .items_center()

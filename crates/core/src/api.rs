@@ -319,6 +319,57 @@ pub enum CoreError {
     Canceled,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct CloudSyncRequestError {
+    message: String,
+    auth_failed: bool,
+    retry_after: Option<std::time::Duration>,
+}
+
+impl CoreError {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn cloud_sync_request(
+        message: String,
+        kind: std::io::ErrorKind,
+        auth_failed: bool,
+        retry_after: Option<std::time::Duration>,
+    ) -> Self {
+        Self::Io(std::io::Error::new(
+            kind,
+            CloudSyncRequestError { message, auth_failed, retry_after },
+        ))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn with_cloud_sync_retry_after(self, delay: std::time::Duration) -> Self {
+        let auth_failed = self.cloud_sync_auth_failed();
+        match self {
+            Self::Io(error) => {
+                Self::cloud_sync_request(error.to_string(), error.kind(), auth_failed, Some(delay))
+            }
+            error => error,
+        }
+    }
+
+    fn cloud_sync_response(&self) -> Option<&CloudSyncRequestError> {
+        match self {
+            Self::Io(error) => error.get_ref()?.downcast_ref(),
+            _ => None,
+        }
+    }
+
+    /// 服务端拒绝当前云同步授权。
+    pub fn cloud_sync_auth_failed(&self) -> bool {
+        self.cloud_sync_response().is_some_and(|error| error.auth_failed)
+    }
+
+    /// 服务端给出的下次请求等待时长。
+    pub fn cloud_sync_retry_after(&self) -> Option<std::time::Duration> {
+        self.cloud_sync_response()?.retry_after
+    }
+}
+
 /// 核心库统一返回类型。
 pub type Result<T> = std::result::Result<T, CoreError>;
 
@@ -1827,6 +1878,168 @@ pub fn highlight_ops_between(current: &[Highlight], target: &[Highlight]) -> Hig
 /// 整库回收站快照。主键去重，类型和删除时间也参与复核，防止恢复后再次移入。
 pub type TrashSnapshot = std::collections::BTreeMap<ItemId, (ItemKind, i64)>;
 
+/// 云同步协议。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudSyncProvider {
+    /// WebDAV。
+    WebDav,
+    /// S3 兼容对象存储。
+    S3,
+}
+
+/// 一次云同步请求的远端目标与凭据（仅内存传入；`Debug` 脱敏）。
+#[derive(Clone, PartialEq, Eq)]
+pub struct CloudSyncTarget {
+    /// 协议。
+    pub provider: CloudSyncProvider,
+    /// WebDAV 根地址或 S3 服务端点。
+    pub endpoint: String,
+    /// S3 存储桶（WebDAV 忽略）。
+    pub bucket: String,
+    /// S3 区域（空值回退 `auto`）。
+    pub region: String,
+    /// S3 对象前缀（空值回退 `fullfold`）。
+    pub prefix: String,
+    /// S3 寻址方式覆盖；`None` 自动选择。
+    pub path_style: Option<bool>,
+    /// WebDAV 用户名或 S3 Access Key ID。
+    pub username: String,
+    /// WebDAV 密码或 S3 Secret Key。
+    pub secret: String,
+    /// S3 临时凭据会话令牌（可选）。
+    pub session_token: Option<String>,
+}
+
+impl std::fmt::Debug for CloudSyncTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudSyncTarget")
+            .field("provider", &self.provider)
+            .field("endpoint", &self.endpoint)
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("prefix", &self.prefix)
+            .field("path_style", &self.path_style)
+            .field("username", &"<redacted>")
+            .field("secret", &"<redacted>")
+            .field(
+                "session_token",
+                &self.session_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+/// 云同步连接/执行动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudSyncAction {
+    /// 创建云端图库：启用本机同步并把当前图库同步到所选远端。
+    Create,
+    /// 加入已有云端图库：仅空图库可用，不覆盖远端。
+    Join,
+    /// 使用已有同步状态连接并双向同步。
+    SyncNow,
+    /// 单独重试被隔离的超预算条目后继续同步。
+    RetryBlocked,
+}
+
+/// 云同步后台阶段（UI 进度展示用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudSyncProgress {
+    /// 正在验证连接并准备同步。
+    Connecting,
+    /// 正在拉取远端变更。
+    Pulling,
+    /// 正在上传本地变更批次（`batch` 从 0 开始）。
+    Pushing {
+        /// 当前批次序号（展示用）。
+        batch: usize,
+    },
+    /// 正在重试超预算条目。
+    RetryingBlocked,
+}
+
+/// 云同步本地状态快照。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloudSyncStatus {
+    /// 本机图库是否已显式启用同步。
+    pub enabled: bool,
+    /// 同步绑定的图库 ID。
+    pub library_id: Option<String>,
+    /// 本设备同步 ID。
+    pub device_id: Option<String>,
+    /// 待发变更数（含被隔离项）。
+    pub pending_changes: usize,
+    /// 被隔离的超预算条目数。
+    pub blocked_changes: usize,
+    /// 进行中批次序号（若有）。
+    pub inflight_seq: Option<u64>,
+    /// 下一个批次序号。
+    pub next_batch_seq: u64,
+}
+
+/// 一次云同步执行的结果摘要（不包含凭据）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloudSyncSummary {
+    /// 上传批次数。
+    pub pushed_batches: usize,
+    /// 上传变更条数。
+    pub pushed_changes: usize,
+    /// 本次实际上传的附件数。
+    pub uploaded_attachments: usize,
+    /// 拉取应用批次数。
+    pub pulled_batches: usize,
+    /// 拉取应用变更条数。
+    pub pulled_changes: usize,
+    /// 新建到本机的条目数。
+    pub items_created: usize,
+    /// 更新到本机的条目数。
+    pub items_updated: usize,
+    /// 合并产生的冲突次数。
+    pub conflicts: usize,
+    /// 当前被隔离的条目数。
+    pub blocked_changes: usize,
+    /// 本轮分批收取暂停后仍未拉取的远端批次数。
+    pub remaining_batches: usize,
+    /// 本轮后仍未补齐原件的清空恢复任务数。
+    pub remaining_recovery: usize,
+    /// 执行后的本地同步状态。
+    pub status: CloudSyncStatus,
+    /// 非致命提示（如仅剩被隔离条目）。
+    pub warnings: Vec<String>,
+}
+
+/// 本地同步冲突原稿类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudSyncConflictKind {
+    /// 标题双方原稿冲突。
+    Title,
+    /// 附件/正文冲突副本。
+    Attachment,
+}
+
+/// 一条可查看/处理的本地同步冲突原稿。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudSyncConflict {
+    /// 稳定冲突 ID。
+    pub id: String,
+    /// 所属条目 ID。
+    pub item_id: ItemId,
+    /// 条目当前标题。
+    pub item_title: String,
+    /// 冲突类型。
+    pub kind: CloudSyncConflictKind,
+    /// 当前展示标题（标题冲突用）。
+    pub current_title: Option<String>,
+    /// 冲突双方/多方的原始标题（标题冲突用）。
+    pub original_titles: Vec<String>,
+    /// 冲突副本在条目目录内的相对路径（附件冲突用）。
+    pub relative_path: Option<String>,
+    /// 冲突副本绝对路径（附件冲突用）。
+    pub file_path: Option<PathBuf>,
+    /// 冲突副本字节数。
+    pub bytes: u64,
+}
+
 /// Fullfold核心库接口；所有方法均为阻塞调用。
 pub trait Backend {
     /// 图库基本信息。
@@ -2653,6 +2866,48 @@ pub trait Backend {
 
     /// 库目录被外部改动后重建索引；启动时索引缺失也会调用。
     fn rescan(&self, progress: &mut dyn FnMut(ImportProgress)) -> Result<()>;
+
+    /// 读取本地云同步状态；未启用、只读库、演示或 wasm 后端安全返回禁用状态。
+    fn cloud_sync_status(&self) -> Result<CloudSyncStatus> {
+        Ok(CloudSyncStatus::default())
+    }
+
+    /// 只读云同步连接检查：不写远端、不改本地图库或自动同步开关。
+    fn cloud_sync_test(&self, _target: &CloudSyncTarget) -> Result<()> {
+        Err(CoreError::Unsupported("当前后端不支持云同步连接测试".to_string()))
+    }
+
+    /// 仅读远端库头和设备进度，判断是否有其他设备发布的新批次。
+    fn cloud_sync_probe(
+        &self,
+        _target: &CloudSyncTarget,
+        _cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// 执行云同步动作（创建/加入/立即同步/重试隔离项）。
+    ///
+    /// `cancel` 置位后应尽快停止后续远端写入；旧任务结果不得写入新图库。
+    fn cloud_sync_run(
+        &self,
+        _target: &CloudSyncTarget,
+        _action: CloudSyncAction,
+        _cancel: &std::sync::atomic::AtomicBool,
+        _progress: &mut dyn FnMut(CloudSyncProgress),
+    ) -> Result<CloudSyncSummary> {
+        Err(CoreError::Unsupported("当前后端不支持云同步".to_string()))
+    }
+
+    /// 读取本地冲突原稿列表（只读，不连网）；只读/演示/wasm 安全返回空。
+    fn cloud_sync_conflicts(&self) -> Result<Vec<CloudSyncConflict>> {
+        Ok(Vec::new())
+    }
+
+    /// 采用某个冲突原稿标题，清除标题冲突并记录为新的本地变更。
+    fn cloud_sync_resolve_title(&self, _item_id: &ItemId, _title: &str) -> Result<Item> {
+        Err(CoreError::Unsupported("当前后端不支持处理云同步冲突".to_string()))
+    }
 }
 
 /// 归一化单个标签名：去空白、去前导 `#`、转小写；空名返回 `None`。

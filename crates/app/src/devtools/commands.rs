@@ -561,6 +561,18 @@ pub(super) fn apply_command(
                 cx.notify();
                 acted = true;
             }
+            // 触发一次与窗口回到前台相同的云同步检查（仅本地状态；关闭自动同步时不联网）。
+            "cloud_foreground" => {
+                app.cloud_sync_on_app_query(cx);
+                cx.notify();
+                acted = true;
+            }
+            // 诊断/自动化：直接切换资料库路径（仍走正式切库管线）。
+            "cloud_switch_library" => {
+                let _ = app.request_library_switch(std::path::PathBuf::from(value.trim()), cx);
+                cx.notify();
+                acted = true;
+            }
             // 打开「设置 → 连接」并展开 Quiet 卡片（截图导出目标与 Quiet 组件）。
             "conn_quiet" => {
                 if matches!(

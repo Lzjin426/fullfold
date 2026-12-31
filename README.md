@@ -37,7 +37,7 @@
 
 ## Why Fullfold
 
-**📁 Your clips and images are just local files.** No account, no cloud sync fees, no Docker containers. Every clipped article lives in a clean dated directory (`files/content.md`, `files/snapshot.html`, `files/inline/*`, and `item.json`) backed by a local SQLite FTS5 full-text index. Sync your library folder with iCloud, Git, or Syncthing — if you ever stop using Fullfold, every article and image stays intact on disk.
+**📁 Your clips and images are just local files.** No Fullfold account or Docker required. Fullfold charges no sync fee, but your storage provider may charge for its service. Every clipped article lives in a clean dated directory (`files/content.md`, `files/snapshot.html`, `files/inline/*`, and `item.json`) backed by a local SQLite FTS5 full-text index. Sync your library folder with iCloud, Git, or Syncthing — if you ever stop using Fullfold, every article and image stays intact on disk.
 
 **⚡ Native Rust + GPUI with macOS Liquid Glass.** The entire desktop interface is GPU-rendered by Rust and [GPUI](https://www.gpui.rs/) — zero Electron, zero WebView overhead. On macOS, a translucent Liquid Glass sunken sidebar lets your desktop wallpaper breathe softly behind navigation while the reading and gallery canvases stay crisp and distraction-free.
 
@@ -167,7 +167,7 @@ scripts/      # Self-check gates, real-window smoke, dual-platform packaging (se
 
 ## Privacy & anonymous usage statistics
 
-Fullfold is local-first: your clips, images, notes, highlights, history, and vault paths never leave your computer, and there is no account or cloud sync. To understand whether the app is actually useful and where to spend effort, release builds send a tiny anonymous daily summary:
+Fullfold is local-first. Your library stays on your computer by default. If you turn on automatic sync, Fullfold batches local changes and checks your configured WebDAV or S3 service every two minutes while the app is running. To understand whether the app is actually useful and where to spend effort, release builds send a tiny anonymous daily summary:
 
 - **What is sent**: a random UUID v4 generated locally (not tied to your hardware, account, email, or license), the UTC date (`YYYY-MM-DD`), app version, operating system, CPU architecture, UI language, and a fixed whitelist of daily counts for basic actions: app open, clip saved, image saved, export to Quiet, export to Obsidian, external vault opened, and global search opened.
 - **What is never sent**: page content, titles, notes, highlights, file paths, URLs, search queries, image data, IP addresses (the server does not read or store them), device IDs, usernames, or anything that identifies you. Update checks use `api.fullfold.xyz/v1/latest.json` (an edge cache of GitHub Releases) with only version / OS / arch headers; it never includes your random ID.

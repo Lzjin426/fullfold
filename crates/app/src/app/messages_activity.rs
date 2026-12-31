@@ -4,6 +4,13 @@ use crate::*;
 
 impl AppView {
     pub(crate) fn handle_activity_message(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(library_stamp) = msg.completed_capture_stamp()
+            && self.lib.as_ref().map(bg::library_stamp).as_deref() == Some(library_stamp)
+        {
+            self.bg.send(Job::CloudSync(bg::CloudJob::LocalChange {
+                library_stamp: library_stamp.to_string(),
+            }));
+        }
         match msg {
             Msg::QuietDone(result) => match result {
                 Ok(path) => {
@@ -234,7 +241,9 @@ impl AppView {
                 refresh,
                 videos,
             } => {
-                if self.lib.as_ref().map(crate::bg::library_stamp) != Some(library_stamp) {
+                if self.lib.as_ref().map(crate::bg::library_stamp).as_deref()
+                    != Some(library_stamp.as_str())
+                {
                     return;
                 }
                 if accepted > 0 {
@@ -303,7 +312,13 @@ impl AppView {
                     cx,
                 );
             }
-            Msg::VideoIntakeDone { result } => self.handle_video_intake_done(result, cx),
+            Msg::VideoIntakeDone { library_stamp, result } => {
+                if library_stamp.is_none_or(|stamp| {
+                    self.lib.as_ref().map(bg::library_stamp).as_deref() == Some(stamp.as_str())
+                }) {
+                    self.handle_video_intake_done(result, cx);
+                }
+            }
             Msg::VideoIntakeFailed { title, reason } => {
                 self.notify_important("video-intake-failed", &title, reason, true, None);
             }

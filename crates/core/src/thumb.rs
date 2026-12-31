@@ -153,6 +153,12 @@ fn encode_card_cover(original: &Path) -> Result<EncodedThumb> {
     })
 }
 
+/// 生成供共享轻量目录使用的独立小预览字节（不读写缩略图缓存）。
+pub(crate) fn encode_catalog_preview(original: &Path, target: u32) -> Result<(Vec<u8>, &'static str)> {
+    let encoded = encode_thumbnail(original, target.max(1))?;
+    Ok((encoded.bytes, encoded.format.extension()))
+}
+
 /// 同步生成缩略图；同一路径并发调用串行化。
 pub(crate) fn ensure(
     root: &Path,
