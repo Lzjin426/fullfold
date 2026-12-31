@@ -342,29 +342,12 @@ impl AppView {
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let mut discard_roots: Vec<PathBuf> = Vec::new();
-        if let Some(ready) = self.cloud_sync.pending_merge_ready.take() {
-            discard_roots.push(ready.dest_root);
-        }
-        if let Some(dest) = self.cloud_sync.merge_dest_root.take() {
-            if !discard_roots.contains(&dest) {
-                discard_roots.push(dest);
-            }
-        }
         let current_root = self.lib.as_ref().map(|info| info.root.clone());
-        for dest_root in discard_roots {
+        for dest_root in self.cloud_sync.fail_merge_prepare(error) {
             if current_root.as_ref() != Some(&dest_root) {
                 self.bg.send(Job::CloudSync(CloudJob::MergeDiscard { dest_root }));
             }
         }
-        self.cloud_sync.merge_apply_pending = false;
-        self.cloud_sync.merge_preview_pending = false;
-        self.cloud_sync.merge_progress = None;
-        self.cloud_sync.merge_error = error;
-        self.cloud_sync.merge_preview = None;
-        self.cloud_sync.merge_dest_name.clear();
-        self.cloud_sync.merge_target = None;
-        self.cloud_sync.page = CloudSyncPage::LocalChoice;
         cx.notify();
     }
 

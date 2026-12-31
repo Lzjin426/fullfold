@@ -430,6 +430,7 @@ fn merge_and_reconnect_wiring_stays_bounded_and_explicit() {
     let messages = include_str!("../../src/app/cloud_sync_messages.rs");
     let credentials = include_str!("../../src/app/cloud_sync_credentials.rs");
     let tasks = include_str!("../../src/app/cloud_sync_credentials_tasks.rs");
+    let library_msgs = include_str!("../../src/app/messages_library.rs");
     assert!(flow.contains("cloud_sync_confirm_create_run"));
     assert!(flow.contains("cloud_sync_confirm_join_run"));
     assert!(merge.contains("CloudJob::MergeCancel"));
@@ -461,6 +462,13 @@ fn merge_and_reconnect_wiring_stays_bounded_and_explicit() {
     assert!(tasks.contains("restore_failure_category"));
     assert!(tasks.contains("cloud_sync_finish_reconnect_secure_update"));
     assert!(tasks.contains("cloud_sync_fail_restore"));
+    assert!(
+        library_msgs.contains("self.cloud_sync.pending_merge_ready.is_some()")
+            && library_msgs.contains("self.cloud_sync_merge_prepare_failed(Some(humanized), cx)"),
+        "合并库切换失败必须收口并清理 MergePreparing"
+    );
+    assert!(library_msgs.contains("self.attach_library(info, window, cx)"));
+    assert!(transitions.contains("pub fn fail_merge_prepare"));
 }
 
 #[test]
@@ -648,4 +656,60 @@ fn merge_ready_state_enters_sync_choice_and_mode_consumes_pending_keeps_summary(
     assert!(!state.profile.as_ref().unwrap().secure_store);
     assert!(auto_plan.trigger_sync);
     assert!(!plan.trigger_sync, "手动模式选完不自动上传");
+}
+
+#[test]
+fn merge_switch_failure_clears_pending_merge_keeps_original_connection_and_returns_discard_roots() {
+    use crate::state::cloud_sync::PendingCloudMergeReady;
+    let target = sample_target();
+    let result = fullfold_core::CloudSyncMergeResult {
+        preview: sample_merge_preview(),
+        merge_library_id: "merge_b".into(),
+        merge_library_name: "原库（合并）".into(),
+        imported_items: 33,
+        skipped_identical: 3,
+        same_id_conflict_rekey: 2,
+        purged_rekey: 1,
+        source_trash_skipped: 4,
+        source_library_name: "原库".into(),
+    };
+    let dest = std::path::PathBuf::from("/tmp/example/原库（合并）");
+    let mut prefs = CloudSyncPrefs::default();
+    prefs.apply_target_nonsecret(&target);
+    prefs.auto_sync = true;
+    let mut state = CloudSyncState::default();
+    state.apply_loaded_profile("orig|/tmp/example".into(), Some(prefs.clone()));
+    state.mark_connected(target.clone());
+    state.page = CloudSyncPage::MergePreparing;
+    state.pending_merge_ready = Some(PendingCloudMergeReady {
+        target: target.clone(),
+        dest_root: dest.clone(),
+        dest_name: "原库（合并）".into(),
+        source_root: std::path::PathBuf::from("/tmp/example"),
+        source_name: "原库".into(),
+        result: result.clone(),
+    });
+    state.merge_dest_root = Some(dest.clone());
+    state.merge_apply_pending = true;
+    state.merge_progress = Some(fullfold_core::CloudSyncMergeProgress::Prepared);
+    state.merge_target = Some(target.clone());
+
+    let discard_roots = state.fail_merge_prepare(Some("无法打开合并图库".into()));
+    assert_eq!(discard_roots, vec![dest.clone()], "待丢弃暂存目录需去重");
+    assert_eq!(state.page, CloudSyncPage::LocalChoice, "失败不得停留在 MergePreparing");
+    assert!(state.pending_merge_ready.is_none());
+    assert!(state.merge_dest_root.is_none());
+    assert!(!state.merge_apply_pending && !state.merge_preview_pending);
+    assert!(state.merge_progress.is_none());
+    assert!(state.merge_target.is_none());
+    assert_eq!(state.merge_error.as_deref(), Some("无法打开合并图库"));
+    // 原库仍打开且连接/偏好不变，云端与原库内容未被改动。
+    assert_eq!(state.profile_key.as_deref(), Some("orig|/tmp/example"));
+    assert_eq!(state.profile.as_ref().unwrap(), &prefs);
+    assert_eq!(state.active_target.as_ref(), Some(&target));
+    assert!(state.is_connected());
+    // 清理后的重试上下文：预览/结果均清空，可重新开始合并。
+    assert!(state.merge_preview.is_none());
+    assert!(state.merge_result.is_none());
+    assert!(state.pending_merge_ready.is_none());
 }
