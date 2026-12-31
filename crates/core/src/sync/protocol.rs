@@ -305,12 +305,25 @@ pub struct LibraryTagBase {
 }
 
 impl LibraryConfig {
+    /// 将标签列表（及旧基线标签集合）规范为去重排序的稳定顺序。
+    ///
+    /// 标签成员关系本身是集合语义；仅因夹具/旧库顺序不同就参与 `PartialEq`
+    /// 会导致 `record_library_change`/`pending_library_change` 反复生成配置批次。
+    pub(crate) fn normalize_tag_lists(&mut self) {
+        self.clip_tags = normalize_tags(&self.clip_tags);
+        self.gallery_tags = normalize_tags(&self.gallery_tags);
+        if let Some(base) = &mut self.tag_base {
+            base.clip_tags = normalize_tags(&base.clip_tags);
+            base.gallery_tags = normalize_tags(&base.gallery_tags);
+        }
+    }
+
     pub(crate) fn mark_tag_base(&mut self, baseline: Option<&Self>) {
         self.tag_base = Some(baseline.map_or_else(
             LibraryTagBase::default,
             |base| LibraryTagBase {
-                clip_tags: base.clip_tags.clone(),
-                gallery_tags: base.gallery_tags.clone(),
+                clip_tags: normalize_tags(&base.clip_tags),
+                gallery_tags: normalize_tags(&base.gallery_tags),
             },
         ));
     }
@@ -324,6 +337,9 @@ impl LibraryConfig {
             accepted.gallery_tags =
                 apply_tag_delta(&baseline.gallery_tags, &before.gallery_tags, &self.gallery_tags)?;
         }
+        // 旧批次（无 tag_base）也可能携带未排序标签；同步到本机前先稳定归一化，
+        // 避免本地应用后与基线比较反复产生 Library 回声批次。
+        accepted.normalize_tag_lists();
         Ok(accepted)
     }
 }

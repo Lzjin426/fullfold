@@ -1967,7 +1967,7 @@ pub struct CloudSyncStatus {
     pub library_id: Option<String>,
     /// 本设备同步 ID。
     pub device_id: Option<String>,
-    /// 待发变更数（含被隔离项）。
+    /// 待发变更数（含被隔离项与上次上传失败保留的 inflight 变更）。
     pub pending_changes: usize,
     /// 被隔离的超预算条目数。
     pub blocked_changes: usize,
@@ -2121,7 +2121,7 @@ pub struct CloudSyncPendingItem {
 /// 有限条待上传清单与总数。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CloudSyncPendingList {
-    /// 待发总数（含被隔离项）。
+    /// 待上传总数（含被隔离项与失败后保留的 inflight 批次变更）。
     pub total: usize,
     /// 被隔离项数。
     pub blocked: usize,

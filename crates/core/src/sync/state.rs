@@ -926,10 +926,20 @@ impl SyncStore {
     pub(crate) fn library_config_baseline(&self) -> Result<Option<LibraryConfig>> {
         self.get_meta(LIBRARY_CONFIG_BASE)?
             .map(|raw| {
-                serde_json::from_str(&raw)
-                    .map_err(|error| CoreError::Corrupt(format!("图库配置基线损坏：{error}")))
+                let mut config: LibraryConfig = serde_json::from_str(&raw)
+                    .map_err(|error| CoreError::Corrupt(format!("图库配置基线损坏：{error}")))?;
+                config.normalize_tag_lists();
+                Ok(config)
             })
             .transpose()
+    }
+
+    /// 当前 inflight 批次包含的变更条数（供 app 面向状态/探测统计未上传工作）。
+    pub(crate) fn inflight_change_count(&self) -> Result<usize> {
+        Ok(self
+            .get_inflight()?
+            .map(|inflight| inflight.batch.changes.len())
+            .unwrap_or(0))
     }
 
     pub(crate) fn inflight_library_archived(&self, stamp: &str) -> Result<bool> {

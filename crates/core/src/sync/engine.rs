@@ -50,7 +50,7 @@ pub struct SyncStatus {
     pub library_id: Option<String>,
     /// 本设备 ID。
     pub device_id: Option<String>,
-    /// 待发变更条目数（含被隔离的超预算条目）。
+    /// 待发变更条目数（仅 pending 表，含被隔离的超预算条目；inflight 由 `inflight_seq` 表示）。
     pub pending_changes: usize,
     /// 被隔离等待单独重试的超预算条目数。
     pub blocked_changes: usize,
