@@ -5510,6 +5510,346 @@ fn boundary_round15_public_tree_matrix_scrubs_embedded_context_bare_xhs_fallback
     assert!(!search.to_lowercase().contains("secret_r15_"), "{search}");
 }
 
+#[test]
+fn boundary_round16_public_tree_matrix_converges_deep_fallback_preserves_second_non_xhs_tokens_and_idn() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let lib = Fullfold::open(&root).unwrap();
+    let id = "6b2a736d000000000902d745";
+    let clean = format!("https://www.xiaohongshu.com/explore/{id}");
+    let deep = |value: &str, layers: usize| -> String {
+        let mut out = String::new();
+        for byte in value.bytes() {
+            out.push('%');
+            for _ in 1..layers {
+                out.push_str("25");
+            }
+            out.push_str(&format!("{byte:02X}"));
+        }
+        out
+    };
+    let fullwidth = |value: &str| -> String {
+        value
+            .chars()
+            .map(|c| {
+                if ('!'..='~').contains(&c) {
+                    char::from_u32(c as u32 + 0xfee0).unwrap()
+                } else {
+                    c
+                }
+            })
+            .collect()
+    };
+    let scrub = fullfold_core::sanitize_public_text;
+    let mut vectors: Vec<(String, String, String)> = Vec::new();
+    let mut add = |name: &str, input: String, expected: String| {
+        vectors.push((name.to_string(), input, expected));
+    };
+    add(
+        "QP_FW_DOT_NX",
+        format!("{clean}?foo=1。https://example.com/path?xsec_token=KEEP_R16_QNX"),
+        format!("{clean}?foo=1。https://example.com/path?xsec_token=KEEP_R16_QNX"),
+    );
+    add(
+        "QP_FW_COMMA_PROSE_UTM",
+        format!("{clean}?foo=1，请点击?foo=1&utm_source=keep_R16_PROSE"),
+        format!("{clean}?foo=1，请点击?foo=1&utm_source=keep_R16_PROSE"),
+    );
+    add(
+        "QP_FW_DOT_XHS",
+        format!("{clean}?foo=1。https://www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R16_QX"),
+        format!("{clean}?foo=1。https://www.xiaohongshu.com/explore/{id}"),
+    );
+    add(
+        "FRAG_FW_DOT_NX",
+        format!("{clean}#frag。https://example.com/path?xsec_token=KEEP_R16_FRAG"),
+        format!("{clean}#frag。https://example.com/path?xsec_token=KEEP_R16_FRAG"),
+    );
+    add(
+        "FRAG_FW_SEMI_XHS",
+        format!("{clean}#frag；https://www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R16_FRAGX"),
+        format!("{clean}#frag；https://www.xiaohongshu.com/explore/{id}"),
+    );
+    add(
+        "PATH_FW_DOT_NX",
+        format!("{clean}。https://example.com/path?xsec_token=KEEP_R16_PATH"),
+        format!("{clean}。https://example.com/path?xsec_token=KEEP_R16_PATH"),
+    );
+    add(
+        "Q_EMBED_UTM",
+        format!("{clean}?foo=：https://example.com&utm_source=keep_R16_QE&xsec_token=SECRET_R16_QE"),
+        format!("{clean}?foo=：https://example.com&utm_source=keep_R16_QE"),
+    );
+    add(
+        "Q_EMBED_UTM_BEFORE",
+        format!("{clean}?utm_source=keep_R16_QB&foo=https://example.com&xsec_token=SECRET_R16_QB"),
+        format!("{clean}?utm_source=keep_R16_QB&foo=https://example.com"),
+    );
+    add(
+        "PATH_EMBED_UTM",
+        format!("{clean}：https://example.com&utm_source=keep_R16_PE"),
+        format!("{clean}：https://example.com&utm_source=keep_R16_PE"),
+    );
+    add(
+        "PATH_COLON_SPACE_KEEP",
+        format!("{clean}： foo https://example.com?xsec_token=KEEP_R16_PC1"),
+        format!("{clean}： foo https://example.com?xsec_token=KEEP_R16_PC1"),
+    );
+    add(
+        "PATH_COLON_SPACE_XHS",
+        format!("{clean}： foo https://www.xiaohongshu.com/explore/{id}?xsec_token=SECRET_R16_PC2"),
+        format!("{clean}： foo https://www.xiaohongshu.com/explore/{id}"),
+    );
+    add(
+        "IDN_CN",
+        format!("{clean}。例え.中国/path?xsec_token=KEEP_R16_CN"),
+        format!("{clean}。例え.中国/path?xsec_token=KEEP_R16_CN"),
+    );
+    add(
+        "IDN_CO",
+        format!("{clean}。例子.公司/path?xsec_token=KEEP_R16_CO"),
+        format!("{clean}。例子.公司/path?xsec_token=KEEP_R16_CO"),
+    );
+    add(
+        "IDN_NET",
+        format!("{clean}。测试.网络/path?xsec_token=KEEP_R16_NET"),
+        format!("{clean}。测试.网络/path?xsec_token=KEEP_R16_NET"),
+    );
+    add(
+        "IDN_WWW_CN",
+        format!("{clean}。www.中国/path?xsec_token=KEEP_R16_WWW_CN"),
+        format!("{clean}。www.中国/path?xsec_token=KEEP_R16_WWW_CN"),
+    );
+    add(
+        "IDN_SLD_CN",
+        format!("{clean}。foo.中国/path?xsec_token=KEEP_R16_SLD_CN"),
+        format!("{clean}。foo.中国/path?xsec_token=KEEP_R16_SLD_CN"),
+    );
+    add(
+        "IDN_DE",
+        format!("{clean}。münchen.de/path?xsec_token=KEEP_R16_DE"),
+        format!("{clean}。münchen.de/path?xsec_token=KEEP_R16_DE"),
+    );
+    add(
+        "IDN_UTM",
+        format!("{clean}。测试.网络/path?utm_source=keep_R16_IDN_UTM"),
+        format!("{clean}。测试.网络/path?utm_source=keep_R16_IDN_UTM"),
+    );
+    add(
+        "LOCAL_QUERY",
+        format!("{clean}。localhost?xsec_token=KEEP_R16_LOCALQ"),
+        format!("{clean}。localhost?xsec_token=KEEP_R16_LOCALQ"),
+    );
+    add(
+        "LOCAL_QUERY2",
+        format!("{clean}。localhost?foo=1&xsec_token=KEEP_R16_LOCALQ2"),
+        format!("{clean}。localhost?foo=1&xsec_token=KEEP_R16_LOCALQ2"),
+    );
+    add(
+        "INTRANET_QUERY",
+        format!("{clean}。intranet?xsec_token=KEEP_R16_INTRANETQ"),
+        format!("{clean}。intranet?xsec_token=KEEP_R16_INTRANETQ"),
+    );
+    add(
+        "LOCAL_SLASH",
+        format!("{clean}。localhost/path?xsec_token=KEEP_R16_LOCALPATH"),
+        format!("{clean}。localhost/path?xsec_token=KEEP_R16_LOCALPATH"),
+    );
+    add(
+        "PATH_PROSE_UTM",
+        format!("{clean}。请点击?foo=1&utm_source=keep_R16_PATH_PROSE"),
+        format!("{clean}。请点击?foo=1&utm_source=keep_R16_PATH_PROSE"),
+    );
+    add(
+        "PROSE_TOKEN_SCRUBBED",
+        format!("{clean}?foo=1。请点击?foo=1&xsec_token=SECRET_R16_PROSE_TOKEN"),
+        format!("{clean}?foo=1。请点击?foo=1"),
+    );
+    for (name, input, expected) in &vectors {
+        let out = scrub(input);
+        assert_eq!(&out, expected, "{name}");
+        assert!(!out.to_lowercase().contains("secret_r16_"), "{name}: {out}");
+    }
+    let foo_out = scrub(&format!("{clean}。foo?xsec_token=SECRET_R16_FOO"));
+    assert!(!foo_out.to_lowercase().contains("secret_r16_foo"), "{foo_out}");
+
+    let mut fallback_forms: Vec<String> = Vec::new();
+    for layers in [12usize, 13, 14, 20, 50, 100] {
+        fallback_forms.push(format!(
+            "{clean}{}",
+            deep(&format!("?xsec_token=SECRET_R16_PCT{layers}"), layers)
+        ));
+        fallback_forms.push(format!(
+            "{clean}{}",
+            deep(
+                &fullwidth(&format!("?xsec_token=SECRET_R16_FW{layers}")),
+                layers
+            )
+        ));
+    }
+    for layers in [13usize, 14, 20, 50, 100] {
+        fallback_forms.push(format!(
+            "{clean}{}xsec_token{}SECRET_R16_MIX{layers}",
+            deep("?", layers),
+            deep("=", layers)
+        ));
+        fallback_forms.push(format!(
+            "{clean}{}#63;xsec_token=SECRET_R16_ENT{layers}&foo=1",
+            "&amp;".repeat(layers)
+        ));
+    }
+    fallback_forms.push(format!(
+        "{clean}?foo=1。https://example.com/path?xsec_token=KEEP_R16_FB_QNX"
+    ));
+    fallback_forms.push(format!(
+        "{clean}?foo=1。请点击?foo=1&utm_source=keep_R16_FB_UTM"
+    ));
+    fallback_forms.push(format!(
+        "{clean}。例え.中国/path?xsec_token=KEEP_R16_FB_IDN"
+    ));
+    fallback_forms.push(format!(
+        "{clean}。localhost?xsec_token=KEEP_R16_FB_LOCAL"
+    ));
+    fallback_forms.push(format!(
+        "{clean}： foo https://example.com?xsec_token=KEEP_R16_FB_PC1"
+    ));
+    let fallback_line = format!(
+        "https://example.com/page?{}=KEEP_R16_OVER {}",
+        deep("xsec_token", 3000),
+        fallback_forms.join(" ")
+    );
+    let fallback_out = scrub(&fallback_line);
+    assert!(
+        !fallback_out.to_lowercase().contains("secret_r16_"),
+        "{fallback_out}"
+    );
+    for keep in [
+        "KEEP_R16_OVER",
+        "KEEP_R16_FB_QNX",
+        "keep_R16_FB_UTM",
+        "KEEP_R16_FB_IDN",
+        "KEEP_R16_FB_LOCAL",
+        "KEEP_R16_FB_PC1",
+    ] {
+        assert!(fallback_out.contains(keep), "expected fallback keep {keep}");
+    }
+    assert_eq!(
+        fallback_out.matches(&clean).count(),
+        fallback_forms.len(),
+        "fallback chunks unexpectedly dropped"
+    );
+    let hard_form = format!(
+        "{clean}{}SECRET_R16_HARD{}",
+        deep("?xsec_token=", 13),
+        "Z".repeat(33000)
+    );
+    let hard_line = format!(
+        "KEEP_R16_FC_BEFORE {hard_form} {clean}\\3f xsec_token=SECRET_R16_FC_AFTER&foo=1"
+    );
+    let hard_out = scrub(&hard_line);
+    assert!(hard_out.contains("KEEP_R16_FC_BEFORE"), "{hard_out}");
+    assert!(hard_out.contains("foo=1"), "{hard_out}");
+    assert!(
+        !hard_out.to_lowercase().contains("secret_r16_"),
+        "{hard_out}"
+    );
+
+    let body: String = vectors
+        .iter()
+        .map(|(name, input, _expected)| format!("- {name}: {input}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tree_fallback = format!(
+        "{clean}?foo=1。https://example.com/path?xsec_token=KEEP_R16_TREE_QNX {clean}。例え.中国/path?xsec_token=KEEP_R16_TREE_CN {clean}?foo=1。请点击?foo=1&utm_source=keep_R16_TREE_UTM {clean}{}xsec_token{}SECRET_R16_TREE_MIX13 {clean}{} https://example.com/page?{}=KEEP_R16_TREE_OVER",
+        deep("?", 13),
+        deep("=", 13),
+        deep("?xsec_token=SECRET_R16_TREE_PCT13", 13),
+        deep("xsec_token", 3000),
+    );
+    let payload = CapturePayload {
+        kind: CaptureKind::Article,
+        source: CaptureSource {
+            url: "https://example.com/boundary-r16".to_string(),
+            title: "第十六轮边界".to_string(),
+            site: "example.com".to_string(),
+            excerpt: Some(body.clone()),
+            ..Default::default()
+        },
+        note: format!("{body}\n{tree_fallback}"),
+        article: Some(CaptureArticle {
+            markdown: format!("{body}\n{tree_fallback}"),
+            html: format!(
+                "<!doctype html><html><body><pre>{body}\n{tree_fallback}</pre><a href=\"{clean}?foo=1。https://example.com/path?xsec_token=KEEP_R16_TREE_HTML_QNX\">a</a></body></html>"
+            ),
+            text: body.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let report = lib.save_capture(&payload, &mut |_| {}).unwrap();
+    assert_eq!(report.accepted, 1);
+    let item_id = report.items[0].clone();
+    let item_dir = item_dir_of(&root, &item_id);
+    let content_bytes = fs::read(item_dir.join("files/content.md")).unwrap();
+    let content_lossy = String::from_utf8_lossy(&content_bytes);
+    let snapshot = fs::read_to_string(item_dir.join("files/snapshot.html")).unwrap_or_default();
+    let item = fs::read_to_string(item_dir.join("item.json")).unwrap_or_default();
+    let quiet_md = lib.export_quiet_markdown(&item_id, false).unwrap().markdown;
+    let article_export = lib
+        .article_markdown_for_export(&item_id, false, "zh-CN")
+        .unwrap()
+        .unwrap();
+    let texts: [(&str, &str); 5] = [
+        ("content", content_lossy.as_ref()),
+        ("snapshot", snapshot.as_str()),
+        ("item", item.as_str()),
+        ("quiet", quiet_md.as_str()),
+        ("article_export", article_export.as_str()),
+    ];
+    for (label, text) in texts {
+        assert!(
+            !text.to_lowercase().contains("secret_r16_"),
+            "{label} leaked: {text}"
+        );
+        assert!(text.contains("KEEP_R16_QNX"), "{label} lost QNX keep: {text}");
+        assert!(text.contains("KEEP_R16_CN"), "{label} lost CN keep: {text}");
+        assert!(
+            text.contains("KEEP_R16_TREE_QNX"),
+            "{label} lost tree QNX keep: {text}"
+        );
+        assert!(
+            text.contains("KEEP_R16_TREE_CN"),
+            "{label} lost tree CN keep: {text}"
+        );
+    }
+    assert_no_prefix_in_tree(&root, "SECRET_R16_");
+    let dest = tempfile::tempdir().unwrap();
+    let exported = lib
+        .export_library(
+            dest.path(),
+            &fullfold_core::library_export::LibraryExportOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_no_prefix_in_tree(&exported.output_dir, "SECRET_R16_");
+    let query = format!(
+        "{:?}",
+        lib.query(
+            &fullfold_core::Filter::default(),
+            fullfold_core::Sort::AddedDesc,
+            0,
+            20
+        )
+        .unwrap()
+    );
+    assert!(!query.to_lowercase().contains("secret_r16_"), "{query}");
+    assert!(query.contains("KEEP_R16_QNX"), "expected QNX query keep");
+    assert!(query.contains("KEEP_R16_CN"), "expected CN query keep");
+    let search = format!("{:?}", lib.search_groups("SECRET_R16_", None, 20).unwrap());
+    assert!(!search.to_lowercase().contains("secret_r16_"), "{search}");
+}
+
 fn null_css_escaped(text: &str) -> String {
     text.replace('\0', "")
 }

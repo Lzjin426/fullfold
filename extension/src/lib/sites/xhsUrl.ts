@@ -556,7 +556,8 @@ function detectUrlStart(text: string, pos: number): UrlStartKind {
     const next = text[i]!;
     if (next === '/') return 'bare';
     if (next === '?' || next === '#') {
-      return tailStartsXsecParam(text.slice(i + 1)) ? 'none' : 'bare';
+      if (lastLen < 4) return 'none';
+      return 'bare';
     }
     if (next === ':') {
       let j = i + 1;
@@ -565,7 +566,7 @@ function detectUrlStart(text: string, pos: number): UrlStartKind {
     }
     return 'none';
   }
-  if (lastLen < 2 || !/^[A-Za-z]+$/.test(last)) return 'none';
+  if (lastLen < 2 || !/^[\p{Alphabetic}]+$/u.test(last)) return 'none';
   if (i >= text.length) return 'bare';
   const next = text[i]!;
   if ('/?#: \t\r\n<>"\'`|'.includes(next)) return 'bare';
@@ -770,6 +771,21 @@ function analyzeFullwidthPunctSuffix(
   };
 }
 
+function suffixHasUrlStart(raw: string, from: number): boolean {
+  let i = Math.min(from, raw.length);
+  const limit = Math.min(raw.length, from + 4096);
+  while (i < limit) {
+    while (i < limit && /\s/.test(raw[i]!)) i += 1;
+    if (i >= limit) break;
+    if (['<', '>', '`', '|'].includes(raw[i]!)) break;
+    if (detectUrlStart(raw, i) !== 'none') return true;
+    while (i < limit && !/\s/.test(raw[i]!) && !['<', '>', '`', '|'].includes(raw[i]!)) {
+      i += String.fromCodePoint(raw.codePointAt(i)!).length;
+    }
+  }
+  return false;
+}
+
 function scanUrlEnd(
   raw: string,
   start: number,
@@ -782,6 +798,7 @@ function scanUrlEnd(
   let brace = 0;
   let punctInfo: PunctSuffixInfo | null = null;
   let crossedFullwidthPunct = false;
+  let pathColonCrossed = false;
   let state: UrlScanState = 'authority';
   const authorityStart = scanAuthorityContentStart(raw, start);
   while (i < raw.length) {
@@ -790,6 +807,7 @@ function scanUrlEnd(
     }
     const ch = raw[i]!;
     if (/[\t\n\v\f\r ]/.test(ch)) {
+      if (state === 'path' && pathColonCrossed && suffixHasUrlStart(raw, i)) break;
       const queryWs = queryWsContinues(raw, i);
       const lookaheadUrlPos = skipAsciiWs(raw, i);
       const lookaheadNewUrl =
@@ -825,14 +843,14 @@ function scanUrlEnd(
           continue;
         }
       }
-      if (state === 'query' || state === 'fragment') {
+      if ((state === 'query' || state === 'fragment') && ch === '：') {
         crossedFullwidthPunct = true;
-        if (ch === '？') state = 'query';
         i += 1;
         continue;
       }
       if (state === 'path' && ch === '：') {
         crossedFullwidthPunct = true;
+        pathColonCrossed = true;
         i += 1;
         continue;
       }
@@ -865,7 +883,7 @@ function scanUrlEnd(
       }
       if (!crosses) break;
       crossedFullwidthPunct = true;
-      if (state === 'path' && ch === '？') state = 'query';
+      if (ch === '？') state = 'query';
       i += 1;
       continue;
     }
@@ -2555,7 +2573,9 @@ function parseUrlView(
     queryPos >= 0 &&
     textHasEmbeddedUrlMarker(view.text.slice(queryPos + 1, beforeFragEnd));
   const pathMode: ParamDropMode = isXhs
-    ? 'tracking'
+    ? pathMentions
+      ? 'sensitive'
+      : 'tracking'
     : hostClass === 'uncertain'
       ? 'sensitive'
       : 'none';
@@ -2857,9 +2877,13 @@ function fallbackTokenShouldDrop(token: string): boolean {
 }
 
 
-function fallbackNormalizeView(raw: string, budget: ScanBudget): LayerView {
-  let current = rootView(raw);
-  for (let round = 0; round < 12; round += 1) {
+function fallbackNormalizeChunk(
+  chunk: LayerView,
+  maxIters: number,
+  budget: ScanBudget,
+): { view: LayerView; complete: boolean } {
+  let current = chunk;
+  for (let round = 0; round < maxIters; round += 1) {
     const before = current.text;
     if (current.text.includes('\\') || hasControlCssEscape(current.text)) {
       const [text, local] = decodeEscapesWithMap(current.text);
@@ -2878,10 +2902,73 @@ function fallbackNormalizeView(raw: string, budget: ScanBudget): LayerView {
       const child = viewPercentChild(current);
       if (child) current = child;
     }
-    if (!budget.charge(current.text.length + before.length, 1)) break;
-    if (current.text === before) break;
+    if (!budget.charge(current.text.length + before.length, 1)) {
+      return { view: current, complete: false };
+    }
+    if (current.text === before) return { view: current, complete: true };
   }
-  return current;
+  return { view: current, complete: false };
+}
+
+function fallbackIncompleteChunkSuspicious(rawChunk: LayerView, norm: LayerView): boolean {
+  for (const marker of ['xiaohongshu', 'xsec_token', 'xsec_source']) {
+    if (
+      rawChunk.text.toLowerCase().includes(marker) ||
+      norm.text.toLowerCase().includes(marker)
+    ) {
+      return true;
+    }
+  }
+  return fallbackRegionLooksXhs(rawChunk.text) || fallbackRegionLooksXhs(norm.text);
+}
+
+function fallbackNormalizeView(
+  raw: string,
+  budget: ScanBudget,
+): { view: LayerView; incompleteSpans: ByteSpan[] } {
+  let base = rootView(raw);
+  if (base.text.includes('\\') || hasControlCssEscape(base.text)) {
+    const [text, local] = decodeEscapesWithMap(base.text);
+    if (text !== base.text) {
+      base = { text, map: composeLocalMap(local, base.map) };
+    }
+  }
+  let text = '';
+  const map: ByteSpan[] = [];
+  const incompleteSpans: ByteSpan[] = [];
+  let pos = 0;
+  while (pos < base.text.length) {
+    const ch = String.fromCodePoint(base.text.codePointAt(pos)!);
+    if (/\s/.test(ch)) {
+      const end = pos + ch.length;
+      text += base.text.slice(pos, end);
+      for (let k = pos; k < end; k += 1) map.push(base.map[k]!);
+      pos = end;
+      continue;
+    }
+    const start = pos;
+    while (pos < base.text.length) {
+      const c = String.fromCodePoint(base.text.codePointAt(pos)!);
+      if (/\s/.test(c)) break;
+      pos += c.length;
+    }
+    const chunk: LayerView = {
+      text: base.text.slice(start, pos),
+      map: base.map.slice(start, pos),
+    };
+    const maxIters = chunk.text.length > 32768 ? 12 : 512;
+    const result = fallbackNormalizeChunk(chunk, maxIters, budget);
+    if (!result.complete && fallbackIncompleteChunkSuspicious(chunk, result.view)) {
+      const a = chunk.map[0]?.start;
+      const b = chunk.map[chunk.map.length - 1]?.end;
+      if (a !== undefined && b !== undefined && a < b) {
+        incompleteSpans.push({ start: a, end: b });
+      }
+    }
+    text += result.view.text;
+    for (const span of result.view.map) map.push(span);
+  }
+  return { view: { text, map }, incompleteSpans };
 }
 
 function fallbackIsTokenDelim(ch: string): boolean {
@@ -2911,7 +2998,7 @@ function fallbackRawSpanIsAscii(raw: string, map: ByteSpan[], idx: number): bool
 function fallbackRawSpanHasSentenceDot(raw: string, map: ByteSpan[], idx: number): boolean {
   const span = map[idx];
   if (!span) return false;
-  return /[。｡！!]/.test(raw.slice(span.start, span.end));
+  return /[。．｡！!，；？、]/.test(raw.slice(span.start, span.end));
 }
 
 type FallbackToken = {
@@ -2922,9 +3009,89 @@ type FallbackToken = {
   sep: [number, number] | null;
 };
 
+function fallbackDotInAuthority(text: string, contextStart: number, i: number): boolean {
+  const start = Math.min(contextStart, i, text.length);
+  const slice = text.slice(start, Math.min(i, text.length));
+  const scheme = slice.indexOf('://');
+  const afterScheme = scheme >= 0 ? scheme + 3 : 0;
+  return !slice.slice(afterScheme).includes('/');
+}
+
+function fallbackSuffixSensitiveBeforeBoundary(text: string, from: number): boolean {
+  const start = Math.min(from, text.length);
+  let i = start;
+  while (i < text.length) {
+    const ch = String.fromCodePoint(text.codePointAt(i)!);
+    if (/\s/.test(ch)) {
+      if (ch === '\n' || ch === '\r') break;
+      let j = i + ch.length;
+      while (j < text.length) {
+        const c = String.fromCodePoint(text.codePointAt(j)!);
+        if (!/\s/.test(c)) break;
+        j += c.length;
+      }
+      if (
+        j < text.length &&
+        (fallbackSchemeAt(text, j) || detectUrlStart(text, j) !== 'none')
+      ) {
+        break;
+      }
+      i += ch.length;
+      continue;
+    }
+    if ('<>`|"\'｜'.includes(ch)) break;
+    i += ch.length;
+  }
+  const segment = text.slice(start, i).toLowerCase();
+  return segment.includes('xsec_token') || segment.includes('xsec_source');
+}
+
+function fallbackResidualLooksSensitive(residual: string): boolean {
+  const hasMarker = (value: string): boolean => {
+    const lower = value.toLowerCase();
+    return lower.includes('xsec_token') || lower.includes('xsec_source');
+  };
+  if (hasMarker(residual)) return true;
+  let current = residual;
+  const budget = new ScanBudget(residual.length);
+  const bslash = String.fromCharCode(92);
+  for (let round = 0; round < 4096; round += 1) {
+    const before = current;
+    if (current.includes(bslash) || hasControlCssEscape(current)) {
+      const [text] = decodeEscapesWithMap(current);
+      if (text !== current) current = text;
+    }
+    if (!isAsciiString(current)) current = mapHostUnicode(current);
+    if (hasMarker(current)) return true;
+    if (current.includes('&')) current = decodeHtmlEntitiesLite(current);
+    if (hasMarker(current)) return true;
+    if (current.includes('%')) current = percentDecodeOnce(current);
+    if (hasMarker(current)) return true;
+    if (!budget.charge(current.length + before.length, 1)) break;
+    if (current === before) break;
+  }
+  return hasMarker(current);
+}
+
+function rawWindowAfterSpans(
+  raw: string,
+  start: number,
+  end: number,
+  spans: ByteSpan[],
+): string {
+  const slice = raw.slice(start, end);
+  const local: ByteSpan[] = [];
+  for (const span of spans) {
+    const a = Math.max(start, span.start);
+    const b = Math.min(end, span.end);
+    if (a < b) local.push({ start: a - start, end: b - start });
+  }
+  return applyRawSpans(slice, local);
+}
+
 function scrubSensitiveTokensFallback(raw: string): string {
   const localBudget = new ScanBudget(raw.length);
-  const norm = fallbackNormalizeView(raw, localBudget);
+  const { view: norm, incompleteSpans } = fallbackNormalizeView(raw, localBudget);
   const text = norm.text;
   if (!text) return raw;
   const tokens: FallbackToken[] = [];
@@ -2942,14 +3109,37 @@ function scrubSensitiveTokensFallback(raw: string): string {
       queryActive = false;
       pendingSep = null;
     }
-    if (ch === '.' && fallbackRawSpanHasSentenceDot(raw, norm.map, i)) {
-      contextStart = next;
-      queryActive = false;
-      pendingSep = null;
-      groups.push(null);
-      group = groups.length - 1;
-      i = next;
-      continue;
+    if (
+      fallbackRawSpanHasSentenceDot(raw, norm.map, i) &&
+      !fallbackDotInAuthority(text, contextStart, i)
+    ) {
+      let j = next;
+      while (j < text.length) {
+        const c = String.fromCodePoint(text.codePointAt(j)!);
+        if (!/\s/.test(c)) break;
+        j += c.length;
+      }
+      const suffixStartsUrl =
+        j < text.length &&
+        (fallbackSchemeAt(text, j) || detectUrlStart(text, j) !== 'none');
+      const keepContext =
+        !suffixStartsUrl && fallbackSuffixSensitiveBeforeBoundary(text, next);
+      if (suffixStartsUrl || !keepContext) {
+        pendingSep = null;
+        contextStart = next;
+        queryActive = false;
+        groups.push(null);
+        group = groups.length - 1;
+        i = next;
+        continue;
+      }
+      if (ch === '.') {
+        pendingSep = null;
+        groups.push(null);
+        group = groups.length - 1;
+        i = next;
+        continue;
+      }
     }
     if (/\s/.test(ch)) {
       let j = next;
@@ -3013,6 +3203,9 @@ function scrubSensitiveTokensFallback(raw: string): string {
       const c = String.fromCodePoint(text.codePointAt(j)!);
       if (
         fallbackIsTokenDelim(c) ||
+        (c === '.' &&
+          fallbackRawSpanHasSentenceDot(raw, norm.map, j) &&
+          !fallbackDotInAuthority(text, contextStart, j)) ||
         (c === ':' && tailStartsXsecParam(text.slice(j + c.length)))
       )
         break;
@@ -3078,6 +3271,10 @@ function scrubSensitiveTokensFallback(raw: string): string {
     const a = norm.map[start]!.start;
     const b = norm.map[end - 1]!.end;
     if (a < b) rawSpans.push({ start: a, end: b });
+  }
+  for (const span of incompleteSpans) {
+    const residual = rawWindowAfterSpans(raw, span.start, span.end, rawSpans);
+    if (fallbackResidualLooksSensitive(residual)) rawSpans.push(span);
   }
   return applyRawSpans(raw, rawSpans);
 }

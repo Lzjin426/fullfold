@@ -1837,4 +1837,173 @@ it('scrubXhsUrlText round15 内嵌当前 URL 上下文/裸 XHS 第二 URL/CSS fa
   expect(fallbackOut.toLowerCase()).not.toContain('secret_r15_');
 }, 20000);
 
+it('scrubXhsUrlText round16 深层 fallback 收敛与 fail-closed/第二非 XHS 标点/IDN 单标签 parity', () => {
+  const id = '6b2a736d000000000902d745';
+  const clean = `https://www.xiaohongshu.com/explore/${id}`;
+  const deep = (value: string, layers: number): string => {
+    let out = '';
+    for (const byte of new TextEncoder().encode(value)) {
+      out += '%';
+      for (let i = 1; i < layers; i += 1) out += '25';
+      out += byte.toString(16).toUpperCase().padStart(2, '0');
+    }
+    return out;
+  };
+  const fullwidth = (value: string): string =>
+    Array.from(value)
+      .map((c) => {
+        const cp = c.codePointAt(0)!;
+        return cp >= 0x21 && cp <= 0x7e ? String.fromCodePoint(cp + 0xfee0) : c;
+      })
+      .join('');
+  const cases: Array<[string, string]> = [
+    [
+      `${clean}?foo=1。https://example.com/path?xsec_token=KEEP_R16_QNX`,
+      `${clean}?foo=1。https://example.com/path?xsec_token=KEEP_R16_QNX`,
+    ],
+    [
+      `${clean}?foo=1，请点击?foo=1&utm_source=keep_R16_PROSE`,
+      `${clean}?foo=1，请点击?foo=1&utm_source=keep_R16_PROSE`,
+    ],
+    [
+      `${clean}?foo=1。https://www.xiaohongshu.com/explore/${id}?xsec_token=SECRET_R16_QX`,
+      `${clean}?foo=1。https://www.xiaohongshu.com/explore/${id}`,
+    ],
+    [
+      `${clean}#frag。https://example.com/path?xsec_token=KEEP_R16_FRAG`,
+      `${clean}#frag。https://example.com/path?xsec_token=KEEP_R16_FRAG`,
+    ],
+    [
+      `${clean}#frag；https://www.xiaohongshu.com/explore/${id}?xsec_token=SECRET_R16_FRAGX`,
+      `${clean}#frag；https://www.xiaohongshu.com/explore/${id}`,
+    ],
+    [
+      `${clean}。https://example.com/path?xsec_token=KEEP_R16_PATH`,
+      `${clean}。https://example.com/path?xsec_token=KEEP_R16_PATH`,
+    ],
+    [
+      `${clean}?foo=：https://example.com&utm_source=keep_R16_QE&xsec_token=SECRET_R16_QE`,
+      `${clean}?foo=：https://example.com&utm_source=keep_R16_QE`,
+    ],
+    [
+      `${clean}?utm_source=keep_R16_QB&foo=https://example.com&xsec_token=SECRET_R16_QB`,
+      `${clean}?utm_source=keep_R16_QB&foo=https://example.com`,
+    ],
+    [
+      `${clean}：https://example.com&utm_source=keep_R16_PE`,
+      `${clean}：https://example.com&utm_source=keep_R16_PE`,
+    ],
+    [
+      `${clean}： foo https://example.com?xsec_token=KEEP_R16_PC1`,
+      `${clean}： foo https://example.com?xsec_token=KEEP_R16_PC1`,
+    ],
+    [
+      `${clean}： foo https://www.xiaohongshu.com/explore/${id}?xsec_token=SECRET_R16_PC2`,
+      `${clean}： foo https://www.xiaohongshu.com/explore/${id}`,
+    ],
+    [
+      `${clean}。例え.中国/path?xsec_token=KEEP_R16_CN`,
+      `${clean}。例え.中国/path?xsec_token=KEEP_R16_CN`,
+    ],
+    [
+      `${clean}。例子.公司/path?xsec_token=KEEP_R16_CO`,
+      `${clean}。例子.公司/path?xsec_token=KEEP_R16_CO`,
+    ],
+    [
+      `${clean}。测试.网络/path?xsec_token=KEEP_R16_NET`,
+      `${clean}。测试.网络/path?xsec_token=KEEP_R16_NET`,
+    ],
+    [
+      `${clean}。www.中国/path?xsec_token=KEEP_R16_WWW_CN`,
+      `${clean}。www.中国/path?xsec_token=KEEP_R16_WWW_CN`,
+    ],
+    [
+      `${clean}。foo.中国/path?xsec_token=KEEP_R16_SLD_CN`,
+      `${clean}。foo.中国/path?xsec_token=KEEP_R16_SLD_CN`,
+    ],
+    [
+      `${clean}。münchen.de/path?xsec_token=KEEP_R16_DE`,
+      `${clean}。münchen.de/path?xsec_token=KEEP_R16_DE`,
+    ],
+    [
+      `${clean}。测试.网络/path?utm_source=keep_R16_IDN_UTM`,
+      `${clean}。测试.网络/path?utm_source=keep_R16_IDN_UTM`,
+    ],
+    [
+      `${clean}。localhost?xsec_token=KEEP_R16_LOCALQ`,
+      `${clean}。localhost?xsec_token=KEEP_R16_LOCALQ`,
+    ],
+    [
+      `${clean}。localhost?foo=1&xsec_token=KEEP_R16_LOCALQ2`,
+      `${clean}。localhost?foo=1&xsec_token=KEEP_R16_LOCALQ2`,
+    ],
+    [
+      `${clean}。intranet?xsec_token=KEEP_R16_INTRANETQ`,
+      `${clean}。intranet?xsec_token=KEEP_R16_INTRANETQ`,
+    ],
+    [
+      `${clean}。localhost/path?xsec_token=KEEP_R16_LOCALPATH`,
+      `${clean}。localhost/path?xsec_token=KEEP_R16_LOCALPATH`,
+    ],
+    [
+      `${clean}。请点击?foo=1&utm_source=keep_R16_PATH_PROSE`,
+      `${clean}。请点击?foo=1&utm_source=keep_R16_PATH_PROSE`,
+    ],
+    [
+      `${clean}?foo=1。请点击?foo=1&xsec_token=SECRET_R16_PROSE_TOKEN`,
+      `${clean}?foo=1。请点击?foo=1`,
+    ],
+  ];
+  for (const [input, expected] of cases) {
+    const out = scrubXhsUrlText(input);
+    expect(out, input).toBe(expected);
+    expect(out.toLowerCase(), input).not.toContain('secret_r16_');
+    expect(scrubXhsUrlText(out), `idempotent ${out}`).toBe(out);
+  }
+  const fooOut = scrubXhsUrlText(`${clean}。foo?xsec_token=SECRET_R16_FOO`);
+  expect(fooOut.toLowerCase()).not.toContain('secret_r16_foo');
+
+  const fallbackForms: string[] = [];
+  for (const layers of [12, 13, 14, 20, 50, 100]) {
+    fallbackForms.push(`${clean}${deep(`?xsec_token=SECRET_R16_PCT${layers}`, layers)}`);
+    fallbackForms.push(
+      `${clean}${deep(fullwidth(`?xsec_token=SECRET_R16_FW${layers}`), layers)}`,
+    );
+  }
+  for (const layers of [13, 14, 20, 50, 100]) {
+    fallbackForms.push(
+      `${clean}${deep('?', layers)}xsec_token${deep('=', layers)}SECRET_R16_MIX${layers}`,
+    );
+    fallbackForms.push(
+      `${clean}${'&amp;'.repeat(layers)}#63;xsec_token=SECRET_R16_ENT${layers}&foo=1`,
+    );
+  }
+  fallbackForms.push(`${clean}?foo=1。https://example.com/path?xsec_token=KEEP_R16_FB_QNX`);
+  fallbackForms.push(`${clean}?foo=1。请点击?foo=1&utm_source=keep_R16_FB_UTM`);
+  fallbackForms.push(`${clean}。例え.中国/path?xsec_token=KEEP_R16_FB_IDN`);
+  fallbackForms.push(`${clean}。localhost?xsec_token=KEEP_R16_FB_LOCAL`);
+  fallbackForms.push(`${clean}： foo https://example.com?xsec_token=KEEP_R16_FB_PC1`);
+  const fallbackLine = `https://example.com/page?${deep('xsec_token', 3000)}=KEEP_R16_OVER ${fallbackForms.join(' ')}`;
+  const fallbackOut = scrubXhsUrlText(fallbackLine);
+  expect(fallbackOut.toLowerCase()).not.toContain('secret_r16_');
+  for (const keep of [
+    'KEEP_R16_OVER',
+    'KEEP_R16_FB_QNX',
+    'keep_R16_FB_UTM',
+    'KEEP_R16_FB_IDN',
+    'KEEP_R16_FB_LOCAL',
+    'KEEP_R16_FB_PC1',
+  ]) {
+    expect(fallbackOut, keep).toContain(keep);
+  }
+  expect(fallbackOut.split(clean).length - 1).toBe(fallbackForms.length);
+
+  const hardForm = `${clean}${deep('?xsec_token=', 13)}SECRET_R16_HARD${'Z'.repeat(33000)}`;
+  const hardLine = `KEEP_R16_FC_BEFORE ${hardForm} ${clean}\\3f xsec_token=SECRET_R16_FC_AFTER&foo=1`;
+  const hardOut = scrubXhsUrlText(hardLine);
+  expect(hardOut).toContain('KEEP_R16_FC_BEFORE');
+  expect(hardOut).toContain('foo=1');
+  expect(hardOut.toLowerCase()).not.toContain('secret_r16_');
+}, 40000);
+
 }, 20000);
