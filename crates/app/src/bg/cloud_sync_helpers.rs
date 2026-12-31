@@ -166,6 +166,16 @@ impl AutoSchedule {
         let Some(delay) = error.cloud_sync_retry_after() else {
             return;
         };
+        self.record_service_floor(target, now, delay);
+    }
+
+    /// 记录某服务目标的限流/等待截止时间（跨重启由 prefs 恢复）。
+    pub(super) fn record_service_floor(
+        &mut self,
+        target: &CloudSyncTarget,
+        now: Instant,
+        delay: Duration,
+    ) {
         self.retry_floors
             .retain(|_, limit| !remaining(*limit, now).is_zero());
         let service = service_key(target);
@@ -236,18 +246,44 @@ impl CloudSyncTiming {
     }
 }
 
+/// 统一的错误分类入口：核心分类之外的隔离/超限文案补充归为 Blocked。
+pub(super) fn classify_sync_error(error: &CoreError) -> fullfold_core::CloudSyncErrorKind {
+    let kind = fullfold_core::classify_cloud_sync_error(error);
+    if kind == fullfold_core::CloudSyncErrorKind::Unknown {
+        let text = error.to_string();
+        if text.contains("隔离")
+            || text.contains("超限")
+            || text.contains("超预算")
+            || text.contains("超出")
+            || text.contains("超过")
+        {
+            return fullfold_core::CloudSyncErrorKind::Blocked;
+        }
+    }
+    kind
+}
+
 pub(super) fn is_retryable_auto_error(error: &CoreError) -> bool {
     if error.cloud_sync_auth_failed() {
         return false;
     }
+    let kind = fullfold_core::classify_cloud_sync_error(error);
+    if kind == fullfold_core::CloudSyncErrorKind::NeedsAuth
+        || kind == fullfold_core::CloudSyncErrorKind::PermissionDenied
+    {
+        return false;
+    }
     match error {
-        CoreError::Io(error) => {
-            error.kind() != std::io::ErrorKind::PermissionDenied && !error.to_string().contains("非法")
+        CoreError::Io(io) => {
+            io.kind() != std::io::ErrorKind::PermissionDenied
+                && !error.to_string().contains("非法")
         }
         CoreError::Locked(_) => true,
-        CoreError::Unsupported(_)
-        | CoreError::Corrupt(_)
-        | CoreError::NotFound(_)
-        | CoreError::Canceled => false,
+        CoreError::Unsupported(message) => {
+            kind == fullfold_core::CloudSyncErrorKind::Blocked
+                || message.contains("隔离")
+                || message.contains("超")
+        }
+        CoreError::Corrupt(_) | CoreError::NotFound(_) | CoreError::Canceled => false,
     }
 }

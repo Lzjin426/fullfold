@@ -669,63 +669,21 @@ pub enum Msg {
         result: std::result::Result<u64, String>,
     },
     /// 云同步状态读取完成。
-    CloudSyncStatusDone {
-        request_id: u64,
-        library_stamp: String,
-        result: std::result::Result<fullfold_core::CloudSyncStatus, String>,
-    },
+    CloudSyncStatusDone { request_id: u64, library_stamp: String, result: std::result::Result<fullfold_core::CloudSyncStatus, String> },
     /// 云同步只读连接测试结果。
-    CloudSyncTestDone {
-        request_id: u64,
-        library_stamp: String,
-        result: std::result::Result<(), String>,
-    },
+    CloudSyncTestDone { request_id: u64, library_stamp: String, result: std::result::Result<(), String> },
     /// 只读检查目标目录/云端图库结果。
-    CloudSyncInspectDone {
-        request_id: u64,
-        library_stamp: String,
-        result: std::result::Result<
-            (
-                fullfold_core::CloudSyncTargetInspection,
-                fullfold_core::CloudSyncLocalSummary,
-            ),
-            String,
-        >,
-    },
+    CloudSyncInspectDone { request_id: u64, library_stamp: String, result: std::result::Result<(fullfold_core::CloudSyncTargetInspection, fullfold_core::CloudSyncLocalSummary), String> },
     /// 待上传/被隔离条目有限清单。
-    CloudSyncPendingDone {
-        request_id: u64,
-        library_stamp: String,
-        result: std::result::Result<fullfold_core::CloudSyncPendingList, String>,
-    },
+    CloudSyncPendingDone { request_id: u64, library_stamp: String, result: std::result::Result<fullfold_core::CloudSyncPendingList, String> },
     /// 合并本机准备进度。
-    CloudSyncMergeProgress {
-        request_id: u64,
-        library_stamp: String,
-        progress: fullfold_core::CloudSyncMergeProgress,
-    },
+    CloudSyncMergeProgress { request_id: u64, library_stamp: String, progress: fullfold_core::CloudSyncMergeProgress },
     /// 合并预览完成（暂存合并库在 dest_root）。
-    CloudSyncMergePreviewDone {
-        request_id: u64,
-        library_stamp: String,
-        dest_root: PathBuf,
-        dest_name: String,
-        result: std::result::Result<fullfold_core::CloudSyncMergePreview, String>,
-    },
+    CloudSyncMergePreviewDone { request_id: u64, library_stamp: String, dest_root: PathBuf, dest_name: String, result: std::result::Result<fullfold_core::CloudSyncMergePreview, String> },
     /// 合并本机准备完成（仍未上传云端）。
-    CloudSyncMergeApplyDone {
-        request_id: u64,
-        library_stamp: String,
-        dest_root: PathBuf,
-        result: std::result::Result<fullfold_core::CloudSyncMergeResult, String>,
-    },
+    CloudSyncMergeApplyDone { request_id: u64, library_stamp: String, dest_root: PathBuf, result: std::result::Result<fullfold_core::CloudSyncMergeResult, String> },
     /// 云同步阶段进度（自动同步的 `request_id` 为 `None`）。
-    CloudSyncProgress {
-        library_stamp: String,
-        request_id: Option<u64>,
-        auto: bool,
-        progress: fullfold_core::CloudSyncProgress,
-    },
+    CloudSyncProgress { library_stamp: String, request_id: Option<u64>, auto: bool, progress: fullfold_core::CloudSyncProgress },
     /// 云同步一次运行完成（含自动有界重试提示）。
     CloudSyncRunDone {
         request_id: Option<u64>,
@@ -740,24 +698,11 @@ pub enum Msg {
         result: std::result::Result<fullfold_core::CloudSyncSummary, String>,
     },
     /// 云同步冲突原稿列表读取完成。
-    CloudSyncConflictsDone {
-        request_id: u64,
-        library_stamp: String,
-        result: std::result::Result<Vec<fullfold_core::CloudSyncConflict>, String>,
-    },
+    CloudSyncConflictsDone { request_id: u64, library_stamp: String, result: std::result::Result<Vec<fullfold_core::CloudSyncConflict>, String> },
     /// 云同步正文冲突副本只读文本读取完成。
-    CloudSyncConflictBodyDone {
-        request_id: u64,
-        library_stamp: String,
-        result: std::result::Result<String, String>,
-    },
+    CloudSyncConflictBodyDone { request_id: u64, library_stamp: String, result: std::result::Result<String, String> },
     /// 云同步采用冲突原稿标题完成。
-    CloudSyncResolveTitleDone {
-        request_id: u64,
-        library_stamp: String,
-        item_id: ItemId,
-        result: std::result::Result<Item, String>,
-    },
+    CloudSyncResolveTitleDone { request_id: u64, library_stamp: String, item_id: ItemId, result: std::result::Result<Item, String> },
     /// 迁移 / 导出预检完成（迟到回包按请求号与库代次丢弃）。
     MigrationScanDone {
         request_id: u64,

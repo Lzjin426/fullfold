@@ -76,7 +76,7 @@ impl CredentialService {
                 };
                 let prefix = prefix.trim().trim_matches('/');
                 let prefix = if prefix.is_empty() {
-                    "fullfold".to_string()
+                    "Fullfold".to_string()
                 } else {
                     prefix.to_string()
                 };
@@ -149,6 +149,8 @@ pub fn normalize_endpoint(raw: &str) -> String {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest, ""),
     };
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let path = path.split(['?', '#']).next().unwrap_or("");
     let mut authority = authority.to_ascii_lowercase();
     let default_suffix = if scheme == "https" {
         ":443"

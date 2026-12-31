@@ -660,6 +660,8 @@ fn desktop_sync_regression_only_matching_capture_completion_schedules_sync() {
             reading_min: 1,
             template: None,
             chat: None,
+            quote_avatars: Vec::new(),
+            require_all_images: false,
         }),
         ..Default::default()
     };

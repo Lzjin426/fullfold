@@ -440,6 +440,9 @@ fn start_rate_limited_probe() -> (tempfile::TempDir, mock::MockDav, Harness, Ins
     let due = now + harness.schedule.wait(now).unwrap();
     server.fail_next_header(429, Some(240));
     harness.tick(due);
+    // Probe 失败必须上报一次错误回包；这里先消费，后续断言只关注截止时间内的新运行。
+    let first = wait_run_done(&harness.replies, Duration::ZERO).expect("上限流探测应回报失败");
+    assert!(first.3.is_err());
     let count = server.requests().len();
     (root, server, harness, Instant::now(), count)
 }
@@ -605,4 +608,103 @@ fn disconnect_discards_the_manual_request_waiting_for_retry_after() {
     harness.tick(completed + Duration::from_secs(300));
     assert_eq!(server.requests().len(), count);
     assert!(harness.replies.try_recv().is_err());
+}
+
+#[test]
+fn blocked_only_probe_uses_retry_blocked_and_probe_failure_reports_error_kind() {
+    let status_enabled = fullfold_core::CloudSyncStatus {
+        enabled: true,
+        blocked_changes: 2,
+        pending_changes: 2,
+        ..Default::default()
+    };
+    assert_eq!(
+        auto_action_after_probe(true, None),
+        Some(CloudSyncAction::SyncNow)
+    );
+    assert_eq!(
+        auto_action_after_probe(false, Some(&status_enabled)),
+        Some(CloudSyncAction::RetryBlocked)
+    );
+    let no_blocked = fullfold_core::CloudSyncStatus {
+        enabled: true,
+        blocked_changes: 0,
+        pending_changes: 2,
+        ..Default::default()
+    };
+    assert_eq!(auto_action_after_probe(false, Some(&no_blocked)), None);
+    let disabled = fullfold_core::CloudSyncStatus {
+        enabled: false,
+        blocked_changes: 2,
+        pending_changes: 2,
+        ..Default::default()
+    };
+    assert_eq!(auto_action_after_probe(false, Some(&disabled)), None);
+    assert_eq!(auto_action_after_probe(false, None), None);
+
+    let root = tempfile::tempdir().unwrap();
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+    let backend = create_local_library("probe-report", root.path(), &target);
+    let mut harness = Harness::new(backend, target);
+    let start = Instant::now();
+    harness.bind(start);
+    let due = start + harness.schedule.wait(start).unwrap();
+    server.fail_next_header(500, None);
+    harness.tick(due);
+    let mut reported = None;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        if let Ok(Msg::CloudSyncRunDone {
+            auto,
+            error_kind,
+            result,
+            ..
+        }) = harness.replies.try_recv()
+        {
+            reported = Some((auto, error_kind, result));
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let (auto, kind, result) = reported.expect("Probe 失败也必须上报 RunDone");
+    assert!(auto && result.is_err());
+    assert!(kind.is_some(), "失败回包必须带稳定错误分类");
+}
+
+#[test]
+fn persisted_retry_floor_job_defers_runs_until_deadline() {
+    let root = tempfile::tempdir().unwrap();
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+    let backend = create_local_library("floor-job", root.path(), &target);
+    let mut harness = Harness::new(backend, target);
+    harness.drain_commands();
+    let until_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 120;
+    harness.dispatch(CloudJob::RetryFloor {
+        library_stamp: harness.stamp.clone(),
+        target: harness.target.clone(),
+        retry_after_until_ms: until_ms,
+    });
+    harness.drain_commands();
+    let before = server.requests().len();
+    harness.dispatch(CloudJob::Run {
+        request_id: 71,
+        library_stamp: harness.stamp.clone(),
+        action: CloudSyncAction::SyncNow,
+        target: harness.target.clone(),
+    });
+    harness.drain_commands();
+    harness.tick(Instant::now());
+    assert_eq!(server.requests().len(), before, "截止前不得发起同步");
+    assert!(harness.replies.try_recv().is_err());
+    thread::sleep(Duration::from_millis(140));
+    harness.tick(Instant::now());
+    let (_, auto, _, result) = wait_run_done(&harness.replies, Duration::from_secs(1))
+        .expect("截止后手动运行应执行");
+    assert!(!auto && result.is_ok());
 }
