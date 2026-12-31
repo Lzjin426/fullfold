@@ -610,14 +610,16 @@ fn webdav_propfind_accepts_collection_without_trailing_slash_at_both_depths() {
 }
 
 #[test]
-fn webdav_propfind_rejects_out_of_scope_hrefs_for_every_reader() {
-    let server = MockServer::start(|request| match request.method.as_str() {
-        "PROPFIND" => {
-            MockResponse::new(207).body(propfind_collection(&[("/dav/test-evil", true)]))
-        }
-        _ => MockResponse::new(404),
-    });
-    assert_propfind_rejected_by_all_readers(&server, "越界");
+fn webdav_propfind_rejects_out_of_scope_or_unconfirmed_entries_for_every_reader() {
+    let denied = r#"<multistatus xmlns="DAV:"><response><href>/dav/test</href><propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 403 Forbidden</status></propstat><propstat><prop><displayname>Test</displayname></prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>"#;
+    let outside = propfind_collection(&[("/dav/test-evil", true)]);
+    for (body, reason) in [(outside, "越界"), (denied.to_string(), "资源类型未确认")] {
+        let server = MockServer::start(move |request| match request.method.as_str() {
+            "PROPFIND" => MockResponse::new(207).body(body.clone()),
+            _ => MockResponse::new(404),
+        });
+        assert_propfind_rejected_by_all_readers(&server, reason);
+    }
 }
 
 #[test]
@@ -631,7 +633,7 @@ fn webdav_propfind_rejects_empty_or_missing_hrefs_for_every_reader() {
         "<response><location><href>/dav/test/</href></location></response>",
     ] {
         let body = format!(
-            r#"<multistatus xmlns="DAV:"><response><href>/dav/test</href><propstat><prop><resourcetype><collection/></resourcetype></prop></propstat></response>{response}</multistatus>"#
+            r#"<multistatus xmlns="DAV:"><response><href>/dav/test</href><propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat></response>{response}</multistatus>"#
         );
         let server = MockServer::start(move |request| match request.method.as_str() {
             "PROPFIND" => MockResponse::new(207).body(body.clone()),
@@ -684,7 +686,6 @@ fn assert_propfind_rejected_by_all_readers(server: &MockServer, reason: &str) {
         "{errors:?}"
     );
 }
-
 
 fn simple_article_payload(title: &str, url: &str) -> CapturePayload {
     CapturePayload {

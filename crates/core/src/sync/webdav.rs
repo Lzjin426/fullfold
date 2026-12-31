@@ -165,7 +165,7 @@ impl fmt::Debug for WebDavStorage {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct DavEntry {
     href: String,
     is_collection: bool,
@@ -1399,22 +1399,35 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
     let dav_namespace = ResolveResult::Bound(Namespace(b"DAV:"));
     let missing_href = || CoreError::Corrupt("WebDAV 多状态响应的 href 缺失或为空".to_string());
     let mut entries = Vec::new();
-    let mut current: Option<DavEntry> = None;
+    let mut href: Option<String> = None;
     let mut in_href = false;
+    let mut in_status = false;
+    let mut propstat_status: Option<String> = None;
+    let mut propstat_type = None;
+    let mut confirmed_type = None;
     let mut depth = 0;
     let mut collection_path_depth = 0;
     let mut closed_root = false;
     loop {
+        let text_target = match depth {
+            3 if in_href => href.as_mut(),
+            4 if in_status => propstat_status.as_mut(),
+            _ => None,
+        };
         match reader.read_resolved_event() {
             Ok((namespace, Event::Start(element))) => {
                 depth += 1;
+                if in_status {
+                    in_status = false;
+                    propstat_status = Some(String::new());
+                }
                 if namespace != dav_namespace {
                     continue;
                 }
-                match (element.local_name().as_ref(), depth, current.as_mut()) {
+                match (element.local_name().as_ref(), depth, href.as_ref()) {
                     (b"multistatus", 1, _) => collection_path_depth = depth,
                     (b"response", 2, None) if collection_path_depth == 1 => {
-                        current = Some(DavEntry::default());
+                        href = Some(String::new());
                         collection_path_depth = depth;
                     }
                     (b"response", _, _) => {
@@ -1423,38 +1436,53 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
                         ));
                     }
                     // 资源地址是 response 的直接子节点，location/href 等嵌套地址不能代替它。
-                    (b"href", 3, Some(entry)) if entry.href.is_empty() => in_href = true,
+                    (b"href", 3, Some(href)) if href.is_empty() => in_href = true,
                     (b"href", 3, Some(_)) => {
                         return Err(CoreError::Corrupt(
                             "WebDAV 多状态响应包含多个资源 href".to_string(),
                         ));
                     }
                     // 只沿当前响应的 propstat/prop/resourcetype 父链识别集合。
-                    (b"propstat", 3, _) | (b"prop", 4, _) | (b"resourcetype", 5, _)
-                        if collection_path_depth == depth - 1 =>
-                    {
+                    (b"propstat", 3, _) if collection_path_depth == 2 => {
+                        propstat_status = None;
+                        propstat_type = None;
                         collection_path_depth = depth;
                     }
-                    (b"collection", 6, Some(entry)) if collection_path_depth == 5 => {
-                        entry.is_collection = true;
+                    (b"prop", 4, _) if collection_path_depth == 3 => collection_path_depth = depth,
+                    (b"resourcetype", 5, _) if collection_path_depth == 4 => {
+                        if propstat_type.is_some() {
+                            return Err(CoreError::Corrupt("DAV:propstat 含重复的资源类型".into()));
+                        }
+                        propstat_type = Some(false);
+                        collection_path_depth = depth;
+                    }
+                    (b"collection", 6, _) if collection_path_depth == 5 => {
+                        propstat_type = Some(true);
+                    }
+                    (b"status", 4, _) if collection_path_depth == 3 => {
+                        if propstat_status.is_some() {
+                            return Err(CoreError::Corrupt("DAV:propstat 含重复的状态".into()));
+                        }
+                        propstat_status = Some(String::new());
+                        in_status = true;
                     }
                     _ => {}
                 }
             }
-            Ok((_, Event::Text(text))) if in_href && depth == 3 => {
-                let decoded = text.unescape().map_err(|error| {
-                    CoreError::Corrupt(format!("WebDAV 多状态文本非法：{error}"))
-                })?;
-                if let Some(entry) = current.as_mut() {
-                    entry.href.push_str(&decoded);
+            Ok((_, Event::Text(text))) => {
+                if let Some(target) = text_target {
+                    let decoded = text.unescape().map_err(|error| {
+                        CoreError::Corrupt(format!("WebDAV 多状态文本非法：{error}"))
+                    })?;
+                    target.push_str(&decoded);
                 }
             }
-            Ok((_, Event::CData(cdata))) if in_href && depth == 3 => {
-                if let Some(entry) = current.as_mut() {
+            Ok((_, Event::CData(cdata))) => {
+                if let Some(target) = text_target {
                     let decoded = std::str::from_utf8(&cdata).map_err(|error| {
                         CoreError::Corrupt(format!("WebDAV 多状态文本非法：{error}"))
                     })?;
-                    entry.href.push_str(decoded);
+                    target.push_str(decoded);
                 }
             }
             Ok((namespace, Event::End(element))) => {
@@ -1462,19 +1490,35 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
                 match (namespace == dav_namespace, name.as_ref()) {
                     (true, b"href") if in_href && depth == 3 => {
                         in_href = false;
-                        if current
-                            .as_ref()
-                            .is_some_and(|entry| entry.href.trim().is_empty())
-                        {
+                        if href.as_ref().is_some_and(|href| href.trim().is_empty()) {
                             return Err(missing_href());
                         }
                     }
-                    (true, b"response") => {
-                        let entry = current.take().ok_or_else(&missing_href)?;
-                        if entry.href.is_empty() {
-                            return Err(missing_href());
+                    (true, b"status") if depth == 4 => in_status = false,
+                    (true, b"propstat") if depth == 3 && collection_path_depth == 3 => {
+                        if let Some(is_collection) = propstat_type
+                            && matches!(
+                                propstat_status.as_deref().and_then(parse_propstat_status),
+                                Some(200..=299)
+                            )
+                        {
+                            if confirmed_type.is_some_and(|previous| previous != is_collection) {
+                                return Err(CoreError::Corrupt("PROPFIND 响应含冲突的资源类型".into()));
+                            }
+                            confirmed_type = Some(is_collection);
                         }
-                        entries.push(entry);
+                    }
+                    (true, b"response") => {
+                        let href = href
+                            .take()
+                            .filter(|href| !href.is_empty())
+                            .ok_or_else(&missing_href)?;
+                        let is_collection = confirmed_type.take().ok_or_else(|| {
+                            CoreError::Corrupt(
+                                "PROPFIND 响应的资源类型未确认：缺少状态为 2xx 的 DAV:resourcetype".into(),
+                            )
+                        })?;
+                        entries.push(DavEntry { href, is_collection });
                     }
                     (true, b"multistatus") if depth == 1 => closed_root = true,
                     _ => {}
@@ -1497,4 +1541,22 @@ fn parse_multistatus(xml: &[u8]) -> Result<Vec<DavEntry>> {
         ));
     }
     Ok(entries)
+}
+
+fn parse_propstat_status(status: &str) -> Option<u16> {
+    let status = status.trim_ascii();
+    if status.contains(['\r', '\n']) {
+        return None;
+    }
+    let mut fields = status.split_ascii_whitespace();
+    let (major, minor) = fields.next()?.strip_prefix("HTTP/")?.split_once('.')?;
+    let code = fields.next()?;
+    if code.len() != 3
+        || ![major, minor, code]
+            .into_iter()
+            .all(|field| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    code.parse().ok()
 }

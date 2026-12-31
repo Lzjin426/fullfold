@@ -1253,26 +1253,26 @@ fn webdav_propfind_listing_handles_nesting_missing_and_truncated_xml_without_wri
         let depth = request.headers.get("depth").map(String::as_str);
         match (request.path.as_str(), depth) {
             ("/dav/", Some("0")) => MockResponse::new(207).body(
-                r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response></D:multistatus>"#,
+                r#"<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#,
             ),
             ("/dav/devices/", Some("1")) => MockResponse::new(207).body(
                 r#"<D:multistatus xmlns:D="DAV:">
-<D:response><D:href>/dav/devices/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
-<D:response><D:href>/dav/devices/dev_a/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
-<D:response><D:href>/dav/library.json</D:href><D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat></D:response>
+<D:response><D:href>/dav/devices/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+<D:response><D:href>/dav/devices/dev_a/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+<D:response><D:href>/dav/library.json</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
 </D:multistatus>"#,
             ),
             ("/dav/devices/dev_a/", Some("1")) => MockResponse::new(207).body(
                 r#"<D:multistatus xmlns:D="DAV:">
-<D:response><D:href>/dav/devices/dev_a/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
-<D:response><D:href>/dav/devices/dev%5Fa/progress.json</D:href><D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat></D:response>
+<D:response><D:href>/dav/devices/dev_a/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+<D:response><D:href>/dav/devices/dev%5Fa/progress.json</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
 </D:multistatus>"#,
             ),
             ("/dav/truncated/", Some("1")) => MockResponse::new(207).body(
                 r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/truncated/a.html</D:href>"#,
             ),
             ("/dav/escape/", Some("1")) => MockResponse::new(207).body(
-                r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>http://evil.example/steal</D:href></D:response></D:multistatus>"#,
+                r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>http://evil.example/steal</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#,
             ),
             ("/dav/missing/", Some("1")) => MockResponse::new(404),
             _ => MockResponse::new(404),

@@ -97,7 +97,7 @@ fn propfind_xml_keeps_href_controls_visible_to_validation() {
     let storage = WebDavStorage::new("https://example.test/dav/test/", "", "").unwrap();
     for href in ["\t/dav/test/", "&#9;/dav/test/", "<![CDATA[\t/dav/test/]]>"] {
         let xml = format!(
-            "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>{href}</D:href></D:response></D:multistatus>"
+            "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>{href}</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"
         );
         let entries = parse_multistatus(xml.as_bytes()).unwrap();
         assert_eq!(entries.len(), 1, "{href:?}");
@@ -115,32 +115,28 @@ fn propfind_xml_keeps_href_controls_visible_to_validation() {
 
 #[test]
 fn propfind_xml_ignores_collection_tags_outside_the_resource_type_path() {
-    for (href, properties) in [
-        ("/dav/file<collection/>", ""),
-        ("/dav/file", "<collection/>"),
+    for (href, outside_group, properties) in [
+        ("/dav/file<collection/>", "", "<resourcetype/>"),
+        ("/dav/file", "<collection/>", "<resourcetype/>"),
+        ("/dav/file", "", "<resourcetype/><collection/>"),
         (
             "/dav/file",
-            "<propstat><prop><collection/></prop></propstat>",
+            "",
+            "<resourcetype/><other><collection/></other>",
         ),
         (
             "/dav/file",
-            "<propstat><prop><other><collection/></other></prop></propstat>",
+            "",
+            "<resourcetype><other><collection/></other></resourcetype>",
         ),
         (
             "/dav/file",
-            "<propstat><prop><resourcetype><other><collection/></other></resourcetype></prop></propstat>",
-        ),
-        (
-            "/dav/file",
-            "<propstat><prop><resourcetype/><other><collection/></other></prop></propstat>",
-        ),
-        (
-            "/dav/file",
-            "<location><propstat><prop><resourcetype><collection/></resourcetype></prop></propstat></location>",
+            "<location><propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat></location>",
+            "<resourcetype/>",
         ),
     ] {
         let xml = format!(
-            r#"<multistatus xmlns="DAV:"><response><href>{href}</href>{properties}</response></multistatus>"#
+            r#"<multistatus xmlns="DAV:"><response><href>{href}</href>{outside_group}<propstat><prop>{properties}</prop><status>HTTP/1.1 200 OK</status></propstat></response></multistatus>"#
         );
         let entries = parse_multistatus(xml.as_bytes()).unwrap();
         assert_eq!(entries.len(), 1, "{xml}");
@@ -151,21 +147,24 @@ fn propfind_xml_ignores_collection_tags_outside_the_resource_type_path() {
 
 #[test]
 fn propfind_xml_reads_standard_collection_types_per_response() {
-    let entries = parse_multistatus(br#"
+    let entries = parse_multistatus(
+        br#"
         <D:multistatus xmlns:D="DAV:">
           <D:response><D:href>/dav/a</D:href>
             <D:propstat><D:prop><D:resourcetype>
               <D:collection xmlns:D="urn:example:types"/><D:collection/>
-            </D:resourcetype></D:prop></D:propstat>
+            </D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
           </D:response>
           <D:response><D:href>/dav/file</D:href>
-            <D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat>
+            <D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
           </D:response>
           <response xmlns="DAV:"><href>/dav/b/</href>
-            <propstat><prop><resourcetype><collection></collection></resourcetype></prop></propstat>
+            <propstat><prop><resourcetype><collection></collection></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat>
           </response>
         </D:multistatus>
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
     assert_eq!(entries.len(), 3);
     assert!(entries[0].is_collection);
     assert!(!entries[1].is_collection);
@@ -194,19 +193,92 @@ fn propfind_xml_requires_dav_namespaces_for_document_and_addresses() {
 
 #[test]
 fn propfind_xml_requires_dav_namespaces_throughout_the_collection_path() {
-    for properties in [
-        "<x:propstat><prop><resourcetype><collection/></resourcetype></prop></x:propstat>",
-        "<propstat><x:prop><resourcetype><collection/></resourcetype></x:prop></propstat>",
-        "<propstat><prop><x:resourcetype><collection/></x:resourcetype></prop></propstat>",
-        "<propstat><prop><resourcetype><x:collection/></resourcetype></prop></propstat>",
-        r#"<propstat><prop><resourcetype><collection xmlns=""/></resourcetype></prop></propstat>"#,
-        r#"<propstat><prop><resourcetype><D:collection xmlns:D="urn:example:types"/></resourcetype></prop></propstat>"#,
+    for (properties, type_confirmed) in [
+        (
+            "<x:propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></x:propstat>",
+            false,
+        ),
+        (
+            "<propstat><x:prop><resourcetype><collection/></resourcetype></x:prop><status>HTTP/1.1 200 OK</status></propstat>",
+            false,
+        ),
+        (
+            "<propstat><prop><x:resourcetype><collection/></x:resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat>",
+            false,
+        ),
+        (
+            "<propstat><prop><resourcetype><x:collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat>",
+            true,
+        ),
+        (
+            r#"<propstat><prop><resourcetype><collection xmlns=""/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat>"#,
+            true,
+        ),
+        (
+            r#"<propstat><prop><resourcetype><D:collection xmlns:D="urn:example:types"/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat>"#,
+            true,
+        ),
     ] {
         let xml = format!(
             r#"<multistatus xmlns="DAV:" xmlns:D="DAV:" xmlns:x="urn:example:types"><response><href>/dav/test</href>{properties}</response></multistatus>"#
         );
-        let entries = parse_multistatus(xml.as_bytes()).unwrap();
-        assert_eq!(entries.len(), 1, "{xml}");
-        assert!(!entries[0].is_collection, "{xml}");
+        match parse_multistatus(xml.as_bytes()) {
+            Ok(entries) if type_confirmed => {
+                assert_eq!(entries.len(), 1, "{xml}");
+                assert!(!entries[0].is_collection, "{xml}");
+            }
+            Err(CoreError::Corrupt(message)) if !type_confirmed => {
+                assert!(message.contains("资源类型未确认"), "{xml}: {message}");
+            }
+            result => panic!("{xml}: {result:?}"),
+        }
     }
+}
+
+#[test]
+fn propfind_xml_requires_success_in_the_propstat_that_contains_resourcetype() {
+    let successful_other = "<propstat><prop><displayname>Test</displayname></prop><status>HTTP/1.1 200 OK</status></propstat>";
+    let confirmed_neighbor = "<response><href>/dav/neighbor</href><propstat><prop><resourcetype/></prop><status>HTTP/1.1 200 OK</status></propstat></response>";
+    let collection = "<resourcetype><collection/></resourcetype>";
+    let file = "<resourcetype/>";
+    for (property, status) in [
+        (collection, "<status>HTTP/1.1 403 Forbidden</status>"),
+        (file, "<status>HTTP/1.1 403 Forbidden</status>"),
+        (file, "<status>HTTP/1.1 404 Not Found</status>"),
+        (collection, ""),
+        (file, "<status>HTTP/1.1 unknown</status>"),
+        (file, "<status>NOT-HTTP 200 OK</status>"),
+        (file, "<status>HTTP/1.1 0200 OK</status>"),
+        (
+            file,
+            "<status>HTTP/1.1 200 OK\nHTTP/1.1 403 Forbidden</status>",
+        ),
+        (file, "<status>HTTP/1.1 200 <x:other/></status>"),
+        (file, "<x:status>HTTP/1.1 200 OK</x:status>"),
+        ("<getetag/>", "<status>HTTP/1.1 200 OK</status>"),
+    ] {
+        let xml = format!(
+            r#"<multistatus xmlns="DAV:" xmlns:x="urn:test">{confirmed_neighbor}<response><href>/dav/test</href>{successful_other}<propstat><prop>{property}</prop>{status}</propstat></response></multistatus>"#
+        );
+        assert!(
+            matches!(parse_multistatus(xml.as_bytes()), Err(CoreError::Corrupt(message)) if message.contains("资源类型未确认")),
+            "{xml}"
+        );
+    }
+}
+
+#[test]
+fn propfind_xml_uses_the_confirmed_type_alongside_unrelated_property_failures() {
+    let xml = br#"
+        <d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/test</d:href>
+          <d:propstat><d:prop><d:displayname/></d:prop><d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat>
+          <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+            <d:status><![CDATA[HTTP/1.1 299 Success]]></d:status>
+          </d:propstat>
+          <d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
+        </d:response></d:multistatus>
+    "#;
+    let entries = parse_multistatus(xml).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].is_collection);
 }
