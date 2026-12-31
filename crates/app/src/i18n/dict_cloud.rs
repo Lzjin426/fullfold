@@ -388,4 +388,5 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("待上传清单暂未返回条目，可点击刷新重试。", "Pending items were not returned; click refresh to retry."),
     ("超过服务限制，原件保留在本机", "Exceeds service limits; the original stays on this device"),
     ("另有 {} 条未显示。", "{} more not shown."),
+    ("已确认远端图库：请为本机选择新的空位置下载，原图库保持不动；两个同名但内容不同的非空图库不会自动合并。", "Remote library confirmed: choose a new empty location on this computer to download it; the original library stays untouched, and two non-empty libraries with the same name but different content are never merged automatically."),
 ];
