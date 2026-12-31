@@ -1508,4 +1508,122 @@ it('scrubXhsUrlText round12 全角标点/NFKC 斜杠 host/Unicode 空白/长 hos
   expect(scrubXhsUrlText(longHost)).toContain('xsec_token=KEEP_LONGHOST_R12');
 });
 
+it('scrubXhsUrlText round13 全角标点 NFKC 视图/合成斜杠裸域前缀/长 host 转义与共享预算 parity', () => {
+  const id = '6b2a736d000000000902d745';
+  const clean = `https://www.xiaohongshu.com/explore/${id}`;
+  const cases: [string, string][] = [];
+  for (const ch of ['，', '。', '、', '！', '：', '）', '】', '》']) {
+    cases.push([
+      `${clean}${ch}foo？ｘｓｅｃ＿ｔｏｋｅｎ＝SECRET_R13_FWQ`,
+      `${clean}${ch}foo`,
+    ]);
+    cases.push([
+      `${clean}${ch}foo？ｘｓｅｃ＿ｔｏｋｅｎ＆bar＝1＆ｘｓｅｃ＿ｔｏｋｅｎ＝SECRET_R13_FWQ2`,
+      `${clean}${ch}foo？ｘｓｅｃ＿ｔｏｋｅｎ＆bar＝1`,
+    ]);
+    cases.push([
+      `www.xiaohongshu.com/explore/${id}${ch}foo？ｘｓｅｃ＿ｔｏｋｅｎ＝SECRET_R13_FWQB`,
+      `www.xiaohongshu.com/explore/${id}${ch}foo`,
+    ]);
+  }
+  cases.push([
+    `${clean}：foo？𝐱𝐬𝐞𝐜＿𝐭𝐨𝐤𝐞𝐧＝SECRET_R13_BOLD`,
+    `${clean}：foo`,
+  ]);
+  cases.push([
+    `https://www。xiaohongshu。com/explore/${id}?xsec_token=SECRET_R13_FWDOT`,
+    `https://www。xiaohongshu。com/explore/${id}`,
+  ]);
+  cases.push([
+    `www℀.xiaohongshu.com/explore/${id}?xsec_token=SECRET_R13_MULTI é`,
+    `www℀.xiaohongshu.com/explore/${id} é`,
+  ]);
+  cases.push([
+    `${clean}：foo ?xsec_token=SECRET_R13_SPACE`,
+    `${clean}：foo `,
+  ]);
+  cases.push([
+    `${clean}?foo=1：2 bar=3&xsec_token=SECRET_R13_QSP`,
+    `${clean}?foo=1：2 bar=3`,
+  ]);
+  const keepSecond = `${clean}。https://example.com/path?utm_source=keep_second_r13&x=1`;
+  cases.push([keepSecond, keepSecond]);
+  const keepProse = `${clean}。请点击?foo=1&utm_source=keep_prose_r13`;
+  cases.push([keepProse, keepProse]);
+  cases.push([
+    `${clean}：foo？xsec_token=SECRET_R13_BEFORE_SPACE https://example.com/path?utm_source=keep_second2&x=1`,
+    `${clean}：foo https://example.com/path?utm_source=keep_second2&x=1`,
+  ]);
+  cases.push([
+    `${clean}：foo？ｘｓｅｃ＿ｔｏｋｅｎ＝SECRET_R13_S1 ${clean}。foo？ｘｓｅｃ＿ｔｏｋｅｎ＝SECRET_R13_S2`,
+    `${clean}：foo ${clean}。foo`,
+  ]);
+  for (const prefix of ['www℀', 'foo℀', 'www℁', 'www℅', 'www℆', 'www-℀', 'www.℀', 'foo/℀']) {
+    const host = `${prefix}.xiaohongshu.com/explore/${id}`;
+    cases.push([`${host}?xsec_token=SECRET_R13_SYN`, host]);
+  }
+  const nonXhs = 'https://foo℀.example.com/page?utm_source=keep_nx_r13&xsec_token=KEEP_NX_R13';
+  cases.push([nonXhs, nonXhs]);
+  cases.push([
+    `https://evil℀.xiaohongshu.com/explore/${id}?utm_source=keep_ev_r13&xsec_token=SECRET_R13_EV`,
+    `https://evil℀.xiaohongshu.com/explore/${id}`,
+  ]);
+  const jsonFwq =
+    '{"u":"https:\\/\\/www.xiaohongshu.com\\/explore\\/' +
+    `${id}：foo？ｘｓｅｃ＿ｔｏｋｅｎ＝SECRET_R13_JSON"}`;
+  cases.push([
+    jsonFwq,
+    '{"u":"https:\\/\\/www.xiaohongshu.com\\/explore\\/' + `${id}：foo"}`,
+  ]);
+  const jsonSyn =
+    '{"u":"www℀.xiaohongshu.com\\/explore\\/' +
+    `${id}?xsec_token=SECRET_R13_JSONSYN"}`;
+  cases.push([
+    jsonSyn,
+    '{"u":"www℀.xiaohongshu.com\\/explore\\/' + `${id}"}`,
+  ]);
+  const ctl = (n: number) => String.fromCharCode(n);
+  const cssControl =
+    `background:url(https${ctl(3)}a ${ctl(2)}f ${ctl(2)}f www.xiaohongshu.com${ctl(2)}f explore${ctl(2)}f ${id}：foo？ｘｓｅｃ＿ｔｏｋｅｎ＝SECRET_R13_CSS)`;
+  cases.push([
+    cssControl,
+    `background:url(https${ctl(3)}a ${ctl(2)}f ${ctl(2)}f www.xiaohongshu.com${ctl(2)}f explore${ctl(2)}f ${id}：foo)`,
+  ]);
+  const cssHex =
+    `background\\3a url(https\\3a \\2f \\2f www.xiaohongshu.com\\2f explore\\2f ${id}?xsec_token=SECRET_R13_CSS2)`;
+  cases.push([
+    cssHex,
+    `background\\3a url(https\\3a \\2f \\2f www.xiaohongshu.com\\2f explore\\2f ${id})`,
+  ]);
+  const longUtf8 = `https://${'é'.repeat(1025)}.example.com/page?xsec_token=KEEP_LONGUTF8_R13`;
+  cases.push([longUtf8, longUtf8]);
+  const longAscii = `https://${'a'.repeat(2100)}.example.com/page?xsec_token=KEEP_LONGASCII_R13`;
+  cases.push([longAscii, longAscii]);
+  const longXhs = `https://${'a'.repeat(2100)}.xiaohongshu.com/explore/${id}?xsec_token=SECRET_R13_LONGXHS`;
+  cases.push([
+    longXhs,
+    `https://${'a'.repeat(2100)}.xiaohongshu.com/explore/${id}`,
+  ]);
+  const longUtf8Xhs = `https://${'é'.repeat(1025)}.xiaohongshu.com/explore/${id}?xsec_token=SECRET_R13_LONGUTF8XHS`;
+  cases.push([
+    longUtf8Xhs,
+    `https://${'é'.repeat(1025)}.xiaohongshu.com/explore/${id}`,
+  ]);
+  for (const [input, expected] of cases) {
+    const out = scrubXhsUrlText(input);
+    expect(out, input).toBe(expected);
+    expect(out.toLowerCase(), input).not.toContain('secret_');
+    expect(scrubXhsUrlText(out), `idempotent ${out}`).toBe(out);
+  }
+  const manyInput = `${clean}${'，'.repeat(20000)}x?xsec_token=SECRET_R13_FWPERF&foo=1`;
+  const manyExpected = `${clean}${'，'.repeat(20000)}x?foo=1`;
+  const manyStart = Date.now();
+  const manyOut = scrubXhsUrlText(manyInput);
+  const manyElapsed = Date.now() - manyStart;
+  expect(manyOut).toBe(manyExpected);
+  expect(manyOut).not.toContain('SECRET_');
+  expect(manyElapsed).toBeLessThan(500);
+  expect(scrubXhsUrlText(manyOut)).toBe(manyOut);
+});
+
 });
