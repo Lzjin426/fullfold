@@ -92,12 +92,19 @@ impl AppView {
             } => self.apply_ratings_refreshed(library_gen, request_id, result, cx),
             Msg::Opened(Err(e)) => {
                 crate::app::media_notes_switch::library_switch_open_failed(&mut self.media_notes);
-                if self.welcome.is_none() {
-                    self.open_welcome(self.lib.is_some());
-                }
-                if let Some(w) = &mut self.welcome {
-                    w.busy = false;
-                    w.error = Some(crate::error_copy::humanize(&e));
+                let humanized = crate::error_copy::humanize(&e);
+                if self.cloud_sync.pending_merge_ready.is_some() {
+                    // 合并图库切换失败：丢弃暂存合并库、退出 MergePreparing 并保留原库与云端；
+                    // 原图库会话/profile 不变，留在原库的云同步 LocalChoice 可重试。
+                    self.cloud_sync_merge_prepare_failed(Some(humanized), cx);
+                } else {
+                    if self.welcome.is_none() {
+                        self.open_welcome(self.lib.is_some());
+                    }
+                    if let Some(w) = &mut self.welcome {
+                        w.busy = false;
+                        w.error = Some(humanized);
+                    }
                 }
                 // 切库失败释放门禁后，若此前有退出等待被暂缓，立即按最新状态重新评估。
                 self.advance_exit_gate(false, window, cx);
