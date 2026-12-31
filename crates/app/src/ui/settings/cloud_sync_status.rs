@@ -54,6 +54,7 @@ fn pending_wait_reason(
     match profile.last_error {
         Some(CloudSyncErrorCategory::Offline) => ct("等待联网"),
         Some(CloudSyncErrorCategory::NeedsAuth) => ct("等待重新授权"),
+        Some(CloudSyncErrorCategory::RestartNeedsCreds) => ct("等待重新输入凭据"),
         Some(CloudSyncErrorCategory::RateLimited) => ct("等待限流结束"),
         Some(CloudSyncErrorCategory::SpaceFull) => ct("等待云服务释放空间"),
         Some(CloudSyncErrorCategory::PermissionDenied) => ct("等待开放读写权限"),
@@ -69,6 +70,32 @@ fn pending_wait_reason(
 }
 
 
+fn restart_needs_creds_status(
+    profile: &CloudSyncPrefs,
+    detail: Option<String>,
+) -> CloudStatusView {
+    let base = if profile.auto_sync {
+        ct("重启后需要重新输入凭据，已暂停联网。原自动同步意愿已保留，重新输入凭据并测试后会恢复并触发一次同步。")
+    } else {
+        ct("重启后需要重新输入凭据，已暂停联网。原自动同步意愿为关闭，重新输入凭据后仍为手动同步。")
+    };
+    let desc = match detail {
+        Some(detail) if !detail.trim().is_empty() => format!("{base}\n{detail}"),
+        _ => base,
+    };
+    CloudStatusView {
+        tone: CloudStatusTone::Warn,
+        title: ct("重启后需要凭据"),
+        desc,
+        button: Some(CloudStatusButton {
+            label: ct("重新填写凭据"),
+            kind: SettingsButtonKind::Primary,
+            enabled: true,
+            action: Some(CloudStatusAction::Reconnect),
+        }),
+    }
+}
+
 impl AppView {
     pub(super) fn cloud_dashboard_status(&self, profile: &CloudSyncPrefs, now_ms: i64) -> CloudStatusView {
         let active = self.cloud_sync.active_target.is_some();
@@ -82,25 +109,10 @@ impl AppView {
                 button: None,
             };
         }
-        // 状态层后续若新增独立枚举（如 RestartNeedsCreds），在此分支前按新变体拆出；
-        // 当前用「无 active_target 且无 NeedsAuth 的持久 profile」识别重启后需要凭据。
-        if !active && !needs_auth {
-            let desc = if profile.auto_sync {
-                ct("未保存凭据或系统安全存储中没有可用凭据，已暂停联网。原自动同步意愿已保留，重新输入凭据并测试后会恢复并触发一次同步。")
-            } else {
-                ct("未保存凭据或系统安全存储中没有可用凭据，已暂停联网。原自动同步意愿为关闭，重新输入凭据后仍为手动同步。")
-            };
-            return CloudStatusView {
-                tone: CloudStatusTone::Warn,
-                title: ct("重启后需要凭据"),
-                desc,
-                button: Some(CloudStatusButton {
-                    label: ct("输入凭据"),
-                    kind: SettingsButtonKind::Primary,
-                    enabled: true,
-                    action: Some(CloudStatusAction::Reconnect),
-                }),
-            };
+        if profile.last_error == Some(CloudSyncErrorCategory::RestartNeedsCreds)
+            || (!active && profile.last_error.is_none())
+        {
+            return restart_needs_creds_status(profile, None);
         }
         if self.cloud_sync.run.pending {
             let desc = self
@@ -144,6 +156,15 @@ impl AppView {
                     };
                 }
                 CloudSyncErrorCategory::SecureStoreFailed => {
+                    if !active {
+                        return restart_needs_creds_status(
+                            profile,
+                            self.cloud_sync
+                                .credential_notice
+                                .clone()
+                                .or_else(|| profile.last_error_message.clone()),
+                        );
+                    }
                     let saving = self.cloud_sync.credential_saving;
                     return CloudStatusView {
                         tone: CloudStatusTone::Warn,
@@ -156,6 +177,9 @@ impl AppView {
                             action: Some(CloudStatusAction::RetrySecure),
                         }),
                     };
+                }
+                CloudSyncErrorCategory::RestartNeedsCreds => {
+                    return restart_needs_creds_status(profile, None);
                 }
                 CloudSyncErrorCategory::SpaceFull => {
                     return CloudStatusView {
@@ -271,11 +295,10 @@ impl AppView {
                     };
                 }
                 CloudSyncErrorCategory::Unknown => {
-                    let desc = self
-                        .cloud_sync
-                        .run
-                        .error
+                    let desc = profile
+                        .last_error_message
                         .clone()
+                        .or_else(|| self.cloud_sync.run.error.clone())
                         .unwrap_or_else(|| ct("云服务没有响应，未上传的内容仍在本机。"));
                     return CloudStatusView {
                         tone: CloudStatusTone::Warn,

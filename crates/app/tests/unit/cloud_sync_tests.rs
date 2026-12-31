@@ -47,6 +47,7 @@ fn prefs_roundtrip_never_serializes_credentials() {
         last_success_at: Some(1_700_000_000_000),
         last_attempt_at: Some(1_700_000_100_000),
         last_error: Some(CloudSyncErrorCategory::Offline),
+        last_error_message: Some("timeout".into()),
         last_error_at: Some(1_700_000_100_000),
         retry_after_until_ms: Some(1_700_000_160_000),
         last_merge: Some(CloudSyncMergeOutcome {
@@ -214,6 +215,7 @@ fn cloud_sync_ui_contract_covers_onboarding_form_and_scope_facts() {
     let choose = include_str!("../../src/ui/settings/cloud_sync_choose.rs");
     let actions = include_str!("../../src/app/cloud_sync_actions.rs");
     let flow_actions = include_str!("../../src/app/cloud_sync_flow_actions.rs");
+    let flow_connection = include_str!("../../src/app/cloud_sync_flow_connection.rs");
 
     assert!(ui.contains("state = state.masked(true)"));
     assert!(ui.contains("secret: make_input!(secret_value, p_secret, true)"));
@@ -374,8 +376,9 @@ fn cloud_sync_ui_contract_covers_library_merge_connected_and_errors() {
         "cloud_sync_start_manual(CloudSyncAction::RetryBlocked",
         "cloud_sync_begin_reconnect",
         "cloud_sync_disconnect_from_panel",
-        "cloud_sync_choose_other_connection",
-        "cloud_sync_disable_secure_store_now",
+        "cloud_sync_change_account_confirm",
+        "cloud_sync_cancel_change_account",
+        "cloud_sync_disable_secure_store_now(cx)",
         "cloud_sync_enable_secure_store_now",
         "cloud_remote_location",
         "上次成功 · {}",
@@ -399,14 +402,17 @@ fn cloud_sync_ui_contract_covers_library_merge_connected_and_errors() {
     }
     assert!(connected.contains("cloud_sync_enable_secure_store_now"));
     assert!(connected.contains("cloud_sync_cancel_confirm"));
+    assert!(library.contains("cloud_sync_choose_other_connection"));
 
     for label in [
         "正在恢复凭据",
+        "RestartNeedsCreds",
         "重启后需要凭据",
-        "输入凭据",
-        "原自动同步意愿已保留",
-        "授权已失效",
+        "重启后需要重新输入凭据",
         "重新填写凭据",
+        "原自动同步意愿已保留",
+        "last_error_message",
+        "授权已失效",
         "云端空间不足",
         "释放空间后重试",
         "没有写入权限",
@@ -528,7 +534,8 @@ fn rekey_after_join_keeps_session_credentials_and_moves_profile_key() {
     );
     assert!(state.is_connected());
     let actions = include_str!("../../src/app/cloud_sync_actions.rs");
-    assert!(actions.contains("summary.status.library_id.as_deref()"));
+    let messages = include_str!("../../src/app/cloud_sync_messages.rs");
+    assert!(messages.contains("summary.status.library_id.as_deref()"));
     assert!(actions.contains("self.cloud_sync.rekey_profile(new_key)"));
 }
 
@@ -585,6 +592,7 @@ fn credential_state_generation_invalidates_on_switch_disconnect_and_keeps_queue(
 #[test]
 fn conflicts_refresh_is_on_demand_and_not_reenumerated_on_foreground_or_sync() {
     let actions = include_str!("../../src/app/cloud_sync_actions.rs");
+    let messages = include_str!("../../src/app/cloud_sync_messages.rs");
     let on_query = actions
         .split_once("pub(crate) fn cloud_sync_on_app_query")
         .unwrap()
@@ -600,7 +608,7 @@ fn conflicts_refresh_is_on_demand_and_not_reenumerated_on_foreground_or_sync() {
         !actions.contains("summary.conflicts > 0 || self.cloud_sync.conflicts_loaded"),
         "已加载状态不能触发每次同步重新枚举冲突"
     );
-    assert!(actions.contains("if summary.conflicts > 0 {"));
+    assert!(messages.contains("if summary.conflicts > 0 {"));
     let enter = actions
         .split_once("pub(crate) fn cloud_sync_enter")
         .unwrap()
@@ -627,8 +635,12 @@ fn conflicts_refresh_is_on_demand_and_not_reenumerated_on_foreground_or_sync() {
 #[test]
 fn secure_credential_flow_guards_are_wired_to_actions_and_ui() {
     let flow = include_str!("../../src/app/cloud_sync_credentials.rs");
+    let flow_tasks = include_str!("../../src/app/cloud_sync_credentials_tasks.rs");
     let flow_actions = include_str!("../../src/app/cloud_sync_flow_actions.rs");
+    let flow_connection = include_str!("../../src/app/cloud_sync_flow_connection.rs");
+    let messages = include_str!("../../src/app/cloud_sync_messages.rs");
     let actions = include_str!("../../src/app/cloud_sync_actions.rs");
+    let state_src = include_str!("../../src/state/cloud_sync_state.rs");
     let ui = include_str!("../../src/ui/settings/cloud_sync_connected.rs");
     let status = include_str!("../../src/ui/settings/cloud_sync_status.rs");
     assert!(
@@ -645,17 +657,18 @@ fn secure_credential_flow_guards_are_wired_to_actions_and_ui() {
     }
     assert!(vault.contains("feature = \"devtools\""));
     assert!(vault.contains("Self::system()"));
-    assert!(flow.contains("profile.secure_store = false"));
-    assert!(flow.contains("CloudCredentialReason::CleanupInvalid"));
-    assert!(flow.contains("queue_stale_write_cleanup"));
-    assert!(flow.contains("refresh_credential_busy_flags"));
-    assert!(actions.contains("ensure_profile_key"));
+    assert!(state_src.contains("profile.secure_store = false"));
+    assert!(flow_tasks.contains("CloudCredentialReason::CleanupInvalid"));
+    assert!(flow_tasks.contains("queue_stale_write_cleanup"));
+    assert!(flow_tasks.contains("refresh_credential_busy_flags"));
+    assert!(messages.contains("ensure_profile_key"));
     assert!(
-        flow_actions.contains("let delete_key = self.cloud_sync_disconnect_delete_key();")
+        flow_connection.contains("let delete_key = self.cloud_sync_disconnect_delete_key();")
     );
-    assert!(flow_actions.contains("cloud_sync_queue_detached_delete"));
+    assert!(flow_connection.contains("cloud_sync_queue_detached_delete"));
     assert!(ui.contains("cloud_sync_toggle_secure_store"));
-    assert!(ui.contains("cloud_sync_disable_secure_store_now"));
+    assert!(ui.contains("cloud_sync_disable_secure_store_now(cx)"));
+    assert!(!ui.contains("cloud_sync_disable_secure_store_now(info"));
     assert!(ui.contains("允许系统保存凭据，重启后可自动重连。"));
     assert!(ui.contains("cloud_sync_enable_secure_store_now"));
     assert!(status.contains("重试保存"));
@@ -678,18 +691,19 @@ fn secure_credential_flow_guards_are_wired_to_actions_and_ui() {
 #[test]
 fn sync_completion_refreshes_selected_item_in_place_and_edit_guard_skips_unchanged() {
     let actions = include_str!("../../src/app/cloud_sync_actions.rs");
-    let run_done = actions
-        .split_once("Msg::CloudSyncRunDone")
-        .expect("CloudSyncRunDone handler")
+    let messages = include_str!("../../src/app/cloud_sync_messages.rs");
+    let run_done = messages
+        .split_once("fn cloud_sync_handle_run_success")
+        .expect("run success handler")
         .1
-        .split_once("Msg::CloudSyncConflictsDone")
-        .expect("CloudSyncRunDone block end")
+        .split_once("fn cloud_sync_handle_run_failure")
+        .expect("run success block end")
         .0;
     assert!(
         run_done.contains("self.cloud_sync_refresh_selected_item();"),
         "同步完成后必须原地刷新选中项"
     );
-    let resolve_done = actions
+    let resolve_done = messages
         .split_once("Msg::CloudSyncResolveTitleDone")
         .expect("CloudSyncResolveTitleDone handler")
         .1;
