@@ -95,6 +95,8 @@ fn article_payload(markdown: &str, seed: u8, title: &str) -> CapturePayload {
             reading_min: 1,
             template: None,
             chat: None,
+            quote_avatars: Vec::new(),
+            require_all_images: false,
         }),
         tags: vec!["sync".to_string()],
         note: "conflict".to_string(),
