@@ -259,7 +259,6 @@ fn cloud_sync_ui_contract_covers_onboarding_form_and_scope_facts() {
         "访问密钥 ID · Access Key",
         "访问密钥 · Secret Key",
         "对象前缀 · Prefix",
-        "会话令牌（可选）",
         "常见服务填法",
         "坚果云",
         "Nextcloud",
@@ -282,6 +281,26 @@ fn cloud_sync_ui_contract_covers_onboarding_form_and_scope_facts() {
     assert!(onboarding.contains("cloud_sync_cancel_reconnect_confirm"));
     assert!(onboarding.contains("cloud_sync_confirm_reconnect_submit"));
     assert!(flow_actions.contains("cloud_sync_begin_reconnect_submit"));
+    assert!(onboarding.contains("cloud_sync_apply_provider_preset("));
+    assert!(!onboarding.contains("会话令牌（可选）"));
+    for placeholder in [
+        "https://example.com/dav/",
+        "https://s3.example.com",
+        "example-bucket",
+        "example-region",
+        "example-key",
+        "example-secret",
+        "example@example.com",
+        "example-password",
+    ] {
+        assert!(ui.contains(placeholder), "云同步表单缺少占位文案：{placeholder}");
+    }
+    assert!(onboarding.contains("CLOUD_FORM_VIEWPORT_H"));
+    assert!(onboarding.contains("set:conn:cloud:form-scroll"));
+    assert!(onboarding.contains("set:conn:cloud:form-footer"));
+    assert!(onboarding.contains(".overflow_y_scrollbar()"));
+    assert!(onboarding.contains(".child(scroll_body)"));
+    assert!(onboarding.contains(".child(footer)"));
     assert!(!onboarding.contains("cloud_sync_test_connection(cx);\n                            this.cloud_sync_apply_sync_mode"));
 
     for label in [
@@ -424,6 +443,10 @@ fn cloud_sync_ui_contract_covers_library_merge_connected_and_errors() {
         "继续同步",
         "条目超限",
         "重试失败项",
+        "RetryBlocked",
+        "blocked_status",
+        "self.cloud_sync.status.blocked_changes",
+        "blocked_changes > 0",
         "系统安全保存失败",
         "重试保存",
         "创建云端图库中断",
@@ -434,6 +457,8 @@ fn cloud_sync_ui_contract_covers_library_merge_connected_and_errors() {
         "CloudSyncPendingState::Blocked",
         "sort_by_key",
         ".min(5)",
+        "set:conn:cloud:pending-scroll",
+        ".max_h(px(200.))",
         "另有 {} 条未显示",
         "等待联网",
         "等待重新授权",
@@ -784,4 +809,30 @@ fn cloud_sync_ui_copy_has_english_dictionary_entries() {
             }
         }
     }
+}
+
+#[test]
+fn blocked_status_card_is_shown_whenever_status_has_blocked_changes_and_busy_disables_retry() {
+    let status = include_str!("../../src/ui/settings/cloud_sync_status.rs");
+    assert!(status.contains("let blocked_changes = self.cloud_sync.status.blocked_changes;"));
+    assert!(status.contains(
+        "if blocked_changes > 0 || profile.last_error == Some(CloudSyncErrorCategory::Blocked)"
+    ));
+    assert!(status.contains("fn blocked_status(blocked: usize, busy: bool)"));
+    assert!(status.contains("enabled: !busy"));
+    assert!(status.contains("action: Some(CloudStatusAction::RetryBlocked)"));
+    let needs_auth_at = status
+        .find("profile.last_error == Some(CloudSyncErrorCategory::NeedsAuth)")
+        .expect("授权失效优先分支");
+    let blocked_at = status
+        .find("if blocked_changes > 0 || profile.last_error == Some(CloudSyncErrorCategory::Blocked)")
+        .expect("超限卡分支");
+    assert!(needs_auth_at < blocked_at, "授权失效优先于超限卡");
+    let onboarding = include_str!("../../src/ui/settings/cloud_sync_onboarding.rs");
+    assert!(onboarding.contains(".h(px(CLOUD_FORM_VIEWPORT_H))"));
+    assert!(onboarding.contains(".flex_1()"));
+    assert!(onboarding.contains(".min_h(px(0.))"));
+    assert!(onboarding.contains(".child(cloud_stepper(&p, s, 2))"));
+    assert!(onboarding.contains(".child(scroll_body)"));
+    assert!(onboarding.contains(".child(footer)"));
 }

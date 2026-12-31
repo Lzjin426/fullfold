@@ -252,6 +252,36 @@ pub(super) fn cloud_input_element(
         .into_any_element()
 }
 
+pub(super) struct CloudInputPlaceholders {
+    pub endpoint: &'static str,
+    pub bucket: &'static str,
+    pub region: &'static str,
+    pub username: &'static str,
+    pub secret: &'static str,
+    pub prefix: &'static str,
+}
+
+pub(super) fn cloud_input_placeholders(provider: CloudSyncProvider) -> CloudInputPlaceholders {
+    match provider {
+        CloudSyncProvider::WebDav => CloudInputPlaceholders {
+            endpoint: "https://example.com/dav/",
+            bucket: "example-bucket",
+            region: "auto",
+            username: "example@example.com",
+            secret: "example-password",
+            prefix: "Fullfold",
+        },
+        CloudSyncProvider::S3 => CloudInputPlaceholders {
+            endpoint: "https://s3.example.com",
+            bucket: "example-bucket",
+            region: "example-region",
+            username: "example-key",
+            secret: "example-secret",
+            prefix: "Fullfold",
+        },
+    }
+}
+
 impl AppView {
     pub(super) fn cloud_sync_inputs_composing(&self, cx: &App) -> bool {
         self.cloud_sync.inputs.as_ref().is_some_and(|inputs| {
@@ -280,13 +310,14 @@ impl AppView {
         let username_value = self.cloud_sync.username.clone();
         let secret_value = self.cloud_sync.secret.clone();
         let token_value = self.cloud_sync.session_token.clone();
-        let p_endpoint = "https://example.com/dav/";
-        let p_bucket = "example-bucket";
-        let p_region = "auto";
-        let p_prefix = "Fullfold";
-        let p_username = "example@example.com";
-        let p_secret = "example-password";
-        let p_token = "会话令牌（可选）";
+        let placeholders = cloud_input_placeholders(self.cloud_sync.provider);
+        let p_endpoint = placeholders.endpoint;
+        let p_bucket = placeholders.bucket;
+        let p_region = placeholders.region;
+        let p_prefix = placeholders.prefix;
+        let p_username = placeholders.username;
+        let p_secret = placeholders.secret;
+        let p_token = "";
         macro_rules! make_input {
             ($value:expr, $placeholder:expr, $masked:expr) => {{
                 let initial = $value;
@@ -354,10 +385,26 @@ impl AppView {
                 input.update(cx, |state, cx| state.set_value(value, window, cx));
             }
         }
+        let placeholders = cloud_input_placeholders(self.cloud_sync.provider);
+        let updates = [
+            (inputs.endpoint, placeholders.endpoint),
+            (inputs.bucket, placeholders.bucket),
+            (inputs.region, placeholders.region),
+            (inputs.prefix, placeholders.prefix),
+            (inputs.username, placeholders.username),
+            (inputs.secret, placeholders.secret),
+        ];
+        for (input, placeholder) in updates {
+            input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx)
+            });
+        }
         let masked = !self.cloud_sync.show_secret;
-        inputs
-            .secret
-            .update(cx, |state, cx| state.set_masked(masked, window, cx));
+        if let Some(inputs) = self.cloud_sync.inputs.clone() {
+            inputs
+                .secret
+                .update(cx, |state, cx| state.set_masked(masked, window, cx));
+        }
     }
 
     pub(crate) fn cloud_toggle_secret_visibility(
