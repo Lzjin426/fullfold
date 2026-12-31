@@ -1,9 +1,6 @@
 //! 网页剪藏模式第三栏：常驻沉浸阅读器 + 划词高亮与批注 + 底部快捷归类栏 + 网页单图预览。
 
-use std::cell::Cell;
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::rc::Rc;
+use std::{cell::Cell, collections::HashMap, path::PathBuf, rc::Rc};
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName;
@@ -601,9 +598,8 @@ pub(crate) mod translation;
 pub(crate) mod selection_translate;
 mod template;
 pub(crate) use template::TemplateViewState;
-mod find;
+mod find; use find::*;
 pub(crate) mod image_focus;
-use find::*;
 pub(crate) use logic::{
     current_reader_font_family, is_reader_top_tip_key, preferred_reader_image, resolve_reader_font,
     should_hide_duplicate_title, strip_render_indent, visible_reader_tools, IndentMap,
@@ -613,8 +609,7 @@ pub(crate) use logic::{
 mod image_corners; pub(crate) use image_corners::*;
 mod image_resize;
 pub(crate) mod hidden_blocks;
-mod reader_style;
-mod source_info;
+mod reader_style; mod source_info;
 mod reader_typography;
 pub(crate) mod article_head;
 pub(crate) mod head_block;
@@ -641,9 +636,7 @@ pub(crate) fn reader_image_click_handler(
 
 /// 阅读分段「纯净 / 快照」与侧栏空间切换共用 `widgets::seg_slide_thumb`
 /// （瓷片底 + 细描边 + 滑块阴影 + 百分比定位），材质只认 seg_thumb token。
-mod loading;
-mod layout;
-mod highlights;
+mod loading; mod layout; mod highlights;
 pub(crate) mod header_layout;
 mod toolbar;
 mod pane;
