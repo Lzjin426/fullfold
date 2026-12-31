@@ -1558,6 +1558,28 @@ pub struct ArticleDoc {
     pub quarantine: Option<QuarantineReason>,
 }
 
+/// 阅读器一次读取所需的公开投影文章内容（正文只读/只投影一次）。
+#[derive(Debug, Clone)]
+pub struct ArticleReading {
+    /// 公开投影后的 Markdown；隔离时为 `None`，由界面显示重新剪藏提示。
+    pub markdown: Option<String>,
+    /// 已通过公开投影校验的 `files/snapshot.html` 绝对路径；无快照或隔离时为 `None`。
+    pub snapshot: Option<PathBuf>,
+    /// 是否存在待按需校验的 `files/snapshot.html`（未校验前不暴露路径或原文）。
+    pub snapshot_available: bool,
+    /// 旧剪藏公开内容无法安全解析时的隔离原因；安全时为 `None`。
+    pub quarantine: Option<QuarantineReason>,
+}
+
+/// 按需校验后的文章快照公开结果。
+#[derive(Debug, Clone)]
+pub struct ArticleSnapshot {
+    /// 已通过公开投影校验的 `files/snapshot.html` 绝对路径；无快照或隔离时为 `None`。
+    pub snapshot: Option<PathBuf>,
+    /// 快照公开内容无法安全解析时的隔离原因；安全时为 `None`。
+    pub quarantine: Option<QuarantineReason>,
+}
+
 /// Quiet 导出结果；XML 为 DocxXML 片段。
 #[derive(Debug, Clone)]
 pub struct QuietExport {
@@ -2372,6 +2394,40 @@ pub trait Backend {
     /// 读取文章公开脱敏 Markdown（桌面阅读器/复制/弹窗展示用，不写回旧本地文件）。
     fn article_markdown(&self, id: &ItemId) -> Result<String> {
         Ok(self.article(id)?.text)
+    }
+    /// 一次读取阅读器所需的公开投影正文与快照（默认复用 `article`/`article_markdown`）。
+    fn article_reading(&self, id: &ItemId) -> Result<ArticleReading> {
+        let doc = self.article(id)?;
+        if let Some(reason) = doc.quarantine {
+            return Ok(ArticleReading {
+                markdown: None,
+                snapshot: None,
+                snapshot_available: false,
+                quarantine: Some(reason),
+            });
+        }
+        let markdown = self.article_markdown(id)?;
+        let snapshot_available = doc.html_path.is_some();
+        Ok(ArticleReading {
+            markdown: Some(markdown),
+            snapshot: doc.html_path,
+            snapshot_available,
+            quarantine: None,
+        })
+    }
+    /// 按需校验并返回文章快照公开路径（默认复用 `article` 的同步隔离校验）。
+    fn article_snapshot(&self, id: &ItemId) -> Result<ArticleSnapshot> {
+        let doc = self.article(id)?;
+        if let Some(reason) = doc.quarantine {
+            return Ok(ArticleSnapshot {
+                snapshot: None,
+                quarantine: Some(reason),
+            });
+        }
+        Ok(ArticleSnapshot {
+            snapshot: doc.html_path,
+            quarantine: None,
+        })
     }
     /// 导出 Quiet DocxXML 与资源清单。
     fn export_quiet(&self, id: &ItemId) -> Result<QuietExport>;

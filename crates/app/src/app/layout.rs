@@ -336,9 +336,15 @@ impl AppView {
             .filter(|files| files.is_dir())
             .unwrap_or_default();
         let mode_snapshot = clip
-            .map(|c| c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot)
+            .map(|c| {
+                c.view_mode == ui::reader_pane::ReaderViewMode::Snapshot && c.snapshot.is_some()
+            })
             .unwrap_or(false);
-        let has_snapshot = clip.map(|c| c.snapshot.is_some()).unwrap_or(false);
+        // 按需校验尚未完成时只保留已有 WebView 实例（clean 态会挂起隐藏），
+        // 不加载未验证快照；进入快照后再复用实例加载已校验路径。
+        let has_snapshot = clip
+            .map(|c| c.snapshot.is_some() || c.snapshot_available)
+            .unwrap_or(false);
 
         // 单例原位视频裁决：切文章 / 切空间 / 切快照 / 平台不支持才卸载；
         // 正文滚动只收敛 native bounds / 隐藏表面，不暂停、不重置、不重载播放器。

@@ -438,6 +438,10 @@ fn legacy_record_quarantine_across_public_surfaces_and_bytes_unchanged() {
     for secret in secrets {
         assert!(!doc.text.contains(secret));
     }
+    let reading = lib.article_reading(&id).unwrap();
+    assert!(matches!(reading.quarantine, Some(_)), "article_reading 应返回隔离原因");
+    assert!(reading.markdown.is_none(), "隔离正文不得返回原文/提示外内容");
+    assert!(reading.snapshot.is_none(), "隔离快照不得暴露可直开路径");
     let md = lib.article_markdown(&id).unwrap();
     assert!(md.contains("重新剪藏"), "{md}");
     assert!(md.contains(QUARANTINE_NOTICE_TITLE), "{md}");
@@ -618,6 +622,15 @@ fn legacy_safe_ordinary_record_still_cleans_and_displays_normally() {
     assert!(md.contains("旧安全正文"));
     assert!(md.contains("foo=1"));
     assert!(!md.contains("SECRET_SAFE_OLD"));
+    let reading = lib.article_reading(&id).unwrap();
+    assert!(reading.quarantine.is_none(), "可解析旧记录不应隔离");
+    assert_eq!(reading.markdown.as_deref(), Some(md.as_str()));
+    assert!(reading.snapshot.is_none(), "未按需校验前不应提前暴露快照路径");
+    assert!(reading.snapshot_available);
+    assert_eq!(
+        lib.article_snapshot(&id).unwrap().snapshot,
+        doc.html_path
+    );
     let quiet = lib.export_quiet_markdown(&id, false).unwrap();
     assert!(quiet.quarantine.is_none());
     assert!(quiet.markdown.contains("旧安全正文"));

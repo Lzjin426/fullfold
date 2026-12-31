@@ -543,6 +543,7 @@ impl AppView {
                 dir,
                 markdown,
                 snapshot,
+                snapshot_available,
                 quarantine,
                 video,
             } => {
@@ -552,10 +553,14 @@ impl AppView {
                     dir,
                     markdown,
                     snapshot,
+                    snapshot_available,
                     quarantine,
                     video,
                     cx,
                 );
+            }
+            Msg::ArticleSnapshot { id, result } => {
+                self.apply_article_snapshot(id, result, cx);
             }
             Msg::ArticleImageStatuses {
                 library_gen,

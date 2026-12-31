@@ -235,6 +235,8 @@ fn external_entries_share_target_or_query_fallback() {
     assert!(locate.contains("self.load_selection();"));
     assert!(locate.contains("self.open_clip_in_pane(id.to_string(), cx);"));
     assert!(locate.contains("self.navigation.pending_reader_snapshot = Some(id.to_string());"));
+    assert!(locate.contains("clip.snapshot_available"));
+    assert!(locate.contains("self.ensure_reader_snapshot();"));
     assert!(!locate.contains("if self.space == AppSpace::Clips"));
 
     let popout_window = include_str!("../../src/ui/reader_popout/window.rs");
@@ -253,5 +255,7 @@ fn external_entries_share_target_or_query_fallback() {
     );
     let loading = include_str!("../../src/ui/reader/loading.rs");
     assert!(loading.contains(".pending_reader_snapshot"));
-    assert!(loading.contains("let want_snapshot = default_snapshot || (prefer_snapshot && clip.snapshot.is_some());"));
+    assert!(loading.contains("let want_snapshot ="));
+    assert!(loading.contains("prefer_snapshot && clip.snapshot_available"));
+    assert!(loading.contains("self.ensure_reader_snapshot();"));
 }

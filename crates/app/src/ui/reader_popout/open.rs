@@ -569,17 +569,30 @@ mod native {
                 self.load_selection();
             }
             self.open_clip_in_pane(id.to_string(), cx);
-            let snapshot_ready = prefer_snapshot
-                && self.clip_reader.as_ref().is_some_and(|clip| {
-                    clip.id == id && !clip.loading && clip.snapshot.is_some()
+            if prefer_snapshot {
+                // 快照可用性与加载态同源：已加载且路径已校验/可懒加载时立即切快照；
+                // 新条目仍在 Loading 时把偏好交给正文提交后消费，避免旧条目的
+                // snapshot_available 被误用，也不能因 lazy 路径暂为 None 丢失偏好。
+                let snapshot_ready = self.clip_reader.as_ref().is_some_and(|clip| {
+                    clip.id == id
+                        && !clip.loading
+                        && (clip.snapshot.is_some() || clip.snapshot_available)
                 });
-            if snapshot_ready {
-                if let Some(clip) = &mut self.clip_reader {
-                    clip.view_mode = crate::ui::reader_pane::ReaderViewMode::Snapshot;
+                if snapshot_ready {
+                    if let Some(clip) = &mut self.clip_reader {
+                        clip.view_mode = crate::ui::reader_pane::ReaderViewMode::Snapshot;
+                    }
+                    self.navigation.pending_reader_snapshot = None;
+                    self.ensure_reader_snapshot();
+                } else if self
+                    .clip_reader
+                    .as_ref()
+                    .is_some_and(|clip| clip.id == id && clip.loading)
+                {
+                    self.navigation.pending_reader_snapshot = Some(id.to_string());
+                } else {
+                    self.navigation.pending_reader_snapshot = None;
                 }
-                self.navigation.pending_reader_snapshot = None;
-            } else if prefer_snapshot {
-                self.navigation.pending_reader_snapshot = Some(id.to_string());
             } else {
                 self.navigation.pending_reader_snapshot = None;
             }

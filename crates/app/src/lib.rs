@@ -183,6 +183,8 @@ pub(crate) struct AppView {
     pub space: AppSpace,
     pub clip_focus_mode: bool,
     pub clip_reader: Option<ui::reader_pane::ClipReaderState>,
+    /// 阅读正文展示层缓存（展示串/偏移表/目录），按条目 + 内容哈希失效。
+    pub(crate) reader_display_cache: ui::reader_pane::ReaderDisplayCache,
     /// 阅读器未提交批注草稿（按资料库/文章/选段隔离，跨切文/切库保留、不静默落盘）。
     pub(crate) annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore,
     pub translation: state::translation::TranslationState,
@@ -435,6 +437,7 @@ impl AppView {
             | Msg::ArticleMeta { .. }
             | Msg::ArticleDoc { .. }
             | Msg::ArticleFull { .. }
+            | Msg::ArticleSnapshot { .. }
             | Msg::ArticleImageStatuses { .. }
             | Msg::ArticleImageAdopted { .. }
             | Msg::ArticleImageRestored { .. }

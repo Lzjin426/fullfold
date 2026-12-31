@@ -204,85 +204,10 @@ impl Worker {
                 };
                 let _ = self.tx.send(Msg::ArticleDoc { id, markdown });
             }
-            Job::ArticleFull(id) => {
-                match &self.backend {
-                    Some(b) => match b.item(&id) {
-                        Ok(item) => {
-                            #[cfg(not(target_family = "wasm"))]
-                            let video = (item.kind == ItemKind::Video || item.kind == ItemKind::Article)
-                                .then(|| b.video_state(&id).ok())
-                                .flatten()
-                                .map(|state| ReaderVideoState {
-                                    ready: state.ready,
-                                    file: state.file,
-                                });
-                            // 网页演示没有本地视频文件。
-                            #[cfg(target_family = "wasm")]
-                            let video: Option<ReaderVideoState> = None;
-                            #[cfg(not(target_family = "wasm"))]
-                            let dir = b.original_path(&id).ok().and_then(|p| {
-                                let mut cur = p.parent();
-                                while let Some(d) = cur {
-                                    if d.join("item.json").is_file() {
-                                        return Some(d.to_path_buf());
-                                    }
-                                    cur = d.parent();
-                                }
-                                None
-                            });
-                            #[cfg(target_family = "wasm")]
-                            let dir: Option<PathBuf> = None;
-                            let (markdown, snapshot, quarantine) = if item.kind == ItemKind::Article {
-                                match b.article(&id) {
-                                    Ok(doc) if doc.quarantine.is_some() => (None, None, doc.quarantine),
-                                    #[cfg(not(target_family = "wasm"))]
-                                    Ok(doc) => {
-                                        let md = b.article_markdown(&id).map_err(err);
-                                        let snap = doc.html_path.filter(|path| path.is_file());
-                                        (Some(md), snap, None)
-                                    }
-                                    #[cfg(target_family = "wasm")]
-                                    Ok(doc) => (Some(Ok(doc.text)), doc.html_path, None),
-                                    Err(e) => (Some(Err(err(e))), None, None),
-                                }
-                            } else {
-                                (None, None, None)
-                            };
-                            let _ = self.tx.send(Msg::ArticleFull {
-                                id,
-                                item: Ok(item),
-                                dir,
-                                markdown,
-                                snapshot,
-                                quarantine,
-                                video,
-                            });
-                        }
-                        Err(e) => {
-                            let _ = self.tx.send(Msg::ArticleFull {
-                                id,
-                                item: Err(err(e)),
-                                dir: None,
-                                markdown: None,
-                                snapshot: None,
-                                quarantine: None,
-                                video: None,
-                            });
-                        }
-                    },
-                    None => {
-                        let _ = self.tx.send(Msg::ArticleFull {
-                            id,
-                            item: Err(crate::i18n::t("尚未打开图库").into()),
-                            dir: None,
-                            markdown: None,
-                            snapshot: None,
-                            quarantine: None,
-                            video: None,
-                        });
-                    }
-                }
-            }
+            job @ (Job::ArticleFull(..)
+            | Job::ArticleFullRequest { .. }
+            | Job::ArticleSnapshot(..)
+            | Job::ArticleSnapshotRequest { .. }) => self.run_reader_ops(job),
             Job::OpenUrl(url) => super::open_url_with_notice(&self.tx, &url),
             Job::OpenItemSource(id) => {
                 let url = self

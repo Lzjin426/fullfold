@@ -202,6 +202,7 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             space,
             clip_focus_mode: false,
             clip_reader: None,
+            reader_display_cache: ui::reader_pane::ReaderDisplayCache::default(),
             annotation_drafts: ui::reader_pane::annotations::drafts::AnnotationDraftStore::default(),
             translation: state::translation::TranslationState::new(),
             image_adopt_flow: crate::image_adopt::AdoptFlowState::default(),

@@ -1,6 +1,6 @@
 //! `Backend` 实现：图库打开/重建、导入、检索、编辑、回收站、缩略图。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::api::{
     CacheUsage, DiskSpaceReport, SafeCleanOutcome, VideoReleaseOutcome, VideoReleaseTarget,
-    AnnotationHit, ArticleDoc, Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError,
+    AnnotationHit, ArticleDoc, ArticleReading, ArticleSnapshot, Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureReport, CoreError, QuarantineReason,
     Counts, DeleteOutcome, Exif, Filter, ItemOpOutcome, Folder, FolderHit, FolderId, ImportProgress, ImportReport, ImportSource, Item,
     ItemId, ItemKind, ItemStatus, ItemVideo, LibraryInfo, Page, Patch, QuietApplyOutcome,
     QuietDoc, QuietExport, QuietLinkedItem, QuietMarkdownExport, QuietNoteReport,
@@ -51,6 +51,48 @@ pub(crate) struct WriteTxn<'a> {
     _local: MutexGuard<'a, ()>,
 }
 
+const ARTICLE_PUBLIC_CACHE_CAP: usize = 32;
+
+#[derive(Default)]
+struct ArticlePublicCache {
+    text: HashMap<ItemId, CachedPublicText>,
+    text_order: VecDeque<ItemId>,
+    snapshots: HashMap<ItemId, CachedPublicSnapshot>,
+    snapshot_order: VecDeque<ItemId>,
+}
+
+struct CachedPublicText {
+    raw_hash: [u8; 32],
+    metadata_reason: Option<QuarantineReason>,
+    markdown: Option<String>,
+    quarantine: Option<QuarantineReason>,
+}
+
+struct CachedPublicSnapshot {
+    raw_hash: [u8; 32],
+    metadata_reason: Option<QuarantineReason>,
+    safe: bool,
+    quarantine: Option<QuarantineReason>,
+}
+
+fn remember_cached<K: Eq + std::hash::Hash + Clone, V>(
+    map: &mut HashMap<K, V>,
+    order: &mut VecDeque<K>,
+    key: K,
+    value: V,
+) {
+    if map.insert(key.clone(), value).is_some() {
+        if let Some(pos) = order.iter().position(|item| item == &key) {
+            order.remove(pos);
+        }
+    } else if order.len() >= ARTICLE_PUBLIC_CACHE_CAP
+        && let Some(oldest) = order.pop_front()
+    {
+        map.remove(&oldest);
+    }
+    order.push_back(key);
+}
+
 /// Fullfold 核心库实例。
 pub struct Fullfold {
     root: PathBuf,
@@ -63,6 +105,8 @@ pub struct Fullfold {
     write_lock: Mutex<()>,
     /// 主动重试 unreadable 文章时的有界轮转游标 `(added_at, id)`；刷新/换库归零。
     unreadable_retry_cursor: Mutex<Option<(i64, String)>>,
+    /// 公开投影结果的内存缓存：按当前内容哈希 + 元数据审计结果校验，不缓存原文/未校验快照。
+    article_public_cache: Mutex<ArticlePublicCache>,
 }
 
 impl Fullfold {
@@ -162,6 +206,7 @@ impl Fullfold {
             index: Mutex::new(index),
             write_lock: Mutex::new(()),
             unreadable_retry_cursor: Mutex::new(None),
+            article_public_cache: Mutex::new(ArticlePublicCache::default()),
         };
         if let Some(txn) = txn {
             let mut index = backend.db()?;
@@ -712,6 +757,114 @@ impl Fullfold {
 
 }
 
+
+impl Fullfold {
+    fn project_public_content(
+        &self,
+        id: &ItemId,
+        item_dir: &Path,
+        metadata_reason: Option<QuarantineReason>,
+    ) -> Result<(Option<String>, Option<QuarantineReason>)> {
+        let raw = fs::read_to_string(item_dir.join("files").join("content.md"))?;
+        let raw_hash: [u8; 32] = Sha256::digest(raw.as_bytes()).into();
+        let cache = self
+            .article_public_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = cache.text.get(id)
+            && entry.raw_hash == raw_hash
+            && entry.metadata_reason == metadata_reason
+        {
+            return Ok((entry.markdown.clone(), entry.quarantine));
+        }
+        drop(cache);
+        let (markdown, quarantine) = match metadata_reason {
+            Some(found) => (None, Some(found)),
+            None => match crate::article::project_public_text(&raw) {
+                crate::article::PublicText::Safe(text) => (Some(text), None),
+                crate::article::PublicText::Quarantined(found) => (None, Some(found)),
+            },
+        };
+        let mut cache = self
+            .article_public_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let ArticlePublicCache { text, text_order, .. } = &mut *cache;
+        remember_cached(
+            text,
+            text_order,
+            id.clone(),
+            CachedPublicText {
+                raw_hash,
+                metadata_reason,
+                markdown: markdown.clone(),
+                quarantine,
+            },
+        );
+        Ok((markdown, quarantine))
+    }
+
+    fn project_public_snapshot(
+        &self,
+        id: &ItemId,
+        item_dir: &Path,
+        metadata_reason: Option<QuarantineReason>,
+    ) -> Result<ArticleSnapshot> {
+        if let Some(found) = metadata_reason {
+            return Ok(ArticleSnapshot {
+                snapshot: None,
+                quarantine: Some(found),
+            });
+        }
+        let html = item_dir.join("files").join("snapshot.html");
+        if !html.is_file() {
+            return Ok(ArticleSnapshot {
+                snapshot: None,
+                quarantine: None,
+            });
+        }
+        let raw = fs::read_to_string(&html)?;
+        let raw_hash: [u8; 32] = Sha256::digest(raw.as_bytes()).into();
+        let cache = self
+            .article_public_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = cache.snapshots.get(id)
+            && entry.raw_hash == raw_hash
+            && entry.metadata_reason == metadata_reason
+        {
+            return Ok(ArticleSnapshot {
+                snapshot: entry.safe.then_some(html),
+                quarantine: entry.quarantine,
+            });
+        }
+        drop(cache);
+        let (safe, quarantine) = match crate::article::project_public_snapshot_html(&raw) {
+            crate::article::PublicText::Safe(_) => (true, None),
+            crate::article::PublicText::Quarantined(found) => (false, Some(found)),
+        };
+        let mut cache = self
+            .article_public_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let ArticlePublicCache { snapshots, snapshot_order, .. } = &mut *cache;
+        remember_cached(
+            snapshots,
+            snapshot_order,
+            id.clone(),
+            CachedPublicSnapshot {
+                raw_hash,
+                metadata_reason,
+                safe,
+                quarantine,
+            },
+        );
+        Ok(ArticleSnapshot {
+            snapshot: safe.then_some(html),
+            quarantine,
+        })
+    }
+}
 
 /// 公开读取文章正文：有界投影；隔离时返回安全提示 Markdown 与原因，绝不返回原文。
 fn public_article_markdown(
@@ -1502,45 +1655,33 @@ impl Backend for Fullfold {
         if item.kind != ItemKind::Article {
             return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
         }
-        let markdown = located.dir.join("files").join("content.md");
-        if !markdown.is_file() {
+        let markdown_path = located.dir.join("files").join("content.md");
+        if !markdown_path.is_file() {
             return Err(CoreError::Corrupt(format!("文章 {id} 缺少正文文件")));
         }
-        let html = located.dir.join("files").join("snapshot.html");
-        let raw_content = fs::read_to_string(&markdown)?;
-        let mut reason = metadata_reason;
-        let content = match crate::article::project_public_text(&raw_content) {
-            crate::article::PublicText::Safe(text) => text,
-            crate::article::PublicText::Quarantined(found) => {
-                reason.get_or_insert(found);
-                String::new()
-            }
-        };
-        let snapshot_ok = if html.is_file() {
-            let raw_html = fs::read_to_string(&html)?;
-            match crate::article::project_public_snapshot_html(&raw_html) {
-                crate::article::PublicText::Safe(_) => true,
-                crate::article::PublicText::Quarantined(found) => {
-                    reason.get_or_insert(found);
-                    false
-                }
-            }
-        } else {
-            false
-        };
-        if let Some(found) = reason {
+        let (content, quarantine) =
+            self.project_public_content(id, &located.dir, metadata_reason)?;
+        if let Some(found) = quarantine {
             return Ok(ArticleDoc {
-                markdown_path: markdown,
-                // 隔离记录不暴露快照路径，快照协议/外开另有安全提示页兜底。
+                markdown_path,
                 html_path: None,
                 text: crate::article::quarantine_notice_text(),
                 quarantine: Some(found),
             });
         }
+        let snapshot = self.project_public_snapshot(id, &located.dir, metadata_reason)?;
+        if let Some(found) = snapshot.quarantine {
+            return Ok(ArticleDoc {
+                markdown_path,
+                html_path: None,
+                text: crate::article::quarantine_notice_text(),
+                quarantine: Some(found),
+            });
+        }
+        let content = content.unwrap_or_default();
         Ok(ArticleDoc {
-            markdown_path: markdown,
-            // 没有快照文件就是 None：桌面端会自动落回纯净阅读，而不是把 Markdown 当网页快照。
-            html_path: snapshot_ok.then_some(html),
+            markdown_path,
+            html_path: snapshot.snapshot,
             text: article::plain_text(&content),
             quarantine: None,
         })
@@ -1549,6 +1690,44 @@ impl Backend for Fullfold {
     fn article_markdown(&self, id: &ItemId) -> Result<String> {
         self.article_markdown_for_export(id, false, "")?
             .ok_or_else(|| CoreError::Unsupported(format!("条目 {id} 不是文章")))
+    }
+
+    fn article_reading(&self, id: &ItemId) -> Result<ArticleReading> {
+        let located = self.locate(id)?;
+        let (item, metadata_reason) = read_item_json_with_audit(&located.dir)?;
+        if item.kind != ItemKind::Article {
+            return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
+        }
+        let markdown_path = located.dir.join("files").join("content.md");
+        if !markdown_path.is_file() {
+            return Err(CoreError::Corrupt(format!("文章 {id} 缺少正文文件")));
+        }
+        let (content, quarantine) =
+            self.project_public_content(id, &located.dir, metadata_reason)?;
+        if let Some(found) = quarantine {
+            return Ok(ArticleReading {
+                markdown: None,
+                snapshot: None,
+                snapshot_available: false,
+                quarantine: Some(found),
+            });
+        }
+        let snapshot_available = located.dir.join("files").join("snapshot.html").is_file();
+        Ok(ArticleReading {
+            markdown: content,
+            snapshot: None,
+            snapshot_available,
+            quarantine: None,
+        })
+    }
+
+    fn article_snapshot(&self, id: &ItemId) -> Result<ArticleSnapshot> {
+        let located = self.locate(id)?;
+        let (item, metadata_reason) = read_item_json_with_audit(&located.dir)?;
+        if item.kind != ItemKind::Article {
+            return Err(CoreError::Unsupported(format!("条目 {id} 不是文章")));
+        }
+        self.project_public_snapshot(id, &located.dir, metadata_reason)
     }
 
     fn export_quiet(&self, id: &ItemId) -> Result<QuietExport> {

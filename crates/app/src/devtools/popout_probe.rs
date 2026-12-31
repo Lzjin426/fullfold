@@ -111,7 +111,10 @@ pub(crate) fn publish(app: &AppView, window_id: u64, window: &Window) {
         ),
         theme: app.theme_pref.as_str().to_string(),
         highlights_count: item.map(|it| it.highlights.len()).unwrap_or(0),
-        has_snapshot: app.clip_reader.as_ref().is_some_and(|clip| clip.snapshot.is_some()),
+        has_snapshot: app
+            .clip_reader
+            .as_ref()
+            .is_some_and(|clip| clip.snapshot.is_some() || clip.snapshot_available),
         has_url: item
             .and_then(|it| it.source_url.as_deref())
             .is_some_and(|url| !url.trim().is_empty()),

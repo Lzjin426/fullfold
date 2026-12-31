@@ -249,8 +249,8 @@ pub enum Job {
     SeedDevSamples { ffmpeg: Option<PathBuf> },
     /// 阅读页正文：`files/content.md` 的 Markdown 原文。
     ArticleDoc(ItemId),
-    /// 三栏剪藏阅读器一次性加载完整条目、目录、正文与本地快照路径。
-    ArticleFull(ItemId),
+    #[doc = "三栏剪藏阅读器一次性加载完整条目、目录、正文与本地快照路径。"] ArticleFull(ItemId), #[doc(hidden)] ArticleFullRequest { id: ItemId, generation: u64 },
+    ArticleSnapshot(ItemId), #[doc(hidden)] ArticleSnapshotRequest { id: ItemId, generation: u64 },
     /// 查询当前文章候选配图的图库入库状态（只读，不写盘）。
     ArticleImageStatuses {
         library_gen: u64,

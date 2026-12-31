@@ -92,7 +92,33 @@ pub(crate) fn parse_hidden_video_comment(html: &str) -> Option<VideoBlockData> {
 
 /// 生成展示层隐藏连续视频后续块的 rewrite 集合；
 /// 连续纯图片段落保持原样，不再折叠成网格图组。
+fn could_be_trailing_tag_pair(orig: &str) -> bool {
+    let mut non_empty = orig.lines().rev().filter(|line| !line.trim().is_empty());
+    let Some(last) = non_empty.next() else {
+        return false;
+    };
+    let Some(prev) = non_empty.next() else {
+        return false;
+    };
+    let tag_only_line = |line: &str| {
+        let mut tokens = line.split_whitespace();
+        tokens.next().is_some()
+            && tokens.all(|token| {
+                token
+                    .strip_prefix('#')
+                    .is_some_and(|rest| !rest.is_empty())
+            })
+            && line
+                .split_whitespace()
+                .all(|token| token.strip_prefix('#').is_some_and(|rest| !rest.is_empty()))
+    };
+    tag_only_line(last) && tag_only_line(prev)
+}
+
 pub(crate) fn hidden_group_rewrites(orig: &str) -> Vec<InlineHtmlRewrite> {
+    if !orig.contains("<video") && !could_be_trailing_tag_pair(orig) {
+        return Vec::new();
+    }
     let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         markdown::to_mdast(orig, &parse_options())
     }))

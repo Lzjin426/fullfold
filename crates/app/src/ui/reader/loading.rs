@@ -85,6 +85,7 @@ impl AppView {
                 clip.id = id.clone();
                 clip.loading = true;
                 clip.error = None;
+                clip.snapshot_pending = false;
                 // 只清掉属于上一篇的临时编辑态；展示用字段（item/markdown/tv_state/
                 // dir/snapshot/image_overrides/view_mode）全部保留。
                 clip.tag_input = None;
@@ -134,6 +135,7 @@ impl AppView {
         item: Item,
         dir: Option<PathBuf>,
         snapshot: Option<PathBuf>,
+        snapshot_available: bool,
         markdown: Option<String>,
         image_overrides: HashMap<String, PathBuf>,
         image_dimensions: HashMap<String, (u32, u32)>,
@@ -154,7 +156,7 @@ impl AppView {
         let template_state = TemplateViewState::for_template(item.template.as_ref());
         let default_snapshot = is_article
             && self.settings.reader_default_mode == "snapshot"
-            && snapshot.is_some();
+            && (snapshot.is_some() || snapshot_available);
         let same_item_refresh = self
             .clip_reader
             .as_ref()
@@ -173,6 +175,8 @@ impl AppView {
         clip.template_state = template_state;
         clip.dir = dir;
         clip.snapshot = snapshot;
+        clip.snapshot_available = snapshot_available || clip.snapshot.is_some();
+        clip.snapshot_pending = false;
         clip.markdown = markdown;
         clip.video = video;
         clip.image_overrides = image_overrides;
@@ -196,7 +200,9 @@ impl AppView {
         clip.social_media_ix = 0;
         clip.social_deck_expanded = false;
         // 与旧行为一致：切到新条目统一落回纯净阅读；独立窗显式偏好或顶栏快照入口另行打开。
-        let want_snapshot = default_snapshot || (prefer_snapshot && clip.snapshot.is_some());
+        // 309 lazy 快照：路径尚未校验时 snapshot=None 但 snapshot_available=true，仍须保留偏好。
+        let want_snapshot =
+            default_snapshot || (prefer_snapshot && clip.snapshot_available);
         clip.view_mode = if want_snapshot {
             ReaderViewMode::Snapshot
         } else {
@@ -256,6 +262,8 @@ impl AppView {
         clip.item = None;
         clip.dir = None;
         clip.snapshot = None;
+        clip.snapshot_available = false;
+        clip.snapshot_pending = false;
         clip.markdown = None;
         clip.video = None;
         clip.image_overrides.clear();
@@ -284,6 +292,7 @@ impl AppView {
         dir: Option<PathBuf>,
         markdown: Option<std::result::Result<String, String>>,
         snapshot: Option<PathBuf>,
+        snapshot_available: bool,
         quarantine: Option<fullfold_core::QuarantineReason>,
         video: Option<crate::bg::ReaderVideoState>,
         cx: &mut Context<Self>,
@@ -316,6 +325,7 @@ impl AppView {
                 item,
                 dir,
                 snapshot,
+                false,
                 Some(note_md),
                 HashMap::new(),
                 HashMap::new(),
@@ -337,6 +347,7 @@ impl AppView {
                 item,
                 dir,
                 snapshot,
+                false,
                 None,
                 HashMap::new(),
                 HashMap::new(),
@@ -356,6 +367,7 @@ impl AppView {
                 item,
                 dir,
                 None,
+                false,
                 None,
                 HashMap::new(),
                 HashMap::new(),
@@ -368,6 +380,8 @@ impl AppView {
                     clip.quarantine = Some(reason);
                     clip.markdown = None;
                     clip.snapshot = None;
+                    clip.snapshot_available = false;
+                    clip.snapshot_pending = false;
                 }
                 self.close_reader_find_silent(cx);
                 self.translation.reader = Default::default();
@@ -385,6 +399,7 @@ impl AppView {
                     item,
                     dir,
                     snapshot,
+                    false,
                     None,
                     HashMap::new(),
                     HashMap::new(),
@@ -404,6 +419,7 @@ impl AppView {
                     item,
                     dir,
                     snapshot,
+                    snapshot_available,
                     None,
                     HashMap::new(),
                     HashMap::new(),
@@ -412,6 +428,7 @@ impl AppView {
                     video,
                     cx,
                 ) {
+                    self.ensure_reader_snapshot();
                     cx.notify();
                 }
                 return;
@@ -459,6 +476,7 @@ impl AppView {
                         social_dests,
                         known_image_paths,
                         snapshot,
+                        snapshot_available,
                         video,
                         cx,
                     );
@@ -472,11 +490,12 @@ impl AppView {
                         crate::reader_frames::SocialThumbPlan::Ready(map) => map,
                         crate::reader_frames::SocialThumbPlan::Pending => HashMap::new(),
                     };
-                    if self.commit_reader_article(
+                    let committed = self.commit_reader_article(
                         id,
                         item,
                         Some(dir),
                         snapshot,
+                        snapshot_available,
                         Some(markdown),
                         overrides,
                         dims,
@@ -484,8 +503,10 @@ impl AppView {
                         None,
                         video,
                         cx,
-                    ) {
+                    );
+                    if committed {
                         self.rebuild_clip_text_view(cx);
+                        self.ensure_reader_snapshot();
                     }
                 }
                 cx.notify();
@@ -501,6 +522,7 @@ impl AppView {
                     item,
                     dir,
                     snapshot,
+                    snapshot_available,
                     Some(markdown),
                     HashMap::new(),
                     dims,
@@ -510,6 +532,7 @@ impl AppView {
                     cx,
                 ) {
                     self.rebuild_clip_text_view(cx);
+                    self.ensure_reader_snapshot();
                 }
                 cx.notify();
             }
@@ -525,6 +548,125 @@ impl AppView {
         }
     }
 
+    /// 当前展示处于快照模式但尚未校验路径时，按需向后台请求一次公开投影校验。
+    pub(crate) fn ensure_reader_snapshot(&mut self) {
+        let need = self.clip_reader.as_ref().is_some_and(|clip| {
+            clip.item
+                .as_ref()
+                .is_some_and(|item| item.kind == ItemKind::Article)
+                && clip.view_mode == ReaderViewMode::Snapshot
+                && clip.snapshot.is_none()
+                && clip.snapshot_available
+                && !clip.snapshot_pending
+        });
+        if !need {
+            return;
+        }
+        let id = match &mut self.clip_reader {
+            Some(clip) if !clip.snapshot_pending => {
+                clip.snapshot_pending = true;
+                clip.id.clone()
+            }
+            _ => return,
+        };
+        self.bg.send(Job::ArticleSnapshot(id));
+    }
+
+    /// 按需快照校验回包：安全则挂载路径（WebView 仍会逐次公开投影），隔离则切换为隔离提示。
+    pub fn apply_article_snapshot(
+        &mut self,
+        id: ItemId,
+        result: std::result::Result<fullfold_core::ArticleSnapshot, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.clip_reader.as_ref().map(|c| &c.id) != Some(&id) {
+            return;
+        }
+        let (snapshot, quarantine, error) = match result {
+            Ok(value) => (value.snapshot, value.quarantine, None),
+            Err(error) => (None, None, Some(error)),
+        };
+        if let Some(reason) = quarantine {
+            let Some((item, dir, video)) = self.clip_reader.as_ref().and_then(|clip| {
+                Some((clip.item.clone()?, clip.dir.clone(), clip.video.clone()))
+            }) else {
+                return;
+            };
+            if self.commit_reader_article(
+                id.clone(),
+                item,
+                dir,
+                None,
+                false,
+                None,
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                None,
+                video,
+                cx,
+            ) {
+                if let Some(clip) = self.clip_reader.as_mut() {
+                    clip.quarantine = Some(reason);
+                    clip.markdown = None;
+                    clip.snapshot = None;
+                    clip.snapshot_available = false;
+                    clip.snapshot_pending = false;
+                    clip.view_mode = ReaderViewMode::Clean;
+                }
+                self.presentation.reader_seg_slide.jump(0.0);
+                self.close_reader_find_silent(cx);
+                self.translation.reader = Default::default();
+                self.translation.sel = Default::default();
+                #[cfg(feature = "devtools")]
+                {
+                    self.dev_dirty = true;
+                }
+                cx.notify();
+            }
+            return;
+        }
+        let (error_notice, switch_clean) = {
+            let Some(clip) = self.clip_reader.as_mut() else {
+                return;
+            };
+            clip.snapshot_pending = false;
+            if let Some(error) = error {
+                let switch = clip.view_mode == ReaderViewMode::Snapshot;
+                if switch {
+                    clip.view_mode = ReaderViewMode::Clean;
+                }
+                (
+                    Some(crate::i18n::tf("加载网页快照失败：{e}", &[("e", error)])),
+                    switch,
+                )
+            } else if let Some(path) = snapshot {
+                clip.snapshot = Some(path);
+                clip.snapshot_available = true;
+                (None, false)
+            } else {
+                clip.snapshot = None;
+                clip.snapshot_available = false;
+                let switch = clip.view_mode == ReaderViewMode::Snapshot;
+                if switch {
+                    clip.view_mode = ReaderViewMode::Clean;
+                }
+                (None, switch)
+            }
+        };
+        if switch_clean {
+            self.presentation.reader_seg_slide.jump(0.0);
+        }
+        if let Some(notice) = error_notice {
+            self.show_notice(notice);
+        }
+        #[cfg(feature = "devtools")]
+        {
+            self.dev_dirty = true;
+        }
+        cx.notify();
+    }
+
     /// 后台生成正文图片预处理映射，完成后回到 UI 线程原子提交并重建 TextView。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start_reader_frames(
@@ -538,6 +680,7 @@ impl AppView {
         social_dests: Vec<String>,
         known_image_paths: std::collections::HashSet<String>,
         snapshot: Option<PathBuf>,
+        snapshot_available: bool,
         video: Option<crate::bg::ReaderVideoState>,
         cx: &mut Context<Self>,
     ) {
@@ -578,6 +721,7 @@ impl AppView {
                     item,
                     Some(dir),
                     snapshot,
+                    snapshot_available,
                     Some(markdown),
                     frames,
                     dims,
@@ -587,6 +731,7 @@ impl AppView {
                     cx,
                 ) {
                     app.rebuild_clip_text_view(cx);
+                    app.ensure_reader_snapshot();
                     app.consume_pending_video_jump(&id, cx);
                 }
                 // 首帧解码完成是「载入态 → 正文」的唯一时机，必须显式唤醒；

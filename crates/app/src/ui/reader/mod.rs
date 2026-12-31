@@ -179,6 +179,8 @@ pub(crate) struct ClipReaderState {
     pub item: Option<Item>,
     pub dir: Option<PathBuf>,
     pub snapshot: Option<PathBuf>,
+    /// 快照文件存在待按需校验 / 已在飞请求；未校验前不暴露路径。
+    pub snapshot_available: bool, pub snapshot_pending: bool,
     pub markdown: Option<String>,
     /// 视频条目的可播放状态（非视频恒为 `None`）。
     pub video: Option<crate::bg::ReaderVideoState>,
@@ -482,6 +484,7 @@ impl ClipReaderState {
             item: None,
             dir: None,
             snapshot: None,
+            snapshot_available: false, snapshot_pending: false,
             markdown: None,
             video: None,
             error: None,
@@ -636,19 +639,12 @@ pub(crate) fn reader_image_click_handler(
 
 /// 阅读分段「纯净 / 快照」与侧栏空间切换共用 `widgets::seg_slide_thumb`
 /// （瓷片底 + 细描边 + 滑块阴影 + 百分比定位），材质只认 seg_thumb token。
-mod loading; mod layout; mod highlights;
+mod display_cache; mod loading; mod layout; mod highlights;
+pub(crate) use display_cache::{PreparedReaderDisplay, ReaderDisplayCache, ReaderDisplayKey};
 pub(crate) mod header_layout;
-mod toolbar;
-mod pane;
-mod snapshot;
-mod article;
+mod toolbar; mod pane; mod snapshot; mod article;
 pub(crate) mod social;
-mod social_deck;
-mod x_post;
-mod toc;
-mod clip_images_bar;
-mod images_annotations;
-mod bottom;
+mod social_deck; mod x_post; mod toc; mod clip_images_bar; mod images_annotations; mod bottom;
 pub(crate) mod annotations;
 
 

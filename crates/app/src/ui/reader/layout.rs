@@ -384,22 +384,56 @@ impl AppView {
         let current_clip_id = self.clip_reader.as_ref().map(|c| c.id.clone());
         let tr = &self.translation.reader;
         let tr_matches = tr.clip_id.is_some() && tr.clip_id == current_clip_id;
-        let (display, indent_map, toc) = if tr_matches {
-            let input = super::translation_blocks::TranslationDisplayInput {
-                blocks: &tr.blocks,
-                translations: &tr.translations,
-                failed: &tr.failed,
-                mode: tr.mode,
-            };
-            Self::build_reader_display_translated(
+        let tr_display = tr_matches
+            && tr.mode != fullfold_core::translate::TranslationMode::Original
+            && (!tr.translations.is_empty() || !tr.failed.is_empty());
+        let cache_key = if !tr_display {
+            Some(ReaderDisplayKey::for_item(
                 item_ref,
                 &md,
                 self.settings.reader_indent,
-                &input,
-            )
+            ))
         } else {
-            Self::build_reader_display(item_ref, &md, self.settings.reader_indent)
+            None
         };
+        let cached = cache_key
+            .as_ref()
+            .and_then(|key| self.reader_display_cache.get(key));
+        let prepared = if let Some(prepared) = cached {
+            prepared
+        } else {
+            let (display, indent_map, toc) = if tr_display {
+                let input = super::translation_blocks::TranslationDisplayInput {
+                    blocks: &tr.blocks,
+                    translations: &tr.translations,
+                    failed: &tr.failed,
+                    mode: tr.mode,
+                };
+                Self::build_reader_display_translated(
+                    item_ref,
+                    &md,
+                    self.settings.reader_indent,
+                    &input,
+                )
+            } else {
+                Self::build_reader_display(item_ref, &md, self.settings.reader_indent)
+            };
+            let prepared = PreparedReaderDisplay {
+                display,
+                indent_map,
+                toc,
+            };
+            if let Some(key) = cache_key {
+                self.reader_display_cache
+                    .insert(key, prepared.clone());
+            }
+            prepared
+        };
+        let PreparedReaderDisplay {
+            display,
+            indent_map,
+            toc,
+        } = prepared;
         let tv = cx.new(|cx| {
             TextViewState::markdown(&display, cx).hit_testable(true)
         });

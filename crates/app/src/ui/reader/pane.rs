@@ -53,8 +53,12 @@ impl AppView {
         let has_snapshot = self
             .clip_reader
             .as_ref()
-            .map(|c| c.snapshot.is_some())
+            .map(|c| c.snapshot.is_some() || c.snapshot_available)
             .unwrap_or(false);
+        let snapshot_ready = self
+            .clip_reader
+            .as_ref()
+            .is_some_and(|c| c.snapshot.is_some());
         let snapshot_mode = is_article
             && has_snapshot
             && self
@@ -598,7 +602,7 @@ impl AppView {
                 .into_any_element()
         } else if let Some(item) = item_opt.clone() {
             if item.kind == ItemKind::Article || item.kind == ItemKind::Video {
-                if item.kind == ItemKind::Article && snapshot_mode {
+                if item.kind == ItemKind::Article && snapshot_mode && snapshot_ready {
                     self.render_snapshot_body(&item, window, cx).into_any_element()
                 } else {
                     self.render_article_body(&item, window, cx).into_any_element()
