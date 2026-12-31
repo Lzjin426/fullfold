@@ -1,4 +1,9 @@
 use super::*;
+use super::palette::{
+    CODE_BG, INLINE_CODE_BG, NOTE_BG, NOTE_BORDER, PAPER_WHITE, PRINT_BODY, PRINT_CAPTION,
+    PRINT_CODE, PRINT_FOOTER, PRINT_INK, PRINT_LINK, PRINT_MISSING, PRINT_MUTED, PRINT_NOTE,
+    PRINT_QUOTE, PRINT_TITLE, TABLE_BORDER, TABLE_HEAD_BG, VIDEO_BG,
+};
 use fullfold_core::Highlight;
 use fullfold_core::highlight::HighlightStyle;
 
@@ -241,4 +246,189 @@ fn unsupported_platform_gate_clears_dialog_exporting_and_reports_error() {
 fn base64_encodes_payload() {
     assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
     assert_eq!(base64_encode(b"PDF"), "UERG");
+}
+
+
+fn palette_relative_luminance(rgb: super::palette::Rgb) -> f64 {
+    fn channel(v: u8) -> f64 {
+        let c = v as f64 / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(rgb.0) + 0.7152 * channel(rgb.1) + 0.0722 * channel(rgb.2)
+}
+
+fn palette_contrast_on_white(rgb: super::palette::Rgb) -> f64 {
+    1.05 / (palette_relative_luminance(rgb) + 0.05)
+}
+
+fn style_block(html: &str) -> &str {
+    let start = html.find("<style>").expect("style open") + "<style>".len();
+    let end = html[start..].find("</style>").expect("style close") + start;
+    &html[start..end]
+}
+
+fn hex_colors_in(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 7 <= bytes.len() {
+        if bytes[i] == b'#' {
+            let candidate = &text[i..i + 7];
+            if candidate[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+                out.push(candidate.to_ascii_lowercase());
+                i += 7;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+#[test]
+fn print_palette_css_is_single_source_high_contrast_and_theme_independent() {
+    // 主体文字（正文/标题/各级标题/列表/引用/表格/代码/汇总/批注/图注）全部使用共享近黑。
+    for ink in [
+        PRINT_INK,
+        PRINT_BODY,
+        PRINT_TITLE,
+        PRINT_CAPTION,
+        PRINT_QUOTE,
+        PRINT_CODE,
+        PRINT_NOTE,
+    ] {
+        assert!(
+            palette_contrast_on_white(ink) >= 15.0,
+            "主体色 {ink:?} 对比度不足: {:.2}",
+            palette_contrast_on_white(ink)
+        );
+    }
+    for muted in [PRINT_MUTED, PRINT_FOOTER, PRINT_MISSING] {
+        assert!(palette_contrast_on_white(muted) >= 7.0);
+        assert!(muted.0 == muted.1 && muted.1 == muted.2, "次级必须是中性灰");
+    }
+    assert!(palette_contrast_on_white(PRINT_LINK) >= 4.5);
+
+    let mut doc = sample_doc(
+        "# 标题\n\n正文含[链接](https://example.org/x)与 `inline`。\n\n> 引用文字\n\n- 列表项\n\n```\ncode line\n```\n\n| 列甲 | 列乙 |\n| --- | --- |\n| 单元格 | 值 |\n\n![图 01　图片说明](files/inline/hero.jpg)\n",
+        &[],
+        true,
+    );
+    doc.note = "备注文字";
+    let mut images = HashMap::new();
+    images.insert(
+        "files/inline/hero.jpg".to_string(),
+        PdfImageAsset {
+            data_url: "data:image/jpeg;base64,AAAA".to_string(),
+            width: 1600,
+            height: 900,
+        },
+    );
+    let html = render_a4_html(&doc, &images);
+    let css = style_block(&html);
+    let lower_css = css.to_ascii_lowercase();
+
+    // 旧阅读器灰绿/深灰文字色不得再进入打印 CSS/HTML。
+    for old in [
+        "#303938", "#222b29", "#586862", "#45524d", "#284741", "#4a5a55", "#2b6f63", "#7a8580",
+    ] {
+        assert!(!lower_css.contains(old), "旧灰绿色仍存在于 CSS: {old}");
+    }
+    assert!(!html.contains("__PRINT_"));
+    assert!(!html.contains("__NOTE_"));
+    assert!(!html.contains("__CODE_"));
+    assert!(!html.contains("__INLINE_"));
+    assert!(!html.contains("__TABLE_"));
+    assert!(!html.contains("__VIDEO_"));
+    assert!(!html.contains("__PAPER_"));
+    assert!(!html.contains("__DOMAIN__"));
+    assert!(!html.contains("__BODY_FONT__"));
+    assert!(!html.contains("__HL_CLASSES__"));
+    assert!(css.contains("color-scheme: light"));
+    assert!(!css.contains("prefers-color-scheme"));
+    assert!(!css.contains("var(--"));
+
+    // 所有 CSS 颜色必须来自共享打印调色板（或既有高亮下划线派生色），不得另有私有定义。
+    let mut allowed: Vec<String> = [
+        PAPER_WHITE,
+        PRINT_INK,
+        PRINT_TITLE,
+        PRINT_MUTED,
+        PRINT_LINK,
+        NOTE_BG,
+        NOTE_BORDER,
+        CODE_BG,
+        INLINE_CODE_BG,
+        TABLE_BORDER,
+        TABLE_HEAD_BG,
+        VIDEO_BG,
+    ]
+    .iter()
+    .map(|c| c.css_hex().to_ascii_lowercase())
+    .collect();
+    for color in fullfold_core::highlight::HIGHLIGHT_COLORS {
+        allowed.push(underline_hex(color.light_line).to_ascii_lowercase());
+    }
+    for token in hex_colors_in(css) {
+        assert!(allowed.contains(&token), "CSS 出现未共享的打印颜色: {token}");
+    }
+
+    // 关键角色规则检查：标题标题用深近黑，正文/图注/引用/代码/汇总近黑，#404040 仅次级。
+    let has_rule_color = |selector: &str, color: &str| {
+        let start = css.find(selector).unwrap_or_else(|| panic!("missing selector {selector}"));
+        let tail = &css[start..];
+        let end = tail.find('}').unwrap_or(tail.len());
+        tail[..end].to_ascii_lowercase().contains(color)
+    };
+    for selector in [
+        "
+body {",
+        "
+figcaption {",
+        "
+.video-card .video-caption {",
+        "
+.note-block {",
+        "
+blockquote {",
+        "
+pre {",
+    ] {
+        assert!(
+            has_rule_color(selector, &PRINT_BODY.css_hex()),
+            "{selector} 应使用打印正文近黑 {}",
+            PRINT_BODY.css_hex()
+        );
+    }
+    assert!(has_rule_color("
+h1, h2, h3, h4 {", &PRINT_TITLE.css_hex()));
+    assert!(has_rule_color("
+h1.doc-title {", &PRINT_TITLE.css_hex()));
+    assert!(has_rule_color("
+.summary h1 {", &PRINT_TITLE.css_hex()));
+    assert!(has_rule_color("
+a {", &PRINT_LINK.css_hex()));
+    assert!(has_rule_color("
+.hl-note {", &PRINT_BODY.css_hex()));
+    assert!(has_rule_color("
+.hl-quote {", &PRINT_BODY.css_hex()));
+    assert!(has_rule_color("
+.hl-head {", &PRINT_BODY.css_hex()));
+    assert!(has_rule_color("
+.img-missing {", &PRINT_MISSING.css_hex()));
+    assert!(has_rule_color("
+.embed-placeholder", &PRINT_MISSING.css_hex()));
+    assert!(has_rule_color("
+.eyebrow {", &PRINT_MUTED.css_hex()));
+    assert!(has_rule_color("
+.meta {", &PRINT_MUTED.css_hex()));
+    assert!(has_rule_color("
+.hl-num", &PRINT_MUTED.css_hex()));
+    assert!(has_rule_color("
+.hl-meta {", &PRINT_MUTED.css_hex()));
+    assert!(css.contains(&format!("color: {};", PRINT_FOOTER.css_hex())));
 }

@@ -20,10 +20,12 @@ use objc2_core_text::{
 
 use crate::pdf_export::native_doc::InlineSpan;
 use crate::pdf_export::native_layout::{
-    BodyFontChoice, CODE_TEXT, INLINE_CODE_BG, LINK, MISSING, Rgb, TEXT, body_font_choice,
-    body_font_family_keyword, body_postscript, body_postscript_candidates,
-    font_name_matches_family, mono_postscript, mono_postscript_candidates, ui_postscript,
-    ui_postscript_candidates, underline_rgb,
+    BodyFontChoice, body_font_choice, body_font_family_keyword, body_postscript,
+    body_postscript_candidates, font_name_matches_family, mono_postscript,
+    mono_postscript_candidates, ui_postscript, ui_postscript_candidates, underline_rgb,
+};
+use crate::pdf_export::palette::{
+    INLINE_CODE_BG, PRINT_BODY, PRINT_CODE, PRINT_LINK, PRINT_MISSING, Rgb,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,14 +275,14 @@ impl TextEngine {
 
     fn span_color(&self, span: &InlineSpan, spec: &TextSpec) -> Rgb {
         if span.muted {
-            MISSING
+            PRINT_MISSING
         } else if span.link.is_some() {
-            LINK
+            PRINT_LINK
         } else if span.code || spec.role == FontRole::Mono {
             if spec.role == FontRole::Mono {
                 spec.color
             } else {
-                CODE_TEXT
+                PRINT_CODE
             }
         } else {
             spec.color
@@ -479,7 +481,7 @@ impl TextEngine {
             line.line.draw(ctx);
         }
         if !line.strikes.is_empty() {
-            let (r, g, b) = TEXT.f64_components();
+            let (r, g, b) = PRINT_BODY.f64_components();
             CGContext::set_rgb_stroke_color(Some(ctx), r, g, b, 1.0);
             CGContext::set_line_width(Some(ctx), 0.6);
             let strike_y = y + line.ascent * 0.32;

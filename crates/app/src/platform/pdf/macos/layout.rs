@@ -17,11 +17,14 @@ use crate::pdf_export::native_doc::{
 };
 use crate::pdf_export::PdfImageAsset;
 use crate::pdf_export::native_layout::{
-    BODY_LINE_H, BODY_SIZE, CAPTION_LINE_H, CAPTION_SIZE, CODE_BG, CODE_LINE_H, CODE_SIZE,
-    CODE_TEXT, CONTENT_H, CONTENT_W, EXPORT_TIMEOUT_SECS, MAX_PAGES, MARGIN_SIDE, META_LINE_H,
-    META_SIZE, MUTED, NOTE_BG, NOTE_BORDER, NOTE_TEXT, TABLE_BORDER, TEXT, TITLE_COLOR,
-    TITLE_LINE_H, TITLE_SIZE, VIDEO_BG, choose_video_link, figure_needs_split, fit_image_within,
+    BODY_LINE_H, BODY_SIZE, CAPTION_LINE_H, CAPTION_SIZE, CODE_LINE_H, CODE_SIZE, CONTENT_H,
+    CONTENT_W, EXPORT_TIMEOUT_SECS, MAX_PAGES, MARGIN_SIDE, META_LINE_H, META_SIZE,
+    TITLE_LINE_H, TITLE_SIZE, choose_video_link, figure_needs_split, fit_image_within,
     heading_metrics, split_line_count, video_card_needs_split,
+};
+use crate::pdf_export::palette::{
+    CODE_BG, NOTE_BG, NOTE_BORDER, PRINT_BODY, PRINT_CAPTION, PRINT_CODE, PRINT_MUTED,
+    PRINT_NOTE, PRINT_TITLE, TABLE_BORDER, VIDEO_BG,
 };
 
 pub(super) type SharedImageCache = Rc<RefCell<HashMap<String, Option<CFRetained<CGImage>>>>>;
@@ -173,7 +176,7 @@ impl<'a> LayoutEngine<'a> {
                     text: domain.clone(),
                     ..Default::default()
                 }];
-                let spec = ui_spec(FontRole::UiRegular, META_SIZE, META_LINE_H, MUTED);
+                let spec = ui_spec(FontRole::UiRegular, META_SIZE, META_LINE_H, PRINT_MUTED);
                 self.layout_text_flow(&spans, &spec, MARGIN_SIDE, CONTENT_W, 0.0, 9.0, 1, 1)
             }
             NativeBlock::Title(title) => {
@@ -181,7 +184,7 @@ impl<'a> LayoutEngine<'a> {
                     text: title.clone(),
                     ..Default::default()
                 }];
-                let spec = ui_spec(FontRole::UiSemibold, TITLE_SIZE, TITLE_LINE_H, TITLE_COLOR);
+                let spec = ui_spec(FontRole::UiSemibold, TITLE_SIZE, TITLE_LINE_H, PRINT_TITLE);
                 self.layout_text_flow(&spans, &spec, MARGIN_SIDE, CONTENT_W, 0.0, 8.0, 1, 1)
             }
             NativeBlock::Meta(meta) => {
@@ -189,13 +192,13 @@ impl<'a> LayoutEngine<'a> {
                     text: meta.clone(),
                     ..Default::default()
                 }];
-                let spec = ui_spec(FontRole::UiRegular, META_SIZE, META_LINE_H, MUTED);
+                let spec = ui_spec(FontRole::UiRegular, META_SIZE, META_LINE_H, PRINT_MUTED);
                 self.layout_text_flow(&spans, &spec, MARGIN_SIDE, CONTENT_W, 0.0, 13.0, 1, 1)
             }
             NativeBlock::Note(note) => self.layout_note(note),
             NativeBlock::Heading { level, text } => self.layout_heading(*level, text),
             NativeBlock::Paragraph(spans) => {
-                let spec = body_spec(BODY_SIZE, BODY_LINE_H, TEXT);
+                let spec = body_spec(BODY_SIZE, BODY_LINE_H, PRINT_BODY);
                 self.layout_text_flow(spans, &spec, MARGIN_SIDE, CONTENT_W, 0.0, 10.0, 2, 2)
             }
             NativeBlock::BlockQuote(spans) => self.layout_quote(spans),
@@ -301,7 +304,7 @@ impl<'a> LayoutEngine<'a> {
         width: f64,
     ) -> Result<(), String> {
         let (size, line_h, margin_top, margin_bottom) = heading_metrics(level);
-        let spec = ui_spec(FontRole::UiSemibold, size, line_h, TEXT);
+        let spec = ui_spec(FontRole::UiSemibold, size, line_h, PRINT_TITLE);
         let spans = [InlineSpan {
             text: text.to_string(),
             ..Default::default()
@@ -311,7 +314,7 @@ impl<'a> LayoutEngine<'a> {
             return Ok(());
         }
         let lh = self.lh(&spec);
-        let reserve = self.gap(margin_bottom) + self.lh(&body_spec(BODY_SIZE, BODY_LINE_H, TEXT)) * 2.0;
+        let reserve = self.gap(margin_bottom) + self.lh(&body_spec(BODY_SIZE, BODY_LINE_H, PRINT_BODY)) * 2.0;
         let need = built.height(lh) + reserve + if self.y > 0.0 { self.gap(margin_top) } else { 0.0 };
         if self.y > 0.0 && self.y + need > CONTENT_H + 0.01 {
             self.new_page()?;
@@ -328,8 +331,8 @@ impl<'a> LayoutEngine<'a> {
     }
 
     pub(super) fn layout_note(&mut self, note: &NoteBlock) -> Result<(), String> {
-        let label_spec = ui_spec(FontRole::UiRegular, 8.5, 12.0, MUTED);
-        let body_spec = body_spec(11.0, 19.0, NOTE_TEXT);
+        let label_spec = ui_spec(FontRole::UiRegular, 8.5, 12.0, PRINT_MUTED);
+        let body_spec = body_spec(11.0, 19.0, PRINT_NOTE);
         let inner_w = CONTENT_W - 20.0;
         let label_spans = [InlineSpan {
             text: note.label.clone(),
@@ -430,7 +433,7 @@ impl<'a> LayoutEngine<'a> {
         left: f64,
         width: f64,
     ) -> Result<(), String> {
-        let spec = mono_spec(CODE_SIZE, CODE_LINE_H, CODE_TEXT);
+        let spec = mono_spec(CODE_SIZE, CODE_LINE_H, PRINT_CODE);
         let spans = [InlineSpan {
             text: text.to_string(),
             ..Default::default()
@@ -534,7 +537,7 @@ impl<'a> LayoutEngine<'a> {
         if img_w <= 0.0 || img_h <= 0.0 {
             return self.layout_missing(&fig.alt);
         }
-        let caption_spec = ui_spec(FontRole::UiRegular, CAPTION_SIZE, CAPTION_LINE_H, MUTED);
+        let caption_spec = ui_spec(FontRole::UiRegular, CAPTION_SIZE, CAPTION_LINE_H, PRINT_CAPTION);
         let caption_spans = if fig.alt.trim().is_empty() {
             Vec::new()
         } else {
@@ -666,7 +669,7 @@ impl<'a> LayoutEngine<'a> {
                 });
             }
         }
-        let cap_spec = ui_spec(FontRole::UiRegular, CAPTION_SIZE, META_LINE_H, MUTED);
+        let cap_spec = ui_spec(FontRole::UiRegular, CAPTION_SIZE, META_LINE_H, PRINT_CAPTION);
         let caption = self.text.build_lines(&caption_spans, &cap_spec, inner_w)?;
         let cap_lh = self.lh(&cap_spec);
         let cap_h = caption.height(cap_lh);

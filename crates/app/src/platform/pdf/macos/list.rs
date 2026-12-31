@@ -5,8 +5,11 @@ use super::layout::LayoutEngine;
 use super::text::{FontRole, body_spec, ui_spec};
 use crate::pdf_export::native_doc::{InlineSpan, ListBlock, ListItemBlock, NativeBlock};
 use crate::pdf_export::native_layout::{
-    BODY_LINE_H, BODY_SIZE, CAPTION_LINE_H, CONTENT_H, CONTENT_W, MARGIN_SIDE, META_SIZE, MISSING,
-    NOTE_BORDER, QUOTE_TEXT, TABLE_BORDER, TEXT, split_line_count,
+    BODY_LINE_H, BODY_SIZE, CAPTION_LINE_H, CONTENT_H, CONTENT_W, MARGIN_SIDE, META_SIZE,
+    split_line_count,
+};
+use crate::pdf_export::palette::{
+    NOTE_BORDER, PRINT_BODY, PRINT_MISSING, PRINT_QUOTE, TABLE_BORDER,
 };
 
 impl<'a> LayoutEngine<'a> {
@@ -207,7 +210,7 @@ impl<'a> LayoutEngine<'a> {
         width: f64,
         margin_bottom: f64,
     ) -> Result<(), String> {
-        let spec = body_spec(BODY_SIZE, BODY_LINE_H, TEXT);
+        let spec = body_spec(BODY_SIZE, BODY_LINE_H, PRINT_BODY);
         let built = self.text.build_lines(spans, &spec, width)?;
         if built.lines.is_empty() {
             return Ok(());
@@ -291,7 +294,7 @@ impl<'a> LayoutEngine<'a> {
         left: f64,
         width: f64,
     ) -> Result<(), String> {
-        let spec = body_spec(BODY_SIZE, BODY_LINE_H, QUOTE_TEXT);
+        let spec = body_spec(BODY_SIZE, BODY_LINE_H, PRINT_QUOTE);
         let inner_w = (width - 12.0).max(40.0);
         let built = self.text.build_lines(spans, &spec, inner_w)?;
         if built.lines.is_empty() {
@@ -395,7 +398,7 @@ impl<'a> LayoutEngine<'a> {
             muted: true,
             ..Default::default()
         }];
-        let spec = ui_spec(FontRole::UiRegular, META_SIZE, CAPTION_LINE_H, MISSING);
+        let spec = ui_spec(FontRole::UiRegular, META_SIZE, CAPTION_LINE_H, PRINT_MISSING);
         self.layout_text_flow(&spans, &spec, MARGIN_SIDE, CONTENT_W, 8.0, 8.0, 1, 1)
     }
 }

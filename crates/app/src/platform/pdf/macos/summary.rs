@@ -4,9 +4,10 @@ use super::layout::LayoutEngine;
 use super::text::{FontRole, body_spec, ui_spec};
 use crate::pdf_export::native_doc::{InlineSpan, SummaryBlock};
 use crate::pdf_export::native_layout::{
-    CONTENT_H, CONTENT_W, MARGIN_SIDE, META_LINE_H, META_SIZE, MUTED, QUOTE_LINE_H, QUOTE_SIZE,
-    SUMMARY_NOTE_LINE_H, SUMMARY_NOTE_SIZE, TEXT, TITLE_COLOR, TITLE_LINE_H, TITLE_SIZE,
+    CONTENT_H, CONTENT_W, MARGIN_SIDE, META_LINE_H, META_SIZE, QUOTE_LINE_H, QUOTE_SIZE,
+    SUMMARY_NOTE_LINE_H, SUMMARY_NOTE_SIZE, TITLE_LINE_H, TITLE_SIZE,
 };
+use crate::pdf_export::palette::{PRINT_BODY, PRINT_MUTED, PRINT_TITLE};
 
 impl<'a> LayoutEngine<'a> {
     pub(super) fn layout_summary(&mut self, summary: &SummaryBlock) -> Result<(), String> {
@@ -17,29 +18,29 @@ impl<'a> LayoutEngine<'a> {
             text: summary.domain.clone(),
             ..Default::default()
         }];
-        let eyebrow_spec = ui_spec(FontRole::UiRegular, META_SIZE, META_LINE_H, MUTED);
+        let eyebrow_spec = ui_spec(FontRole::UiRegular, META_SIZE, META_LINE_H, PRINT_MUTED);
         self.layout_text_flow(&eyebrow, &eyebrow_spec, MARGIN_SIDE, CONTENT_W, 0.0, 9.0, 1, 1)?;
         let title = [InlineSpan {
             text: summary.title.clone(),
             ..Default::default()
         }];
-        let title_spec = ui_spec(FontRole::UiSemibold, TITLE_SIZE, TITLE_LINE_H, TITLE_COLOR);
+        let title_spec = ui_spec(FontRole::UiSemibold, TITLE_SIZE, TITLE_LINE_H, PRINT_TITLE);
         self.layout_text_flow(&title, &title_spec, MARGIN_SIDE, CONTENT_W, 0.0, 8.0, 1, 1)?;
         let meta = [InlineSpan {
             text: summary.meta.clone(),
             ..Default::default()
         }];
-        let meta_spec = ui_spec(FontRole::UiRegular, META_SIZE, META_LINE_H, MUTED);
+        let meta_spec = ui_spec(FontRole::UiRegular, META_SIZE, META_LINE_H, PRINT_MUTED);
         self.layout_text_flow(&meta, &meta_spec, MARGIN_SIDE, CONTENT_W, 0.0, 30.0, 1, 1)?;
 
         for item in &summary.items {
             self.check_time()?;
             let number = format!("{:02}", item.number);
-            let head_spec = ui_spec(FontRole::UiMedium, 12.0, 20.0, TEXT);
-            let number_spec = ui_spec(FontRole::UiMedium, 12.0, 20.0, MUTED);
-            let quote_spec = body_spec(QUOTE_SIZE, QUOTE_LINE_H, TEXT);
-            let note_spec = body_spec(SUMMARY_NOTE_SIZE, SUMMARY_NOTE_LINE_H, TEXT);
-            let meta_item_spec = ui_spec(FontRole::UiRegular, META_SIZE, META_LINE_H, MUTED);
+            let head_spec = ui_spec(FontRole::UiMedium, 12.0, 20.0, PRINT_BODY);
+            let number_spec = ui_spec(FontRole::UiMedium, 12.0, 20.0, PRINT_MUTED);
+            let quote_spec = body_spec(QUOTE_SIZE, QUOTE_LINE_H, PRINT_BODY);
+            let note_spec = body_spec(SUMMARY_NOTE_SIZE, SUMMARY_NOTE_LINE_H, PRINT_BODY);
+            let meta_item_spec = ui_spec(FontRole::UiRegular, META_SIZE, META_LINE_H, PRINT_MUTED);
             let label_w = CONTENT_W - 24.0;
             let label_spans = [InlineSpan {
                 text: item.label.clone(),

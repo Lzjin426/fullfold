@@ -129,6 +129,7 @@ pub(crate) fn source_domain(url: &str) -> Option<String> {
 
 mod css;
 mod markdown;
+pub(crate) mod palette;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod native_doc;
 #[cfg(any(target_os = "macos", test))]
@@ -151,7 +152,7 @@ mod raw_html;
 mod summary;
 
 pub(crate) use css::{base64_encode, normalize_image_dest};
-use css::{body_font_stack, css_string, esc, format_date, underline_hex, PAGE_CSS};
+use css::{body_font_stack, css_string, esc, format_date, page_css, underline_hex};
 use markdown::render_body;
 use summary::render_highlights_summary;
 
@@ -174,7 +175,7 @@ pub(crate) fn render_a4_html(
             underline_hex(color.light_line)
         ));
     }
-    let css = PAGE_CSS
+    let css = page_css()
         .replace("__DOMAIN__", &css_string(&domain))
         .replace("__BODY_FONT__", &body_font)
         .replace("__HL_CLASSES__", &hl_classes);

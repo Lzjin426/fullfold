@@ -7,14 +7,19 @@ use super::native_doc::{
 use super::native_layout::{
     BODY_LINE_H, BODY_SIZE, CAPTION_SIZE, CONTENT_BOTTOM, CONTENT_H, CONTENT_TOP, CONTENT_W,
     CODE_SIZE, FOOTER_BASELINE_Y, FOOTER_SIZE, MARGIN_BOTTOM, MARGIN_SIDE, MARGIN_TOP, MAX_PAGES,
-    META_SIZE, PAGE_H, PAGE_W, Rgb, TITLE_SIZE, TABLE_BORDER, TEXT, body_font_choice,
-    body_font_family_keyword, body_postscript, body_postscript_candidates, bounded_write_fits,
-    check_page_limit, choose_video_link, content_page_top, data_url_decoded_len, decode_data_url,
+    META_SIZE, PAGE_H, PAGE_W, TITLE_SIZE, body_font_choice, body_font_family_keyword,
+    body_postscript, body_postscript_candidates, bounded_write_fits, check_page_limit,
+    choose_video_link, content_page_top, data_url_decoded_len, decode_data_url,
     figure_needs_split, fit_image_within, font_name_matches_family, footer_domain,
     footer_page_label, heading_metrics, mono_postscript, mono_postscript_candidates,
     prepare_image_budget, should_attempt_tight, should_compact_sparse_tail, split_line_count,
     split_row_lines, ui_postscript, ui_postscript_candidates, underline_rgb,
     video_card_needs_split,
+};
+use super::palette::{
+    CODE_BG, INLINE_CODE_BG, NOTE_BG, NOTE_BORDER, PAPER_WHITE, PRINT_BODY, PRINT_CAPTION,
+    PRINT_CODE, PRINT_FOOTER, PRINT_INK, PRINT_LINK, PRINT_MISSING, PRINT_MUTED, PRINT_NOTE,
+    PRINT_QUOTE, PRINT_TITLE, Rgb, TABLE_BORDER, TABLE_HEAD_BG, VIDEO_BG,
 };
 use std::time::{Duration, Instant};
 use super::{
@@ -82,8 +87,23 @@ fn layout_constants_match_sample_and_css() {
     assert_eq!(CAPTION_SIZE, 9.0);
     assert_eq!(CODE_SIZE, 10.0);
     assert_eq!(FOOTER_SIZE, 9.0);
-    assert_eq!(TEXT, Rgb(0x30, 0x39, 0x38));
+    assert_eq!(PRINT_INK, Rgb(0x11, 0x11, 0x11));
+    assert_eq!(PRINT_BODY, PRINT_INK);
+    assert_eq!(PRINT_TITLE, Rgb(0x0d, 0x0d, 0x0d));
+    assert_eq!(PRINT_MUTED, Rgb(0x40, 0x40, 0x40));
+    assert_eq!(PRINT_FOOTER, PRINT_MUTED);
+    assert_eq!(PRINT_LINK, Rgb(0x14, 0x5c, 0x55));
+    assert_eq!(PRINT_MISSING, PRINT_MUTED);
+    assert_eq!(PRINT_CAPTION, PRINT_INK);
+    assert_eq!(PRINT_QUOTE, PRINT_INK);
+    assert_eq!(PRINT_CODE, PRINT_INK);
+    assert_eq!(PRINT_NOTE, PRINT_INK);
+    assert_eq!(PAPER_WHITE, Rgb(0xff, 0xff, 0xff));
     assert_eq!(TABLE_BORDER, Rgb(0xd5, 0xdd, 0xd9));
+    assert_eq!(TABLE_HEAD_BG, CODE_BG);
+    assert_eq!(VIDEO_BG, NOTE_BG);
+    assert_eq!(NOTE_BORDER, Rgb(0xb8, 0xc7, 0xc1));
+    assert_eq!(INLINE_CODE_BG, Rgb(0xee, 0xf1, 0xf0));
     assert!(FOOTER_BASELINE_Y > 0.0 && FOOTER_BASELINE_Y < MARGIN_BOTTOM);
     assert_eq!(heading_metrics(2), (15.0, 22.5, 18.0, 9.0));
     assert_eq!(heading_metrics(3), (13.5, 20.25, 15.0, 7.0));
@@ -1551,5 +1571,56 @@ fn font_candidates_map_presets_to_installed_postscript_names() {
         let candidates = mono_postscript_candidates(bold);
         assert_eq!(candidates[0], primary);
         assert!(candidates.iter().all(|c| font_name_matches_family(c, "", "menlo")));
+    }
+}
+
+
+fn relative_luminance(rgb: Rgb) -> f64 {
+    fn channel(v: u8) -> f64 {
+        let c = v as f64 / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(rgb.0) + 0.7152 * channel(rgb.1) + 0.0722 * channel(rgb.2)
+}
+
+fn contrast_on_white(rgb: Rgb) -> f64 {
+    1.05 / (relative_luminance(rgb) + 0.05)
+}
+
+#[test]
+fn print_palette_is_high_contrast_near_black_and_not_reader_gray_green() {
+    // 主体文字统一近黑（正文/标题/列表/引用/表格/代码/汇总/批注/图注）：白底对比度 ≥ 15:1。
+    for rgb in [
+        PRINT_INK,
+        PRINT_BODY,
+        PRINT_TITLE,
+        PRINT_CAPTION,
+        PRINT_QUOTE,
+        PRINT_CODE,
+        PRINT_NOTE,
+    ] {
+        let ratio = contrast_on_white(rgb);
+        assert!(ratio >= 15.0, "{rgb:?} contrast={ratio:.2}");
+        assert!(rgb.0 <= 0x11 && rgb.1 <= 0x11 && rgb.2 <= 0x11, "{rgb:?} 不够黑");
+    }
+    // 辅助信息（页脚/meta/标签/缺失占位）为中性深灰，不得回到灰绿/浅灰。
+    for rgb in [PRINT_MUTED, PRINT_FOOTER, PRINT_MISSING] {
+        let ratio = contrast_on_white(rgb);
+        assert!(ratio >= 7.0, "{rgb:?} contrast={ratio:.2}");
+        assert!(rgb.0 == rgb.1 && rgb.1 == rgb.2, "{rgb:?} 应为中性深灰");
+        assert!(rgb.0 <= 0x4a, "{rgb:?} 过浅");
+    }
+    // 链接保留深青强调但对比度仍须 ≥ 4.5:1，且与正文可区分。
+    let link_ratio = contrast_on_white(PRINT_LINK);
+    assert!(link_ratio >= 4.5, "link contrast={link_ratio:.2}");
+    assert_ne!(PRINT_LINK, PRINT_BODY);
+    // 浅底/边框保持克制，避免整页发灰（白底不变）。
+    assert_eq!(PAPER_WHITE, Rgb(0xff, 0xff, 0xff));
+    for bg in [NOTE_BG, CODE_BG, INLINE_CODE_BG, TABLE_HEAD_BG, VIDEO_BG] {
+        assert!(bg.0 >= 0xe0 && bg.1 >= 0xe0 && bg.2 >= 0xe0, "{bg:?} 底纹过深");
     }
 }

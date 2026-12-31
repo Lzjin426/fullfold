@@ -6,18 +6,7 @@ use std::time::Duration;
 
 use super::{source_domain, PdfImageAsset};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Rgb(pub u8, pub u8, pub u8);
-
-impl Rgb {
-    pub(crate) fn f64_components(self) -> (f64, f64, f64) {
-        (
-            self.0 as f64 / 255.0,
-            self.1 as f64 / 255.0,
-            self.2 as f64 / 255.0,
-        )
-    }
-}
+pub(crate) use super::palette::Rgb;
 
 pub(crate) const PAGE_W: f64 = 595.28;
 pub(crate) const PAGE_H: f64 = 841.89;
@@ -52,23 +41,6 @@ pub(crate) const QUOTE_SIZE: f64 = 14.0;
 pub(crate) const QUOTE_LINE_H: f64 = 24.0;
 pub(crate) const SUMMARY_NOTE_SIZE: f64 = 12.0;
 pub(crate) const SUMMARY_NOTE_LINE_H: f64 = 22.0;
-
-pub(crate) const TEXT: Rgb = Rgb(0x30, 0x39, 0x38);
-pub(crate) const TITLE_COLOR: Rgb = Rgb(0x22, 0x2b, 0x29);
-pub(crate) const MUTED: Rgb = Rgb(0x58, 0x68, 0x62);
-pub(crate) const WHITE: Rgb = Rgb(0xff, 0xff, 0xff);
-pub(crate) const NOTE_TEXT: Rgb = Rgb(0x45, 0x52, 0x4d);
-pub(crate) const NOTE_BG: Rgb = Rgb(0xf6, 0xf8, 0xf7);
-pub(crate) const NOTE_BORDER: Rgb = Rgb(0xb8, 0xc7, 0xc1);
-pub(crate) const CODE_BG: Rgb = Rgb(0xf1, 0xf4, 0xf2);
-pub(crate) const CODE_TEXT: Rgb = Rgb(0x28, 0x47, 0x41);
-pub(crate) const INLINE_CODE_BG: Rgb = Rgb(0xee, 0xf1, 0xf0);
-pub(crate) const QUOTE_TEXT: Rgb = Rgb(0x4a, 0x5a, 0x55);
-pub(crate) const LINK: Rgb = Rgb(0x2b, 0x6f, 0x63);
-pub(crate) const TABLE_BORDER: Rgb = Rgb(0xd5, 0xdd, 0xd9);
-pub(crate) const TABLE_HEAD_BG: Rgb = Rgb(0xf1, 0xf4, 0xf2);
-pub(crate) const VIDEO_BG: Rgb = Rgb(0xf6, 0xf8, 0xf7);
-pub(crate) const MISSING: Rgb = Rgb(0x7a, 0x85, 0x80);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BodyFontChoice {

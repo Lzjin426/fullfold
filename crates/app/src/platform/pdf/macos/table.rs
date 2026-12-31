@@ -5,8 +5,9 @@ use super::layout::LayoutEngine;
 use super::text::{body_spec, BuiltText, TextSpec};
 use crate::pdf_export::native_doc::{InlineSpan, TableBlock};
 use crate::pdf_export::native_layout::{
-    CONTENT_H, CONTENT_W, MARGIN_SIDE, TABLE_BORDER, TABLE_HEAD_BG, TABLE_LINE_H, TABLE_SIZE, TEXT,
+    CONTENT_H, CONTENT_W, MARGIN_SIDE, TABLE_LINE_H, TABLE_SIZE,
 };
+use crate::pdf_export::palette::{PRINT_BODY, TABLE_BORDER, TABLE_HEAD_BG};
 
 struct RowData {
     is_head: bool,
@@ -43,7 +44,7 @@ impl<'a> LayoutEngine<'a> {
             .max(1);
         let col_w = width / cols as f64;
         let cell_w = (col_w - 14.0).max(8.0);
-        let spec: TextSpec = body_spec(TABLE_SIZE, TABLE_LINE_H, TEXT);
+        let spec: TextSpec = body_spec(TABLE_SIZE, TABLE_LINE_H, PRINT_BODY);
         let lh = self.lh(&spec);
         let mut rows = Vec::with_capacity(all_rows.len());
         for (is_head, cells) in all_rows {

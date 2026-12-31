@@ -10,9 +10,9 @@ use objc2_core_graphics::{
 use super::text::{TextEngine, TextLine};
 use crate::pdf_export::native_doc::InlineSpan;
 use crate::pdf_export::native_layout::{
-    CONTENT_W, FOOTER_BASELINE_Y, FOOTER_SIZE, MARGIN_SIDE, MUTED, PAGE_H, Rgb,
-    content_page_top,
+    CONTENT_W, FOOTER_BASELINE_Y, FOOTER_SIZE, MARGIN_SIDE, PAGE_H, content_page_top,
 };
+use crate::pdf_export::palette::{PRINT_FOOTER, Rgb};
 
 pub(crate) enum DrawOp {
     Text {
@@ -118,7 +118,7 @@ fn draw_footer(
         super::text::FontRole::UiRegular,
         FOOTER_SIZE,
         12.0,
-        MUTED,
+        PRINT_FOOTER,
     );
     let left_spans = [InlineSpan {
         text: domain.to_string(),
