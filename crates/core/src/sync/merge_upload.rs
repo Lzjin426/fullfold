@@ -206,3 +206,38 @@ pub(crate) fn guard_merge_upload_collisions(
 ) -> Result<bool> {
     Ok(false)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Backend;
+    use crate::sync::LocalDirStorage;
+
+    #[test]
+    fn merge_upload_guard_requires_ready_marker_and_leaves_ordinary_library_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let lib = Fullfold::open(root.path().join("lib")).unwrap();
+        lib.sync_enable().unwrap();
+        lib.create_folder("普通文件夹", None).unwrap();
+        let before = lib.cloud_sync_pending_items(10).unwrap();
+        assert_eq!(before.total, 1);
+        let ids_before: Vec<_> = before.entries.iter().map(|entry| entry.item_id.clone()).collect();
+        let storage = LocalDirStorage::new(root.path().join("remote"));
+
+        // 没有 merge/ready.json 的普通库不属于合并上传，不进入合并碰撞重编号。
+        assert!(!merge_upload_active(&lib));
+        assert!(!guard_merge_upload_collisions(&lib, &storage).unwrap());
+        assert!(!root.path().join("lib").join(".fullfold/merge/ready.json").exists());
+        assert!(!root.path().join("remote").exists());
+
+        let after = lib.cloud_sync_pending_items(10).unwrap();
+        assert_eq!(after.total, 1);
+        let ids_after: Vec<_> = after.entries.iter().map(|entry| entry.item_id.clone()).collect();
+        assert_eq!(ids_after, ids_before);
+        assert!(lib
+            .folders()
+            .unwrap()
+            .iter()
+            .any(|folder| folder.name == "普通文件夹"));
+    }
+}

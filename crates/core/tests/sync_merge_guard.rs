@@ -10,7 +10,7 @@ use fullfold_core::sync::{
 };
 use fullfold_core::{
     Backend, CaptureArticle, CaptureImage, CaptureKind, CapturePayload, CaptureSource,
-    CloudSyncAction, Filter, Fullfold, Sort,
+    CloudSyncAction, Filter, Fullfold, Patch, Sort,
 };
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 
@@ -231,6 +231,73 @@ fn merge_upload_guard_rekeys_local_item_when_remote_adds_same_id() {
             .total,
         3
     );
+}
+
+#[test]
+fn merge_upload_guard_rekeys_local_item_when_remote_updates_same_id_in_window() {
+    let root = tempfile::tempdir().unwrap();
+    let remote = LocalDirStorage::new(root.path().join("remote"));
+    let a_root = root.path().join("a");
+    let a = Fullfold::open_named(&a_root, Some("甲")).unwrap();
+    let _ = create_article(&a, "# 甲基线\n\n正文", "甲基线", 1, "https://example.test/base");
+    a.sync_enable().unwrap();
+    run_sync(&a, &remote);
+
+    let a2 = Fullfold::open_named(root.path().join("a2"), Some("甲设备2")).unwrap();
+    a2.sync_join(&remote).unwrap();
+    let remote_item = create_article(
+        &a2,
+        "# 云端初版\n\n初版正文",
+        "云端初版",
+        2,
+        "https://example.test/update-window",
+    );
+    let rel = item_rel(&a2, &remote_item);
+
+    let b_root = root.path().join("b");
+    let b = Fullfold::open_named(&b_root, Some("乙")).unwrap();
+    copy_tree(&item_dir(&a2, &remote_item), &b_root.join(&rel));
+    edit_b_copied_item(&b_root, &rel, "本机版本", "# B 本机版本\n\n本地正文");
+
+    let cancel = AtomicBool::new(false);
+    let dest_root = root.path().join("merged");
+    let preview = b
+        .cloud_sync_merge_preview_with_storage(&remote, &dest_root, "合并", &cancel, &mut |_| {})
+        .unwrap();
+    assert_eq!(preview.direct_new, 1, "{preview:?}");
+    b.cloud_sync_merge_apply(&dest_root, &cancel, &mut |_| {}).unwrap();
+    let dest = Fullfold::open(&dest_root).unwrap();
+    let dest_device = dest.sync_status().unwrap().device_id.unwrap();
+
+    // 上传窗口期：另一设备先 Create 同 ID，再对该 ID 连续 Update。
+    run_sync(&a2, &remote);
+    a2.patch(
+        &remote_item,
+        &Patch {
+            title: Some("云端窗口更新".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    run_sync(&a2, &remote);
+
+    // 合并库守卫应把本机待上传 Create 另存新 ID，拉取后保留云端 Update 的内容。
+    run_sync(&dest, &remote);
+    assert_eq!(
+        dest.item(&remote_item).unwrap().title,
+        "云端窗口更新",
+        "云端 Update 不得被本机待上传版本覆盖"
+    );
+    let local_new_id = find_item_id(&dest, "本机版本");
+    assert_ne!(local_new_id, remote_item);
+    assert_eq!(dest.cloud_sync_status().unwrap().pending_changes, 0);
+    let dest_batches = batch_item_ids(&remote, &dest_device);
+    assert!(dest_batches.contains(&local_new_id), "{dest_batches:?}");
+    assert!(!dest_batches.contains(&remote_item), "{dest_batches:?}");
+
+    run_sync(&a, &remote);
+    assert_eq!(a.item(&remote_item).unwrap().title, "云端窗口更新");
+    assert_eq!(a.item(&local_new_id).unwrap().title, "本机版本");
 }
 
 #[test]

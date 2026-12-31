@@ -1,6 +1,7 @@
 //! 合并源/目标图库只读快照、指纹与等价比较。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::Path;
 
 use crate::api::{CoreError, ItemKind, Result};
@@ -34,6 +35,134 @@ pub(crate) fn metadata_library_path(ff: &Fullfold) -> std::path::PathBuf {
     ff.meta_path().join("library.json")
 }
 
+/// 校验图片条目主文件：必须存在、可读、非空，且与 item.json 记录的字节数/SHA-256 一致。
+///
+/// 图片主文件不记在 cover/inline_images 等显式引用字段里；若只依赖 `collect_attachments`
+/// 扫描现存文件，缺失 `files/original.*` 时会静默得到空附件，导致合并导入无原图的坏条目。
+fn validate_image_original(
+    item: &crate::model::ItemJson,
+    dir: &Path,
+    attachments: &[AttachmentRef],
+) -> Result<()> {
+    let files_dir = dir.join("files");
+    let ext = item.ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let expected_name = (!ext.is_empty()).then(|| format!("original.{ext}"));
+    let mut originals: Vec<String> = Vec::new();
+    match fs::read_dir(&files_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|error| {
+                    CoreError::Corrupt(format!(
+                        "图片条目 {} 读取主文件目录失败：{error}",
+                        item.id
+                    ))
+                })?;
+                let file_type = entry.file_type().map_err(|error| {
+                    CoreError::Corrupt(format!(
+                        "图片条目 {} 读取主文件失败：{error}",
+                        item.id
+                    ))
+                })?;
+                if !file_type.is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if Path::new(&name)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(|stem| stem == "original")
+                {
+                    originals.push(name);
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(CoreError::Corrupt(format!(
+                "图片条目 {} 读取主文件目录失败：{error}",
+                item.id
+            )));
+        }
+    }
+    originals.sort();
+    let chosen = expected_name.as_deref().and_then(|expected| {
+        originals
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(expected))
+            .cloned()
+    });
+    let chosen = match chosen {
+        Some(name) => name,
+        None if originals.len() == 1 => originals[0].clone(),
+        None if originals.is_empty() => {
+            let expected = expected_name.as_deref().unwrap_or("original.<ext>");
+            return Err(CoreError::Corrupt(format!(
+                "图片条目 {} 缺少主文件：files/{expected}（请在原图库修复后再合并）",
+                item.id
+            )));
+        }
+        None => {
+            return Err(CoreError::Corrupt(format!(
+                "图片条目 {} 的主文件不唯一，无法确认 files/{}：{}（请在原图库修复后再合并）",
+                item.id,
+                expected_name.as_deref().unwrap_or("original.<ext>"),
+                originals.join("、")
+            )));
+        }
+    };
+    let rel = format!("files/{chosen}");
+    let path = safe_join(dir, &rel)
+        .map_err(|_| CoreError::Corrupt(format!("图片条目 {} 的主文件路径非法：{rel}", item.id)))?;
+    let metadata = fs::symlink_metadata(&path).map_err(|error| {
+        CoreError::Corrupt(format!(
+            "图片条目 {} 的主文件无法读取：{rel}（{error}）",
+            item.id
+        ))
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(CoreError::Corrupt(format!(
+            "图片条目 {} 缺少主文件：{rel}（不是普通文件，请在原图库修复后再合并）",
+            item.id
+        )));
+    }
+    let bytes = fs::read(&path).map_err(|error| {
+        CoreError::Corrupt(format!(
+            "图片条目 {} 的主文件无法读取：{rel}（{error}）",
+            item.id
+        ))
+    })?;
+    if bytes.is_empty() {
+        return Err(CoreError::Corrupt(format!(
+            "图片条目 {} 的主文件为空：{rel}（请在原图库修复后再合并）",
+            item.id
+        )));
+    }
+    if item.bytes > 0 && bytes.len() as u64 != item.bytes {
+        return Err(CoreError::Corrupt(format!(
+            "图片条目 {} 的主文件损坏或与记录不一致：{rel}（实际 {} 字节，记录 {} 字节）",
+            item.id,
+            bytes.len(),
+            item.bytes
+        )));
+    }
+    if !item.sha256.trim().is_empty() {
+        let actual = sha256_hex(&bytes);
+        if !actual.eq_ignore_ascii_case(item.sha256.trim()) {
+            return Err(CoreError::Corrupt(format!(
+                "图片条目 {} 的主文件损坏或与记录不一致：{rel}（SHA-256 不匹配）",
+                item.id
+            )));
+        }
+    }
+    if !attachments.iter().any(|attachment| attachment.path == rel) {
+        return Err(CoreError::Corrupt(format!(
+            "图片条目 {} 的主文件无法纳入合并附件：{rel}（请检查原图库文件完整性）",
+            item.id
+        )));
+    }
+    Ok(())
+}
+
 fn validate_item_refs(item: &crate::model::ItemJson, dir: &Path, attachments: &[AttachmentRef]) -> Result<()> {
     if item.schema_version > MAX_ITEM_SCHEMA_VERSION {
         return Err(CoreError::Unsupported(format!(
@@ -42,6 +171,9 @@ fn validate_item_refs(item: &crate::model::ItemJson, dir: &Path, attachments: &[
         )));
     }
     validate_item_id(&item.id)?;
+    if item.kind == ItemKind::Image {
+        validate_image_original(item, dir, attachments)?;
+    }
     let attachment_paths: BTreeSet<&str> = attachments.iter().map(|a| a.path.as_str()).collect();
     let mut refs: Vec<String> = Vec::new();
     if let Some(path) = item.cover.as_deref() {
