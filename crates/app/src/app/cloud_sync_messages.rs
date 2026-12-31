@@ -98,6 +98,22 @@ impl AppView {
                     let previous_pending = self.cloud_sync.status.pending_changes;
                     self.cloud_sync.status = status.clone();
                     self.cloud_sync.status_loaded = true;
+                    let blocked_changed = self
+                        .cloud_sync
+                        .profile
+                        .as_mut()
+                        .is_some_and(|profile| {
+                            profile.reconcile_blocked_status(
+                                status.enabled,
+                                status.blocked_changes,
+                                cloud_sync_now_ms(),
+                            )
+                        });
+                    if blocked_changed
+                        && let Some(info) = self.lib.clone().filter(|_| !self.is_fake)
+                    {
+                        save_prefs_for(&info, self.cloud_sync.profile.as_ref());
+                    }
                     if !self.cloud_sync.pending_list_pending
                         && status.pending_changes != previous_pending
                     {

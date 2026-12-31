@@ -286,7 +286,6 @@ impl AppView {
         // 记录用户授权；自动同步意愿保持不变（安全保存只影响重启后能否自动重连）。
         if let Some(current) = self.cloud_sync.profile.as_mut() {
             current.secure_store = true;
-            current.clear_failure();
         }
         save_prefs_for(&info, self.cloud_sync.profile.as_ref());
         self.cloud_sync.credential_generation =

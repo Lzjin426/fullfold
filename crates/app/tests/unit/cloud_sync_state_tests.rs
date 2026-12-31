@@ -166,6 +166,135 @@ fn record_success_clears_error_and_times_and_keeps_last_merge() {
 }
 
 #[test]
+fn blocked_success_persists_until_a_run_with_zero_blocked_clears_it() {
+    let mut prefs = CloudSyncPrefs::default();
+    prefs.record_failure(
+        CloudSyncErrorCategory::Offline,
+        "网络失败",
+        100,
+        Some(200),
+    );
+    let mut blocked = fullfold_core::CloudSyncSummary::default();
+    blocked.pushed_batches = 1;
+    blocked.blocked_changes = 2;
+    blocked.status = fullfold_core::CloudSyncStatus {
+        enabled: true,
+        pending_changes: 3,
+        blocked_changes: 2,
+        ..Default::default()
+    };
+    prefs.record_success(&blocked, 300);
+    assert_eq!(prefs.last_success_at, Some(300));
+    assert_eq!(prefs.last_attempt_at, Some(300));
+    assert_eq!(prefs.last_error, Some(CloudSyncErrorCategory::Blocked));
+    let message = prefs.last_error_message.as_deref().unwrap_or("");
+    assert!(message.contains('2'), "持续错误文案必须带剩余超限条数：{message}");
+    assert_eq!(prefs.last_error_at, Some(300));
+    assert_eq!(prefs.retry_after_until_ms, None, "Blocked 不是限流等待");
+    assert_eq!(prefs.pushed_batches, 1);
+
+    // 状态刷新：Blocked 持续存在时保留并同步条数；其它具体错误不被覆盖。
+    assert!(prefs.reconcile_blocked_status(true, 3, 350));
+    let message = prefs.last_error_message.as_deref().unwrap_or("");
+    assert!(message.contains('3'), "{message}");
+    assert_eq!(prefs.last_error, Some(CloudSyncErrorCategory::Blocked));
+    prefs.record_failure(
+        CloudSyncErrorCategory::SecureStoreFailed,
+        "安全保存失败",
+        360,
+        None,
+    );
+    assert!(!prefs.reconcile_blocked_status(true, 3, 370));
+    assert_eq!(
+        prefs.last_error,
+        Some(CloudSyncErrorCategory::SecureStoreFailed),
+        "状态刷新不覆盖更具体的错误"
+    );
+
+    // 清除安全保存失败后，状态 refresh 可恢复 Blocked；refresh 为 0 清除；运行成功且 blocked==0 也清除。
+    assert!(prefs.clear_secure_store_failure());
+    assert!(prefs.reconcile_blocked_status(true, 2, 380));
+    assert_eq!(prefs.last_error, Some(CloudSyncErrorCategory::Blocked));
+    assert!(prefs.reconcile_blocked_status(true, 0, 390));
+    assert_eq!(prefs.last_error, None);
+    assert_eq!(prefs.last_error_message, None);
+    assert_eq!(prefs.last_error_at, None);
+    assert_eq!(prefs.retry_after_until_ms, None);
+
+    let mut cleared = fullfold_core::CloudSyncSummary::default();
+    cleared.status = fullfold_core::CloudSyncStatus {
+        enabled: true,
+        ..Default::default()
+    };
+    prefs.record_success(&blocked, 400);
+    assert_eq!(prefs.last_error, Some(CloudSyncErrorCategory::Blocked));
+    prefs.record_success(&cleared, 500);
+    assert_eq!(prefs.last_success_at, Some(500));
+    assert_eq!(prefs.last_error, None);
+    assert_eq!(prefs.last_error_message, None);
+    assert_eq!(prefs.last_error_at, None);
+}
+
+#[test]
+fn sync_success_keeps_secure_store_failure_until_save_or_disable_succeeds() {
+    let mut prefs = CloudSyncPrefs::default();
+    prefs.record_failure(
+        CloudSyncErrorCategory::SecureStoreFailed,
+        "系统安全存储不可用 token=secret /Users/alice/lib",
+        100,
+        None,
+    );
+    let mut summary = fullfold_core::CloudSyncSummary::default();
+    summary.pushed_batches = 2;
+    summary.items_created = 1;
+    prefs.record_success(&summary, 300);
+    assert_eq!(prefs.last_success_at, Some(300));
+    assert_eq!(prefs.last_attempt_at, Some(300));
+    assert_eq!(prefs.pushed_batches, 2);
+    assert_eq!(prefs.items_created, 1);
+    assert_eq!(
+        prefs.last_error,
+        Some(CloudSyncErrorCategory::SecureStoreFailed),
+        "普通同步成功不得清除安全保存失败"
+    );
+    assert_eq!(prefs.last_error_at, Some(100));
+    let message = prefs.last_error_message.as_deref().unwrap_or("");
+    assert!(!message.contains("secret"));
+    assert!(!message.contains("/Users/alice"));
+
+    // 重试保存成功：仅清除安全保存分类。
+    assert!(prefs.clear_secure_store_failure());
+    assert_eq!(prefs.last_error, None);
+    assert_eq!(prefs.last_error_message, None);
+    assert_eq!(prefs.last_error_at, None);
+    assert!(!prefs.clear_secure_store_failure());
+
+    // 关闭安全保存成功删除：同样清除该分类，其它错误不受影响。
+    prefs.record_failure(
+        CloudSyncErrorCategory::SecureStoreFailed,
+        "仍无法保存",
+        400,
+        None,
+    );
+    assert!(prefs.clear_secure_store_failure());
+    assert_eq!(prefs.last_error, None);
+    prefs.record_failure(CloudSyncErrorCategory::Offline, "断网", 500, None);
+    assert!(!prefs.clear_secure_store_failure());
+    assert_eq!(prefs.last_error, Some(CloudSyncErrorCategory::Offline));
+
+    let messages = include_str!("../../src/app/cloud_sync_messages.rs");
+    let credentials = include_str!("../../src/app/cloud_sync_credentials.rs");
+    let tasks = include_str!("../../src/app/cloud_sync_credentials_tasks.rs");
+    assert!(messages.contains("reconcile_blocked_status"));
+    assert!(messages.contains("save_prefs_for(&info, self.cloud_sync.profile.as_ref())"));
+    assert!(
+        !credentials.contains("current.clear_failure()"),
+        "发起安全保存请求不能先清除 SecureStoreFailed，必须等写入成功"
+    );
+    assert!(tasks.matches("clear_secure_store_failure()").count() >= 2);
+}
+
+#[test]
 fn error_sanitizer_removes_url_queries_paths_and_secret_values() {
     let raw = "读取 https://alice:secret@dav.example.test/private?token=abc#x 失败 \
         password=hunter2 Authorization: Bearer tok123 /Users/alice/Gallery/item \

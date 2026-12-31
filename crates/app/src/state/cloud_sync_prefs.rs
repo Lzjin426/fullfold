@@ -252,6 +252,16 @@ impl CloudSyncPrefs {
     }
 
     pub fn record_success(&mut self, summary: &CloudSyncSummary, now_ms: i64) {
+        let preserved_secure_failure = (self.last_error
+            == Some(CloudSyncErrorCategory::SecureStoreFailed))
+        .then(|| {
+            (
+                self.last_error_message.clone(),
+                self.last_error_at,
+                self.retry_after_until_ms,
+            )
+        });
+        let blocked = summary.status.blocked_changes.max(summary.blocked_changes);
         self.last_success_at = Some(now_ms);
         self.last_attempt_at = Some(now_ms);
         self.clear_failure();
@@ -262,6 +272,74 @@ impl CloudSyncPrefs {
         self.items_created = summary.items_created;
         self.items_updated = summary.items_updated;
         self.conflicts = summary.conflicts;
+        if blocked > 0 {
+            self.record_blocked(blocked, now_ms, true);
+        } else if let Some((message, error_at, retry_after)) = preserved_secure_failure {
+            // 安全保存失败只能由重新保存成功或关闭安全保存成功清除；
+            // 普通同步成功只更新同步摘要与成功时间，不覆盖该分类。
+            self.last_error = Some(CloudSyncErrorCategory::SecureStoreFailed);
+            self.last_error_message = message;
+            self.last_error_at = error_at;
+            self.retry_after_until_ms = retry_after;
+        }
+    }
+
+    fn record_blocked(&mut self, blocked_changes: usize, now_ms: i64, update_attempt: bool) {
+        self.last_error = Some(CloudSyncErrorCategory::Blocked);
+        self.last_error_message = Some(sanitize_error_message(&format!(
+            "仍有 {blocked_changes} 条超限条目未上传，原件已保留并隔离"
+        )));
+        self.last_error_at = Some(now_ms);
+        self.retry_after_until_ms = None;
+        if update_attempt {
+            self.last_attempt_at = Some(now_ms);
+        }
+    }
+
+    /// 按后端状态刷新持久化的 Blocked 分类（不覆盖其它更具体的错误）。
+    pub fn reconcile_blocked_status(
+        &mut self,
+        enabled: bool,
+        blocked_changes: usize,
+        now_ms: i64,
+    ) -> bool {
+        if !enabled {
+            return false;
+        }
+        if blocked_changes > 0 {
+            match self.last_error {
+                Some(CloudSyncErrorCategory::Blocked) => {
+                    let message = sanitize_error_message(&format!(
+                        "仍有 {blocked_changes} 条超限条目未上传，原件已保留并隔离"
+                    ));
+                    if self.last_error_message.as_deref() == Some(message.as_str()) {
+                        return false;
+                    }
+                    self.record_blocked(blocked_changes, now_ms, false);
+                    true
+                }
+                None => {
+                    self.record_blocked(blocked_changes, now_ms, false);
+                    true
+                }
+                _ => false,
+            }
+        } else if self.last_error == Some(CloudSyncErrorCategory::Blocked) {
+            self.clear_failure();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 安全保存成功或关闭安全保存删除成功后清除 SecureStoreFailed。
+    pub fn clear_secure_store_failure(&mut self) -> bool {
+        if self.last_error == Some(CloudSyncErrorCategory::SecureStoreFailed) {
+            self.clear_failure();
+            true
+        } else {
+            false
+        }
     }
 
     /// 当前限流等待剩余毫秒（未到期返回 `Some(>0)`）。
