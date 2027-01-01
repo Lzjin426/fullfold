@@ -189,23 +189,6 @@ impl AppView {
             self.bg.send(Job::BodyBackfill);
             self.bg.send(Job::PaletteBackfill);
         }
-        // 开发版测试样例：空白开发库自动补种（后台线程，失败静默，完成可关闭通知）。
-        #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
-        {
-            self.dev_samples_state = "";
-            if !self.fake_backend && self.showcase_scene.is_none() {
-                if crate::edition::current().is_dev() {
-                    let ffmpeg =
-                        fullfold_core::dev_samples::find_ffmpeg(&crate::video_extras::engines_dir());
-                    self.dev_samples_state = "seeding";
-                    self.bg.send(bg::Job::SeedDevSamples { ffmpeg });
-                } else {
-                    self.dev_samples_state = "release-identity";
-                }
-            } else {
-                self.dev_samples_state = "disabled";
-            }
-        }
         #[cfg(not(target_family = "wasm"))]
         let show_ext_guide = {
             // 换库后桥已重建：连接状态只能按新库的新桥 + 实际 token 重新判定，

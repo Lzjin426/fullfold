@@ -6,7 +6,7 @@ use gpui_kit::component::input::{Input, InputState};
 use crate::palette::mix;
 
 use super::cloud_sync::*;
-use crate::state::cloud_sync::DEFAULT_CLOUD_PREFIX;
+use crate::state::cloud_sync::{DEFAULT_CLOUD_PREFIX, apply_form_example};
 use super::rows::*;
 use super::*;
 
@@ -203,42 +203,15 @@ impl AppView {
 
     fn cloud_fill_example(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let provider = self.cloud_sync.provider;
-        match provider {
-            CloudSyncProvider::WebDav => {
-                if self.cloud_sync.endpoint.trim().is_empty() {
-                    self.cloud_sync.endpoint = "https://example.com/dav/".to_string();
-                }
-                if self.cloud_sync.username.trim().is_empty() {
-                    self.cloud_sync.username = "example@example.com".to_string();
-                }
-                if self.cloud_sync.secret.is_empty() {
-                    self.cloud_sync.secret = "example-password".to_string();
-                }
-                if self.cloud_sync.prefix.trim().is_empty() {
-                    self.cloud_sync.prefix = DEFAULT_CLOUD_PREFIX.to_string();
-                }
-            }
-            CloudSyncProvider::S3 => {
-                if self.cloud_sync.endpoint.trim().is_empty() {
-                    self.cloud_sync.endpoint = "https://s3.example.com".to_string();
-                }
-                if self.cloud_sync.bucket.trim().is_empty() {
-                    self.cloud_sync.bucket = "example-bucket".to_string();
-                }
-                if self.cloud_sync.region.trim().is_empty() {
-                    self.cloud_sync.region = "example-region".to_string();
-                }
-                if self.cloud_sync.username.trim().is_empty() {
-                    self.cloud_sync.username = "example-key".to_string();
-                }
-                if self.cloud_sync.secret.is_empty() {
-                    self.cloud_sync.secret = "example-secret".to_string();
-                }
-                if self.cloud_sync.prefix.trim().is_empty() {
-                    self.cloud_sync.prefix = DEFAULT_CLOUD_PREFIX.to_string();
-                }
-            }
-        }
+        apply_form_example(
+            provider,
+            &mut self.cloud_sync.endpoint,
+            &mut self.cloud_sync.bucket,
+            &mut self.cloud_sync.region,
+            &mut self.cloud_sync.username,
+            &mut self.cloud_sync.secret,
+            &mut self.cloud_sync.prefix,
+        );
         self.cloud_sync_invalidate_form_checks();
         self.sync_cloud_sync_inputs(window, cx);
         cx.notify();
@@ -299,6 +272,31 @@ impl AppView {
                 .gap(px(4.))
                 .pb(px(10.))
                 .child(cloud_note(s, desc));
+            let fill_id = "set:conn:cloud:fill-example";
+            let fill_enabled = !self.cloud_sync.test.pending
+                && !self.cloud_sync.run.pending
+                && !self.cloud_sync.inspect_pending;
+            body = body.child(
+                h_flex().w_full().justify_end().child(
+                    self.cloud_hover_button(
+                        s,
+                        fill_id,
+                        SettingsButtonKind::Ghost,
+                        ct("填入占位示例"),
+                        fill_enabled,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        if this.cloud_sync.test.pending
+                            || this.cloud_sync.run.pending
+                            || this.cloud_sync.inspect_pending
+                        {
+                            return;
+                        }
+                        this.cloud_fill_example(window, cx);
+                    })),
+                ),
+            );
             match provider {
                 CloudSyncProvider::WebDav => {
                     for (index, (name, url)) in WEBDAV_PRESETS.into_iter().enumerate() {
@@ -465,7 +463,7 @@ impl AppView {
             CloudSyncProvider::WebDav => IconName::Cloud,
             CloudSyncProvider::S3 => IconName::Grid2x2,
         };
-        let mut header = h_flex()
+        let header = h_flex()
             .w_full()
             .items_center()
             .gap(px(11.))
@@ -478,22 +476,6 @@ impl AppView {
                     .child(cloud_heading(s, title))
                     .child(cloud_note(s, subtitle)),
             );
-        if !reconnect {
-            let example_id = "set:conn:cloud:fill-example";
-            header = header.child(
-                self.cloud_hover_button(
-                    s,
-                    example_id,
-                    SettingsButtonKind::Ghost,
-                    ct("填入示例"),
-                    !busy,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.cloud_fill_example(window, cx);
-                })),
-            );
-        }
 
         let mut fields = v_flex().w_full().gap(px(10.));
         match provider {
@@ -523,7 +505,7 @@ impl AppView {
                 .child(cloud_note(
                     s,
                     ctf(
-                        "填写服务地址下的一级目录名。留空时使用 {}。",
+                        "这是云端存这个图库的文件夹名，不是本机图库名，不要求和图库同名；留空默认 {}。同一账号多个图库请填不同目录；已连接后修改它不会搬家。",
                         &[("0", DEFAULT_CLOUD_PREFIX.to_string())],
                     ),
                 ));
@@ -564,7 +546,14 @@ impl AppView {
                     s,
                     ct("对象前缀 · Prefix"),
                     cloud_input_element(s, &inputs.prefix, busy),
-                );
+                )
+                .child(cloud_note(
+                    s,
+                    ctf(
+                        "这是云端存这个图库的路径前缀，不是本机图库名，不要求和图库同名；留空默认 {}。同一账号多个图库请填不同前缀；已连接后修改它不会搬家。",
+                        &[("0", DEFAULT_CLOUD_PREFIX.to_string())],
+                    ),
+                ));
                 fields = fields
                     .child(endpoint)
                     .child(h_flex().w_full().items_start().gap(px(12.)).child(bucket).child(region))

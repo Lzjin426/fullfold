@@ -275,7 +275,7 @@ impl AppView {
             body = body.child(cloud_note(
                 s,
                 ctf(
-                    "云端回收站另有 {} 条，不会计为活跃内容。",
+                    "云端回收站另有 {} 条，不会计入内容。",
                     &[("0", format!("{}", preview.cloud_trashed_items))],
                 ),
             ));

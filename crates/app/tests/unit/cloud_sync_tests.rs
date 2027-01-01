@@ -473,7 +473,7 @@ fn cloud_sync_ui_contract_covers_library_merge_connected_and_errors() {
         "系统安全保存",
         "自动同步",
         "允许系统保存凭据，重启后可自动重连。",
-        "应用运行且电脑唤醒时，每 2 分钟检查当前图库。",
+        "本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新。",
         "0 条待上传",
         "cloud_sync_request_pending",
         "cloud_scope_block",
@@ -551,9 +551,10 @@ fn cloud_sync_ui_contract_covers_library_merge_connected_and_errors() {
         status,
         conflicts,
     ] {
+        let source_without_required_label = source.replace("填入占位示例", "");
         for forbidden in ["可选上传", "提案框", "占位", "待定"] {
             assert!(
-                !source.contains(forbidden),
+                !source_without_required_label.contains(forbidden),
                 "界面不得出现未决/提案文案：{forbidden}"
             );
         }
@@ -595,14 +596,14 @@ fn connection_summary_is_shared_and_sync_mode_copy_is_preserved() {
     let library = include_str!("../../src/ui/settings/cloud_sync_library.rs");
     assert!(library.contains("CloudConnectionStatus::MergeReady"));
     assert!(library.contains("允许系统在本机保存凭据，重启后仍能自动连接。"));
-    assert!(library.contains("应用运行、电脑唤醒时，每 2 分钟检查当前图库的更新。"));
+    assert!(library.contains("本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新。"));
     assert!(!library.contains("记住密码"));
     let onboarding = include_str!("../../src/ui/settings/cloud_sync_onboarding.rs");
     assert!(onboarding.matches("cloud_local_library_block").count() >= 2);
     let choose = include_str!("../../src/ui/settings/cloud_sync_choose.rs");
     assert!(choose.contains("cloud_local_library_block"));
-    assert!(choose.contains("本机图库：『{}』（活跃 {} 条）"));
-    assert!(crate::i18n::has_key("本机图库：『{}』（活跃 {} 条）"));
+    assert!(choose.contains("本机图库：『{}』（{} 条内容）"));
+    assert!(crate::i18n::has_key("本机图库：『{}』（{} 条内容）"));
     assert!(crate::i18n::has_key("云同步只作用于当前打开的本机图库；需同步其他图库时，请先在应用左下角切换本机图库，再进入云同步。"));
 }
 
@@ -1052,4 +1053,354 @@ fn cloud_progress_is_wired_into_manual_auto_and_all_pending_pages() {
     assert!(runner.contains("WaitingForRateLimit { delay }"));
     assert!(auto.contains("auto: true"));
     assert!(auto.contains("ProgressThrottle"));
+}
+
+
+#[test]
+fn app_mount_and_library_switch_never_auto_seed_dev_samples() {
+    let library = include_str!("../../src/app/library.rs");
+    for forbidden in ["SeedDevSamples", "dev_samples", "dev-samples"] {
+        assert!(
+            !library.contains(forbidden),
+            "库挂载/切库路径不得引用自动样例种子：{forbidden}"
+        );
+    }
+    for (name, source) in [
+        ("bg protocol", include_str!("../../src/bg/protocol.rs")),
+        ("bg protocol msgs", include_str!("../../src/bg/protocol_msgs.rs")),
+        ("bg library ops", include_str!("../../src/bg/library_ops.rs")),
+        ("bg mod", include_str!("../../src/bg/mod.rs")),
+        ("bg web ops", include_str!("../../src/bg/web_ops.rs")),
+        ("bg cloud triggers", include_str!("../../src/bg/cloud_sync_triggers.rs")),
+        ("app messages library", include_str!("../../src/app/messages_library.rs")),
+        ("app startup", include_str!("../../src/app/startup.rs")),
+        ("app lib", include_str!("../../src/lib.rs")),
+        ("devtools state", include_str!("../../src/devtools/state.rs")),
+    ] {
+        for forbidden in ["SeedDevSamples", "DevSamples", "dev_samples_state", "dev_samples_seed"] {
+            assert!(
+                !source.contains(forbidden),
+                "{name} 仍残留自动样例种子管道：{forbidden}"
+            );
+        }
+    }
+    // core API 与 CLI 显式命令保留。
+    let core_api = include_str!("../../../core/src/api.rs");
+    assert!(core_api.contains("fn dev_samples_seed("));
+    let cli = include_str!("../../../cli/src/dev_samples_command.rs");
+    assert!(cli.contains("dev-samples"));
+    assert!(cli.contains("dev_samples_seed"));
+
+    // 真实后台打开空库：保持 0 条且不生成样例清单。
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("empty-library");
+    let bg = crate::bg::Bg::start();
+    bg.send(crate::bg::Job::Open { path: root.clone() });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let info = loop {
+        match bg.rx.try_recv() {
+            Ok(crate::bg::Msg::Opened(Ok(info))) => break info,
+            Ok(crate::bg::Msg::Opened(Err(error))) => panic!("打开空库失败：{error}"),
+            Ok(_) => {}
+            Err(_) => {
+                assert!(std::time::Instant::now() < deadline, "打开空库超时");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    };
+    let backend = bg.shared_backend.lock().unwrap().clone().expect("已打开后端");
+    assert_eq!(backend.counts().unwrap().all, 0);
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert_eq!(backend.counts().unwrap().all, 0, "挂载后不得自动补种样例");
+    assert!(!fullfold_core::meta_dir(&info.root).join("dev-samples.json").exists());
+}
+
+#[test]
+fn library_exists_zero_item_directory_disables_create_and_keeps_existing_guard() {
+    use crate::state::cloud_sync::cloud_library_choice_availability;
+    use fullfold_core::{CloudSyncDirectoryState, CloudSyncTargetInspection};
+
+    let inspection = CloudSyncTargetInspection {
+        directory: CloudSyncDirectoryState::LibraryExists,
+        library_id: Some("remote_lib".into()),
+        active_items: Some(0),
+        trashed_items: Some(0),
+    };
+    let availability = cloud_library_choice_availability(inspection.directory);
+    assert!(availability.join, "既有云库只允许加入/合并");
+    assert!(!availability.create, "即使 0 条也是既有云库，不能覆盖新建");
+    for state in [CloudSyncDirectoryState::Missing, CloudSyncDirectoryState::Empty] {
+        let a = cloud_library_choice_availability(state);
+        assert!(a.create && !a.join);
+    }
+    let occupied = cloud_library_choice_availability(CloudSyncDirectoryState::Occupied);
+    assert!(!occupied.create && !occupied.join);
+
+    let choose = include_str!("../../src/ui/settings/cloud_sync_choose.rs");
+    assert!(choose.contains("cloud_library_choice_availability(directory)"));
+    assert!(choose.contains("let join_enabled = availability.join && !options_disabled;"));
+    assert!(choose.contains("let create_enabled = availability.create && !options_disabled;"));
+    assert!(choose.contains("directory_allows_create(inspection.directory)"));
+    assert!(choose.contains("directory_allows_join(inspection.directory)"));
+    assert!(choose.contains("if confirm_create && create_enabled"));
+    for key in [
+        "此目录已有云端图库（当前 0 条），也是既有云库，不能覆盖新建；可加入已有云端图库（可合并或单独下载）。要新建请返回上一步更换同步目录/前缀。",
+        "此目录已有云端图库，不能覆盖新建；可加入已有云端图库（可合并或单独下载），原图库保留。要新建请返回上一步更换同步目录/前缀。",
+        "当前目录已有云端图库（即使 0 条也是既有云库），不能覆盖新建；请返回上一步更换同步目录/前缀。",
+        "当前目录或对象前缀被其他文件占用，不能新建；请返回上一步更换同步目录/前缀。",
+    ] {
+        assert!(crate::i18n::has_key(key), "缺少词典：{key}");
+    }
+    let flow = include_str!("../../src/app/cloud_sync_flow_actions.rs");
+    assert!(flow.contains("if directory_allows_create(inspection.directory)"));
+    assert!(flow.contains("当前目录已有云端图库（即使 0 条也是既有云库），不能覆盖新建；请返回上一步更换同步目录/前缀。"));
+}
+
+#[test]
+fn join_nonempty_library_error_maps_to_friendly_choice_without_masking_real_errors() {
+    use crate::state::cloud_sync::{
+        CloudSyncPage, JOIN_NONEMPTY_LIBRARY_GUIDANCE, join_nonempty_library_guidance,
+        join_nonempty_library_page,
+    };
+
+    assert_eq!(
+        join_nonempty_library_guidance("只有空图库可以加入已有远端图库"),
+        Some(JOIN_NONEMPTY_LIBRARY_GUIDANCE)
+    );
+    assert_eq!(
+        join_nonempty_library_guidance("不支持：只有空图库可以加入已有远端图库"),
+        Some(JOIN_NONEMPTY_LIBRARY_GUIDANCE)
+    );
+    for real in [
+        "远端协议版本过高：3",
+        "网络请求超时",
+        "只有空图库可以加入已有远端图库（附带其他上下文）",
+    ] {
+        assert_eq!(
+            join_nonempty_library_guidance(real),
+            None,
+            "不得掩盖真正错误：{real}"
+        );
+    }
+    assert_eq!(
+        JOIN_NONEMPTY_LIBRARY_GUIDANCE,
+        "本机已有内容，请选择合并或另建空图库下载"
+    );
+    assert!(crate::i18n::has_key(JOIN_NONEMPTY_LIBRARY_GUIDANCE));
+    assert_eq!(join_nonempty_library_page(true), CloudSyncPage::LocalChoice);
+    assert_eq!(join_nonempty_library_page(false), CloudSyncPage::Form);
+
+    let messages = include_str!("../../src/app/cloud_sync_messages.rs");
+    assert!(messages.contains("join_nonempty_library_guidance(&sanitized_error)"));
+    assert!(messages.contains("join_nonempty_library_page(join_context_ok)"));
+    assert!(messages.contains("self.cloud_sync.merge_error = Some(message.clone());"));
+    assert!(messages.contains("self.cloud_sync_request_local_summary(cx);"));
+}
+
+#[test]
+fn placeholder_example_fills_only_empty_fields_without_seed_or_library_writes() {
+    use crate::state::cloud_sync::apply_form_example;
+    use fullfold_core::CloudSyncProvider;
+
+    let mut endpoint = String::new();
+    let mut bucket = "keep-bucket".into();
+    let mut region = "keep-region".into();
+    let mut username = String::new();
+    let mut secret = "typed-secret".into();
+    let mut prefix = String::new();
+    apply_form_example(
+        CloudSyncProvider::WebDav,
+        &mut endpoint,
+        &mut bucket,
+        &mut region,
+        &mut username,
+        &mut secret,
+        &mut prefix,
+    );
+    assert_eq!(endpoint, "https://example.com/dav/");
+    assert_eq!(username, "example@example.com");
+    assert_eq!(secret, "typed-secret", "已有密码不得被覆盖");
+    assert_eq!(prefix, "Fullfold");
+    assert_eq!(bucket, "keep-bucket");
+    assert_eq!(region, "keep-region");
+
+    let mut endpoint = "https://s3.example.test".into();
+    let mut bucket = String::new();
+    let mut region = String::new();
+    let mut username = String::new();
+    let mut secret = String::new();
+    let mut prefix = "Team".into();
+    apply_form_example(
+        CloudSyncProvider::S3,
+        &mut endpoint,
+        &mut bucket,
+        &mut region,
+        &mut username,
+        &mut secret,
+        &mut prefix,
+    );
+    assert_eq!(endpoint, "https://s3.example.test", "已有地址不得被覆盖");
+    assert_eq!(bucket, "example-bucket");
+    assert_eq!(region, "example-region");
+    assert_eq!(username, "example-key");
+    assert_eq!(secret, "example-secret");
+    assert_eq!(prefix, "Team", "已有前缀不得被覆盖");
+
+    let onboarding = include_str!("../../src/ui/settings/cloud_sync_onboarding.rs");
+    let fill = onboarding
+        .split_once("fn cloud_fill_example")
+        .expect("填入占位示例实现")
+        .1
+        .split_once("fn cloud_presets_block")
+        .expect("实现边界")
+        .0;
+    assert!(fill.contains("apply_form_example("));
+    for forbidden in [
+        "SeedDevSamples",
+        "dev_samples",
+        "dev-samples",
+        "cloud_sync_start_run",
+        "cloud_sync_test_connection",
+        "save_prefs_for",
+        "Job::CloudSync",
+    ] {
+        assert!(
+            !fill.contains(forbidden),
+            "填入占位示例不得触发连接/种子/写库：{forbidden}"
+        );
+    }
+    let form = onboarding
+        .split_once("pub(super) fn render_cloud_form")
+        .expect("连接表单")
+        .1;
+    let header = form
+        .split_once("let header = h_flex()")
+        .expect("表单标题")
+        .1
+        .split_once("let mut fields =")
+        .expect("表单字段")
+        .0;
+    assert!(!header.contains("fill-example"), "填示例按钮不得留在主流程标题栏");
+    let presets = onboarding
+        .split_once("fn cloud_presets_block")
+        .expect("常见服务填法")
+        .1;
+    assert!(presets.contains("ct(\"填入占位示例\")"));
+    assert!(crate::i18n::has_key("填入占位示例"));
+    assert!(!crate::i18n::has_key("填入示例"));
+}
+
+#[test]
+fn cloud_ui_uses_plain_item_counts_and_explains_sync_directory_semantics() {
+    for (name, source) in [
+        ("cloud_sync", include_str!("../../src/ui/settings/cloud_sync.rs")),
+        ("choose", include_str!("../../src/ui/settings/cloud_sync_choose.rs")),
+        ("library", include_str!("../../src/ui/settings/cloud_sync_library.rs")),
+        ("merge", include_str!("../../src/ui/settings/cloud_sync_merge.rs")),
+        ("connected", include_str!("../../src/ui/settings/cloud_sync_connected.rs")),
+        ("onboarding", include_str!("../../src/ui/settings/cloud_sync_onboarding.rs")),
+        ("summary", include_str!("../../src/ui/settings/cloud_sync_summary.rs")),
+    ] {
+        assert!(!source.contains("\"活跃"), "{name} 不得再把内部「活跃」词展示给用户");
+        assert!(!source.contains("条活跃内容"), "{name} 仍含「条活跃内容」");
+    }
+    let key = "本机图库：『{}』（{} 条内容）";
+    assert!(crate::i18n::has_key(key));
+    assert!(!crate::i18n::has_key("本机图库：『{}』（活跃 {} 条）"));
+    assert!(!crate::i18n::has_key("本机「{}」已有 {} 条活跃内容{}。可合并或单独下载，原图库保留。"));
+    assert!(!crate::i18n::has_key("云端图库有 {} 条{}。本机「{}」有 {} 条活跃内容，回收站 {} 条留在原库。"));
+    let choose = include_str!("../../src/ui/settings/cloud_sync_choose.rs");
+    assert!(choose.contains("本机「{}」已有 {} 条内容{}"));
+    let library = include_str!("../../src/ui/settings/cloud_sync_library.rs");
+    assert!(library.contains("本机「{}」有 {} 条内容"));
+    let merge = include_str!("../../src/ui/settings/cloud_sync_merge.rs");
+    assert!(merge.contains("不会计入内容"));
+    for source in [
+        include_str!("../../src/ui/settings/cloud_sync_onboarding.rs"),
+        include_str!("../../src/ui/settings/cloud_sync_summary.rs"),
+    ] {
+        assert!(source.contains("不是本机图库名"));
+        assert!(source.contains("不要求和图库同名"));
+        assert!(source.contains("已连接后修改它不会搬家"));
+    }
+    for key in [
+        "这是云端存这个图库的文件夹名，不是本机图库名，不要求和图库同名；留空默认 {}。同一账号多个图库请填不同目录；已连接后修改它不会搬家。",
+        "这是云端存这个图库的路径前缀，不是本机图库名，不要求和图库同名；留空默认 {}。同一账号多个图库请填不同前缀；已连接后修改它不会搬家。",
+        "这里的「同步目录 / 对象前缀」是云端存这个图库的文件夹/路径，不是本机图库名，不要求和图库同名；同一账号多个图库使用不同目录/前缀；已连接后修改它不会搬家。",
+    ] {
+        assert!(crate::i18n::has_key(key), "缺少词典：{key}");
+    }
+}
+
+#[test]
+fn auto_sync_toggle_and_copy_match_real_behavior() {
+    use crate::state::cloud_sync::{auto_toggle_triggers_sync, cloud_idle_status_key};
+
+    assert!(auto_toggle_triggers_sync(true, true));
+    assert!(!auto_toggle_triggers_sync(true, false));
+    assert!(!auto_toggle_triggers_sync(false, true));
+    assert!(!auto_toggle_triggers_sync(false, false));
+
+    let actions = include_str!("../../src/app/cloud_sync_actions.rs");
+    let toggle = actions
+        .split_once("pub(crate) fn cloud_sync_toggle_auto")
+        .expect("自动同步开关")
+        .1
+        .split_once("pub(crate) fn cloud_sync_push_session")
+        .expect("推送会话")
+        .0;
+    assert!(toggle.contains("let trigger = auto_toggle_triggers_sync(next, active);"));
+    assert!(toggle.contains("self.cloud_sync_push_session(trigger, cx);"));
+    assert!(!toggle.contains("self.cloud_sync_push_session(false, cx);"));
+    assert!(toggle.contains(
+        "已开启自动同步：本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新"
+    ));
+
+    let auto_idle = "自动同步已开启：本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新";
+    assert_eq!(cloud_idle_status_key(true, true, true), auto_idle);
+    assert_eq!(cloud_idle_status_key(true, true, false), auto_idle);
+    assert_eq!(cloud_idle_status_key(false, true, true), "本机已收齐云端更新。");
+    assert_eq!(cloud_idle_status_key(false, true, false), "当前图库没有待上传的内容。");
+    assert_eq!(cloud_idle_status_key(true, false, true), "本机已收齐云端更新。");
+
+    let status = include_str!("../../src/ui/settings/cloud_sync_status.rs");
+    assert!(status.contains("cloud_idle_status_key("));
+    assert!(status.contains("label: ct(\"立即同步\")"));
+    assert!(status.contains("action: Some(CloudStatusAction::SyncNow)"));
+    assert!(status.contains(
+        "自动同步已开启；离线期间会保留改动并按有界重试自动续传，回到应用时立即核对。"
+    ));
+    assert!(!status.contains("联网后会续传"));
+
+    let accurate = "本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新。";
+    let connected = include_str!("../../src/ui/settings/cloud_sync_connected.rs");
+    let library = include_str!("../../src/ui/settings/cloud_sync_library.rs");
+    assert!(connected.contains(accurate));
+    assert!(library.contains(accurate));
+    let dict = include_str!("../../src/i18n/dict_cloud.rs");
+    for key in [
+        accurate,
+        auto_idle,
+        "已开启自动同步：本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新",
+        "自动同步已开启；离线期间会保留改动并按有界重试自动续传，回到应用时立即核对。",
+    ] {
+        assert!(crate::i18n::has_key(key), "缺少词典：{key}");
+    }
+    for stale in [
+        "已开启自动同步：运行期间每两分钟轻查云端",
+        "应用运行且电脑唤醒时，每 2 分钟检查当前图库。",
+        "应用运行、电脑唤醒时，每 2 分钟检查当前图库的更新。",
+        "自动同步已开启，联网后会续传。",
+        "需先允许系统安全保存凭据。开启后合并本机改动，启动或切回时检查，运行期间每两分钟轻查云端；断线有界重试。",
+        "开启后合并本机改动，启动或切回时检查，运行期间每两分钟轻查云端；断线有界重试。",
+    ] {
+        assert!(!crate::i18n::has_key(stale), "旧误导文案仍在词典：{stale}");
+        assert!(!dict.contains(stale), "旧误导文案仍在词典源码：{stale}");
+        assert!(
+            !actions.contains(stale)
+                && !connected.contains(stale)
+                && !library.contains(stale)
+                && !status.contains(stale)
+        );
+    }
 }

@@ -21,16 +21,6 @@ impl Worker {
                     let _ = self.tx.send(Msg::Opened(Err(err(e))));
                 }
             },
-            #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
-            Job::SeedDevSamples { ffmpeg } => {
-                let result = match &self.backend {
-                    Some(backend) => backend
-                        .dev_samples_seed(ffmpeg.as_deref())
-                        .map_err(err),
-                    None => Err(crate::i18n::t("尚未打开储存库").into()),
-                };
-                let _ = self.tx.send(Msg::DevSamples(result));
-            }
             Job::SetFake => {
                 #[cfg(not(target_family = "wasm"))]
                 let fake: SharedBackend = Arc::new(FakeBackend::new_seeded(10_000));

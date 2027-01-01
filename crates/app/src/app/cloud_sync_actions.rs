@@ -1,8 +1,8 @@
 //! 设置 → 云同步：界面动作、会话配置与回到原窗口刷新。
 
 use crate::state::cloud_sync::{
-    CloudSyncPage, CloudSyncRunUi, library_pref_key, load_prefs_for, save_prefs_for,
-    sanitize_error_message,
+    CloudSyncPage, CloudSyncRunUi, auto_toggle_triggers_sync, library_pref_key, load_prefs_for,
+    save_prefs_for, sanitize_error_message,
 };
 use crate::ui::settings_modal::SettingsTab;
 use crate::*;
@@ -398,8 +398,9 @@ impl AppView {
             save_prefs_for(&info, self.cloud_sync.profile.as_ref());
         }
         let active = self.cloud_sync.active_target.is_some();
-        // 只切自动同步意愿：不因开启/关闭改写安全保存，也不直接发网络请求。
-        self.cloud_sync_push_session(false, cx);
+        // 只切自动同步意愿：不因开启/关闭改写安全保存；开启且连接活跃时由后台立即触发一轮同步，关闭不触发。
+        let trigger = auto_toggle_triggers_sync(next, active);
+        self.cloud_sync_push_session(trigger, cx);
         if !next && self.cloud_sync.run.auto {
             let last_summary = self.cloud_sync.run.last_summary.take();
             self.cloud_sync.run = CloudSyncRunUi {
@@ -414,7 +415,7 @@ impl AppView {
         }
         let notice = if next {
             if active {
-                crate::i18n::t("已开启自动同步：运行期间每两分钟轻查云端")
+                crate::i18n::t("已开启自动同步：本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新")
             } else {
                 crate::i18n::t("已保存自动同步意愿；重新输入凭据连接后将恢复并触发一次同步")
             }

@@ -806,3 +806,157 @@ fn auto_sync_emits_real_progress_events_through_the_ui_channel() {
         Some(&fullfold_core::CloudSyncProgress::CheckingStatus)
     );
 }
+
+
+#[test]
+fn new_empty_library_after_no_merge_reaches_join_and_non_empty_error_is_friendly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+
+    // 第一台电脑的远端图库（1 条内容）。
+    let sender = Fullfold::open_with_sync_install_id(tmp.path().join("sender"), "install-sender")
+        .unwrap();
+    sender
+        .import(
+            vec![fullfold_core::ImportSource::Bytes {
+                bytes: png_bytes(),
+                filename: "photo.png".to_string(),
+            }],
+            &mut |_| {},
+        )
+        .unwrap();
+    sender
+        .cloud_sync_run(&target, CloudSyncAction::Create, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    let remote_library_id = sender.info().id;
+
+    // 本机已有内容的原图库：对应「不合并，另建空图库」前的非空库。
+    let nonempty =
+        Fullfold::open_with_sync_install_id(tmp.path().join("nonempty"), "install-nonempty")
+            .unwrap();
+    nonempty
+        .import(
+            vec![fullfold_core::ImportSource::Bytes {
+                bytes: png_bytes(),
+                filename: "local.png".to_string(),
+            }],
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(nonempty.cloud_sync_local_summary().unwrap().active_items, 1);
+
+    // 另建的新空库保持 0 条、无样例清单，并能直接走到 Join 成功下载远端内容。
+    let new_root = tmp.path().join("new_empty");
+    let empty = Fullfold::open_with_sync_install_id(new_root.clone(), "install-new-empty").unwrap();
+    assert_eq!(empty.counts().unwrap().all, 0);
+    assert!(!fullfold_core::meta_dir(&new_root).join("dev-samples.json").exists());
+    let empty_backend: SharedBackend = Arc::new(empty);
+    let stamp = backend_library_stamp(&empty_backend);
+    let (sink, rx, _wake_rx) = test_sink();
+    let runtime = CloudSyncRuntime::new(sink);
+    runtime.set_backend(Some(empty_backend.clone()));
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::Run {
+                request_id: 41,
+                library_stamp: stamp,
+                action: CloudSyncAction::Join,
+                target: target.clone(),
+            }))
+            .is_ok()
+    );
+    let (_, _, _, result) = wait_run_done(&rx, Duration::from_secs(3)).expect("空库应能成功加入");
+    let summary = result.unwrap();
+    assert_eq!(
+        summary.status.library_id.as_deref(),
+        Some(remote_library_id.as_str())
+    );
+    assert_eq!(empty_backend.counts().unwrap().all, 1, "应拉取云端 1 条内容");
+    assert!(
+        !fullfold_core::meta_dir(&new_root).join("dev-samples.json").exists(),
+        "加入流程不得生成样例清单"
+    );
+    runtime.wait_shutdown();
+
+    // 非空图库直接 Join 仍由 core 安全拒绝，并精确映射到友好引导而非内部限制红字。
+    let error = nonempty
+        .cloud_sync_run(&target, CloudSyncAction::Join, &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err();
+    assert_eq!(error.to_string(), "不支持：只有空图库可以加入已有远端图库");
+    assert_eq!(nonempty.counts().unwrap().all, 1, "拒绝时不得写坏本机图库");
+    assert_eq!(
+        crate::state::cloud_sync::join_nonempty_library_guidance(&error.to_string()),
+        Some(crate::state::cloud_sync::JOIN_NONEMPTY_LIBRARY_GUIDANCE)
+    );
+}
+
+#[test]
+fn auto_sync_trigger_runs_immediately_and_disable_does_not_trigger() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib =
+        Fullfold::open_with_sync_install_id(tmp.path().join("lib"), "install-trigger").unwrap();
+    let backend: SharedBackend = Arc::new(lib);
+    let stamp = backend_library_stamp(&backend);
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+    backend
+        .cloud_sync_run(
+            &target,
+            CloudSyncAction::Create,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+
+    let (sink, rx, _wake_rx) = test_sink();
+    let runtime = CloudSyncRuntime::new(sink);
+    runtime.set_backend(Some(backend));
+    // 开启但无 trigger：不应用本地变更/前台事件，不应立即同步（要等后台 Probe）。
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::UpdateSession {
+                library_stamp: stamp.clone(),
+                target: Some(target.clone()),
+                auto_sync: true,
+                trigger: false,
+            }))
+            .is_ok()
+    );
+    assert!(
+        no_extra_run_done(&rx, Duration::from_millis(150)),
+        "trigger=false 不应立即同步"
+    );
+
+    // 开启自动同步（trigger=true）：立即触发一轮自动同步，不等 Probe。
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::UpdateSession {
+                library_stamp: stamp.clone(),
+                target: Some(target),
+                auto_sync: true,
+                trigger: true,
+            }))
+            .is_ok()
+    );
+    let (_, auto, _, result) =
+        wait_run_done(&rx, Duration::from_secs(2)).expect("trigger=true 应立即同步");
+    assert!(auto && result.is_ok());
+
+    // 关闭自动同步即使带 trigger 也不联网。
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::UpdateSession {
+                library_stamp: stamp,
+                target: None,
+                auto_sync: false,
+                trigger: true,
+            }))
+            .is_ok()
+    );
+    assert!(
+        no_extra_run_done(&rx, Duration::from_millis(150)),
+        "关闭自动同步不得触发同步"
+    );
+    runtime.wait_shutdown();
+}

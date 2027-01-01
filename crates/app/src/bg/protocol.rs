@@ -244,9 +244,6 @@ pub enum Job {
     },
     /// 文章卡临时元数据：读 item.json 并定位条目目录（封面绝对路径随结果返回）。
     ArticleMeta(ItemId),
-    /// 开发版测试样例：库挂载后后台补种（仅开发版构建编入）。
-    #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
-    SeedDevSamples { ffmpeg: Option<PathBuf> },
     /// 阅读页正文：`files/content.md` 的 Markdown 原文。
     ArticleDoc(ItemId),
     #[doc = "三栏剪藏阅读器一次性加载完整条目、目录、正文与本地快照路径。"] ArticleFull(ItemId), #[doc(hidden)] ArticleFullRequest { id: ItemId, generation: u64 },

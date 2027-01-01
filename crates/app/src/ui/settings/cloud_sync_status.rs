@@ -1,7 +1,7 @@
 //! 设置 → 云同步：已连接 Dashboard 的状态机与待上传清单展开面板。
 
 use fullfold_core::{CloudSyncPendingKind, CloudSyncPendingState};
-use crate::state::cloud_sync::{CloudSyncErrorCategory, CloudSyncPrefs};
+use crate::state::cloud_sync::{CloudSyncErrorCategory, CloudSyncPrefs, cloud_idle_status_key};
 
 use super::cloud_sync::*;
 use super::rows::*;
@@ -259,7 +259,7 @@ impl AppView {
                 }
                 CloudSyncErrorCategory::Offline => {
                     let tail = if profile.auto_sync && active {
-                        ct("自动同步已开启，联网后会续传。")
+                        ct("自动同步已开启；离线期间会保留改动并按有界重试自动续传，回到应用时立即核对。")
                     } else {
                         ct("联网后请手动重试。")
                     };
@@ -383,11 +383,11 @@ impl AppView {
         CloudStatusView {
             tone: CloudStatusTone::Ok,
             title: ct("已同步"),
-            desc: if profile.last_success_at.is_some() {
-                ct("本机已收齐云端更新。")
-            } else {
-                ct("当前图库没有待上传的内容。")
-            },
+            desc: ct(cloud_idle_status_key(
+                profile.auto_sync,
+                active,
+                profile.last_success_at.is_some(),
+            )),
             button: Some(CloudStatusButton {
                 label: ct("立即同步"),
                 kind: SettingsButtonKind::Secondary,

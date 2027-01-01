@@ -3,8 +3,8 @@
 use super::{cloud_sync_now_ms, cloud_sync_sanitize_error};
 use crate::state::cloud_sync::{
     CloudSyncErrorCategory, CloudSyncMergeOutcome, CloudSyncPage, CloudSyncPrefs,
-    directory_allows_create, directory_allows_join, library_pref_key, save_prefs_for,
-    sanitize_error_message,
+    directory_allows_create, directory_allows_join, join_nonempty_library_guidance,
+    join_nonempty_library_page, library_pref_key, save_prefs_for, sanitize_error_message,
 };
 use crate::ui::settings_modal::SettingsTab;
 use crate::*;
@@ -650,9 +650,16 @@ impl AppView {
             .or(self.cloud_sync.active_target.as_ref())
             .or(self.cloud_sync.inspected_target.as_ref());
         let sanitized_error = cloud_sync_sanitize_error(&error, sanitize_target);
+        let join_guidance = (action == CloudSyncAction::Join)
+            .then(|| join_nonempty_library_guidance(&sanitized_error))
+            .flatten();
+        let mapped_error = join_guidance
+            .map(crate::i18n::t)
+            .map(str::to_string)
+            .unwrap_or_else(|| sanitized_error.clone());
         self.cloud_sync_record_failure_for_target(
             category,
-            &sanitized_error,
+            &mapped_error,
             now,
             retry_until,
             run_target.as_ref(),
@@ -686,7 +693,7 @@ impl AppView {
                 )
             )
         } else {
-            sanitized_error.clone()
+            mapped_error
         };
         self.cloud_sync.run.error = Some(message.clone());
         let fresh_attempt = matches!(action, CloudSyncAction::Create | CloudSyncAction::Join)
@@ -712,11 +719,20 @@ impl AppView {
                     .is_some_and(|inspection| directory_allows_join(inspection.directory));
             self.cloud_sync.confirm_join = false;
             self.cloud_sync.inspect_error = Some(message.clone());
-            self.cloud_sync.page = if join_context_ok {
-                CloudSyncPage::ChooseLibrary
+            if join_guidance.is_some() {
+                let page = join_nonempty_library_page(join_context_ok);
+                if page == CloudSyncPage::LocalChoice {
+                    self.cloud_sync.merge_error = Some(message.clone());
+                    self.cloud_sync_request_local_summary(cx);
+                }
+                self.cloud_sync.page = page;
             } else {
-                CloudSyncPage::Form
-            };
+                self.cloud_sync.page = if join_context_ok {
+                    CloudSyncPage::ChooseLibrary
+                } else {
+                    CloudSyncPage::Form
+                };
+            }
         } else if reconnecting && !auto {
             self.cloud_sync.page = CloudSyncPage::Form;
         } else {

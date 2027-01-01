@@ -591,7 +591,7 @@ impl AppView {
                     .child(cloud_strong(
                         s,
                         ctf(
-                            "本机图库：『{}』（活跃 {} 条）",
+                            "本机图库：『{}』（{} 条内容）",
                             &[("0", lib_name), ("1", format!("{active}"))],
                         ),
                     )),

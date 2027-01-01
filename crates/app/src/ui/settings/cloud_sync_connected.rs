@@ -488,7 +488,7 @@ impl AppView {
             s,
             "set:conn:cloud:auto",
             ct("自动同步"),
-            Some(ct("应用运行且电脑唤醒时，每 2 分钟检查当前图库。")),
+            Some(ct("本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新。")),
             h_flex()
                 .items_center()
                 .gap(px(8.))

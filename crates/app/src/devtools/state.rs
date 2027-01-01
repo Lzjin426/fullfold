@@ -152,7 +152,6 @@ pub(super) fn write_state_at(path: &Path, app: &AppView, phase: &str, opened_fal
         "cloud_conflict_body_text": app.cloud_sync.conflict_body.text.clone(),
         "settings_language_open": app.window_controls.settings_language_open,
         "language": app.settings.language,
-        "dev_samples": app.dev_samples_state,
         "reader_line_height": app.settings.reader_line_height,
         "reader_width": app.settings.reader_width,
         "total": app.collection.total,

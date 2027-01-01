@@ -183,9 +183,6 @@ pub enum Msg {
         image_bytes: Option<(Vec<u8>, String)>,
         error: Option<String>,
     },
-    /// 开发版测试样例种子结果（仅开发版构建编入）。
-    #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
-    DevSamples(std::result::Result<fullfold_core::dev_samples::DevSeedOutcome, String>),
     /// (完整条目, 条目目录)
     ArticleMeta {
         id: ItemId,

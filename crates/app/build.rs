@@ -36,7 +36,7 @@ fn main() {
         if dev { "1" } else { "0" }
     );
     if dev {
-        // 开发版编译期开关：测试样例种子与 dev-samples 入口只存在于开发版构建。
+        // 开发版编译期开关：开发版专属界面与入口只存在于开发版构建。
         println!("cargo:rustc-cfg=fullfold_dev_edition");
     }
 

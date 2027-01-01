@@ -467,8 +467,6 @@ impl AppView { pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) ->
             apple_live_view: platform::apple_photos::AppleLivePhotoView::new(),
             boot: Instant::now(),
             ready_logged: false,
-            #[cfg(any(all(fullfold_dev_edition, not(target_family = "wasm")), feature = "devtools"))]
-            dev_samples_state: "",
         }; if let Some(clip_id) = crate::app::reader_popout_ops::take_pending_popout_clip() { app.setup_reader_popout(window, cx, clip_id, subs); return app; }
         #[cfg(not(target_family = "wasm"))]
         crash_report::mark_running(&logging::log_dir());

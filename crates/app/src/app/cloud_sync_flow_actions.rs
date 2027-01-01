@@ -304,7 +304,7 @@ impl AppView {
             self.cloud_sync.confirm_create = false;
             self.cloud_sync.inspect_error = Some(match inspection.directory {
                 CloudSyncDirectoryState::LibraryExists => crate::i18n::t(
-                    "当前目录已有云端图库，请更换独立目录；不会覆盖已有图库",
+                    "当前目录已有云端图库（即使 0 条也是既有云库），不能覆盖新建；请返回上一步更换同步目录/前缀。",
                 ),
                 CloudSyncDirectoryState::Occupied => crate::i18n::t(
                     "目录或对象前缀已有文件占用，请更换独立目录",

@@ -103,7 +103,7 @@ python tools/harness/fixtures.py --self-test
 ## 真机运行前提与隔离
 
 - 隔离：每个会话独立工作目录，重定向 `APPDATA` / `LOCALAPPDATA` / `HOME` / `USERPROFILE` / `TEMP` / `TMP` / `FULLFOLD_LOG_DIR` 与 `FULLFOLD_DEMO_LIB`，绝不读写真实图库与正式设置目录；证据/截图写入 `--out`（仓库外）；夹具库生成在系统临时目录并拒绝仓库内路径。
-- 空库夹具预置 `.fullfold/dev-samples.json`（version 1 / items []），避免开发版自动补种开发样例污染空态。
+- 空库夹具预置 `.fullfold/dev-samples.json`（version 1 / items []），保持空态；应用启动已不再自动补种开发样例，显式 `dev-samples --seed` 也不会向该空夹具写入。
 - Windows：在隔离桌面/VM 使用 `--gui --allow-focus-steal --build-devtools`（或显式 `--binary`）；脚本会置前真实窗口并注入真实 Unicode 键盘/鼠标事件。勿在用户正在使用的桌面循环弹窗。
 - macOS 夜间闭环：Swift 辅助找窗/置前 + `screencapture` + `osascript`（需「辅助功能」与「屏幕录制」授权）；iCloud 详情/AI 授权相关场景为可选 skip 并输出清单，待夜间闭环补真机。
 - Linux：无桌面截图/焦点能力时 matrix1/2/3 真机项显式 skip（strict 下失败），不伪装通过。

@@ -167,7 +167,7 @@ scripts/      # Self-check gates, real-window smoke, dual-platform packaging (se
 
 ## Privacy & anonymous usage statistics
 
-Fullfold is local-first. Your library stays on your computer by default. If you turn on automatic sync, Fullfold batches local changes and checks your configured WebDAV or S3 service every two minutes while the app is running. To understand whether the app is actually useful and where to spend effort, release builds send a tiny anonymous daily summary:
+Fullfold is local-first. Your library stays on your computer by default. If you turn on automatic sync, local changes upload automatically; Fullfold checks immediately on launch or when returning to the app, and checks your configured WebDAV or S3 service about every two minutes while running in the background. To understand whether the app is actually useful and where to spend effort, release builds send a tiny anonymous daily summary:
 
 - **What is sent**: a random UUID v4 generated locally (not tied to your hardware, account, email, or license), the UTC date (`YYYY-MM-DD`), app version, operating system, CPU architecture, UI language, and a fixed whitelist of daily counts for basic actions: app open, clip saved, image saved, export to Quiet, export to Obsidian, external vault opened, and global search opened.
 - **What is never sent**: page content, titles, notes, highlights, file paths, URLs, search queries, image data, IP addresses (the server does not read or store them), device IDs, usernames, or anything that identifies you. Update checks use `api.fullfold.xyz/v1/latest.json` (an edge cache of GitHub Releases) with only version / OS / arch headers; it never includes your random ID.

@@ -206,8 +206,6 @@ impl Worker {
         match job {
             #[cfg(not(target_family = "wasm"))]
             job @ Job::Open { .. } => self.run_library_ops(job),
-            #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
-            job @ Job::SeedDevSamples { .. } => self.run_library_ops(job),
             job @ Job::SetFake => self.run_library_ops(job),
             job @ Job::Query { .. } => self.run_library_ops(job),
             job @ Job::Counts(..) => self.run_library_ops(job),
@@ -711,11 +709,6 @@ mod tests {
                 "后台静默任务 #{index} 不应弹「该操作在网页演示版不可用」"
             );
         }
-        #[cfg(fullfold_dev_edition)]
-        assert!(
-            web_silent_job(&Job::SeedDevSamples { ffmpeg: None }),
-            "开发版样例播种在网页版也必须静默"
-        );
 
         // 用户显式触发的桌面动作仍走各自的「不支持」提示，不被误吞成 no-op。
         assert!(!web_silent_job(&Job::RevealInFinder("item-1".into())));

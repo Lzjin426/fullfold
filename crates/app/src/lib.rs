@@ -353,12 +353,6 @@ pub(crate) struct AppView {
     apple_live_view: platform::apple_photos::AppleLivePhotoView,
     boot: Instant,
     ready_logged: bool,
-    /// 开发版测试样例自动播种状态（devtools 状态文件 / E2E 等待用）。
-    #[cfg(any(
-        all(fullfold_dev_edition, not(target_family = "wasm")),
-        feature = "devtools"
-    ))]
-    dev_samples_state: &'static str,
 }
 
 /// 下载线程 → 界面的事件：进度/校验事件与最终结果共用一条通道。
@@ -379,8 +373,6 @@ impl AppView {
     fn handle_msg(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
         match msg {
             msg @ (Msg::TranslationLoaded { .. } | Msg::TranslationBatch { .. } | Msg::TranslationFinished { .. } | Msg::TranslationSelectionDone { .. } | Msg::TranslationTestDone { .. } | Msg::TranslationTitlesLoaded { .. } | Msg::TranslationCacheInfo { .. } | Msg::TranslationCacheCleared { .. }) => self.handle_translation_message(msg, cx),
-            #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
-            msg @ Msg::DevSamples(..) => self.handle_library_message(msg, window, cx),
             msg @ (Msg::TagDeletePartial { .. } | Msg::ExternalFolderTagCleanupDone { .. }) => {
                 self.handle_tag_cleanup_message(msg, cx)
             }

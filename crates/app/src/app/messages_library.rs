@@ -31,55 +31,6 @@ impl AppView {
                 );
                 self.attach_library(info, window, cx);
             }
-            #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
-            Msg::DevSamples(result) => {
-                match result {
-                    Ok(outcome) => {
-                        self.dev_samples_state = match outcome.status {
-                            fullfold_core::dev_samples::DevSeedStatus::Seeded => "seeded",
-                            fullfold_core::dev_samples::DevSeedStatus::UpToDate => "up-to-date",
-                            fullfold_core::dev_samples::DevSeedStatus::SkippedNonEmpty => "skipped",
-                        };
-                        if outcome.status == fullfold_core::dev_samples::DevSeedStatus::Seeded {
-                            let mut body = crate::i18n::tf(
-                                "已为开发库生成 {} 条样例（统一标签 dev-samples）。",
-                                &[("0", format!("{}", outcome.seeded))],
-                            );
-                            if outcome.video
-                                == fullfold_core::dev_samples::DevVideoStatus::SkippedNoFfmpeg
-                            {
-                                body.push_str(crate::i18n::t(
-                                    "视频样例因本机未安装 ffmpeg 已跳过。",
-                                ));
-                            }
-                            if let Some(skipped) = outcome.skipped.first() {
-                                body.push_str(skipped);
-                                body.push('。');
-                            }
-                            body.push_str(crate::i18n::t(
-                                "用 fullfold-cli dev-samples --reset 可随时重置。",
-                            ));
-                            self.notify_important(
-                                "dev-samples",
-                                crate::i18n::t("开发版测试样例已就绪"),
-                                body,
-                                false,
-                                None,
-                            );
-                            self.refresh_stats();
-                            self.request_query(false);
-                        }
-                    }
-                    Err(error) => {
-                        self.dev_samples_state = "failed";
-                        eprintln!("DEV-SAMPLES seed failed: {error}");
-                    }
-                }
-                // 样例状态变化要立刻落到 devtools 状态文件（E2E 等待 seed 完成）。
-                #[cfg(feature = "devtools")]
-                crate::devtools::touch_state(self, cx);
-                cx.notify();
-            }
             Msg::RatingSaved {
                 library_gen,
                 request_id,

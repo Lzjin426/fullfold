@@ -40,8 +40,6 @@ pub(super) fn job_marks_local_change(job: &Job) -> bool {
         | Job::QuietVersionRestore { .. }
         | Job::QuietLinkDoc { .. }
         | Job::QuietUnlink { .. } => true,
-        #[cfg(not(target_family = "wasm"))]
-        Job::SeedDevSamples { .. } => true,
         _ => false,
     }
 }

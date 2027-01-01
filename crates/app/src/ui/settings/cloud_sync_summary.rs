@@ -210,6 +210,11 @@ impl AppView {
             .child(
                 t_caption()
                     .text_color(s.text2)
+                    .child(ct("这里的「同步目录 / 对象前缀」是云端存这个图库的文件夹/路径，不是本机图库名，不要求和图库同名；同一账号多个图库使用不同目录/前缀；已连接后修改它不会搬家。")),
+            )
+            .child(
+                t_caption()
+                    .text_color(s.text2)
                     .child(ct("不会展示或复制密码、密钥或令牌。")),
             )
     }

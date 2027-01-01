@@ -82,7 +82,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("开关右侧信息栏", "Toggle inspector"),
     ("开发版不串台", "Dev build stays separate"),
     ("开发版不参与更新", "Dev builds do not receive updates"),
-    ("开发版测试样例已就绪", "Dev sample data is ready"),
     ("开启后，授权的工具可以读写本地储存库，请只交给信任的工具使用。", "When enabled, authorized tools can read and write the local library. Only use with trusted tools."),
     ("引擎检测失败", "Engine check failed"),
     ("引擎目录", "Engine folder"),

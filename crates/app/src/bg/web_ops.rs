@@ -5,9 +5,6 @@ use super::*;
 /// 网页演示版应静默忽略的后台任务：旧库正文回填、扫描 / 探测 / 自动同步等
 /// 非用户主动触发的任务。浏览器里没有对应执行环境，但绝不能把「不可用」当
 /// 提示弹给用户（进入网页演示版后库挂载会自动发 BodyBackfill，误报即源于此）。
-///
-/// `SeedDevSamples` 在 wasm 目标下本身被编译期裁掉（只在桌面开发版构造），
-/// 这里在它存在的桌面构建里也显式归入静默任务，防止未来放开 wasm 时回退。
 pub(crate) fn web_silent_job(job: &Job) -> bool {
     if matches!(
         job,
@@ -34,10 +31,6 @@ pub(crate) fn web_silent_job(job: &Job) -> bool {
             | Job::QuietPushNotes { .. }
             | Job::CleanupVideoPartials(_)
     ) {
-        return true;
-    }
-    #[cfg(all(fullfold_dev_edition, not(target_family = "wasm")))]
-    if matches!(job, Job::SeedDevSamples { .. }) {
         return true;
     }
     false

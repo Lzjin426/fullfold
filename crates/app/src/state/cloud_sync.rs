@@ -6,7 +6,9 @@
 
 use std::path::PathBuf;
 
-use fullfold_core::{CloudSyncLocalSummary, CloudSyncMergeResult, CloudSyncTarget};
+use fullfold_core::{
+    CloudSyncLocalSummary, CloudSyncMergeResult, CloudSyncProvider, CloudSyncTarget,
+};
 
 use super::cloud_credentials::CredentialFailure;
 
@@ -111,6 +113,22 @@ pub fn directory_allows_join(state: fullfold_core::CloudSyncDirectoryState) -> b
     matches!(state, fullfold_core::CloudSyncDirectoryState::LibraryExists)
 }
 
+/// 选择云端图库页两个入口的可用性：既有云库（即使 0 条）只允许加入，空/缺失位置才允许新建。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloudLibraryChoiceAvailability {
+    pub join: bool,
+    pub create: bool,
+}
+
+pub fn cloud_library_choice_availability(
+    state: fullfold_core::CloudSyncDirectoryState,
+) -> CloudLibraryChoiceAvailability {
+    CloudLibraryChoiceAvailability {
+        join: directory_allows_join(state),
+        create: directory_allows_create(state),
+    }
+}
+
 /// 本机图库（活跃+回收站+配置）是否为空库；非空时加入必须先进入 LocalChoice。
 pub fn local_summary_is_empty(summary: &CloudSyncLocalSummary) -> bool {
     summary.active_items == 0 && summary.trashed_items == 0 && !summary.has_config
@@ -140,6 +158,90 @@ pub fn apply_form_provider_preset(
         if !trimmed.is_empty() {
             *region = trimmed.to_string();
         }
+    }
+}
+
+/// 「填入占位示例」：只补空字段，绝不覆盖已输入内容；不触发测试、联网、保存或样例种子。
+pub fn apply_form_example(
+    provider: CloudSyncProvider,
+    endpoint: &mut String,
+    bucket: &mut String,
+    region: &mut String,
+    username: &mut String,
+    secret: &mut String,
+    prefix: &mut String,
+) {
+    match provider {
+        CloudSyncProvider::WebDav => {
+            if endpoint.trim().is_empty() {
+                *endpoint = "https://example.com/dav/".to_string();
+            }
+            if username.trim().is_empty() {
+                *username = "example@example.com".to_string();
+            }
+            if secret.is_empty() {
+                *secret = "example-password".to_string();
+            }
+        }
+        CloudSyncProvider::S3 => {
+            if endpoint.trim().is_empty() {
+                *endpoint = "https://s3.example.com".to_string();
+            }
+            if bucket.trim().is_empty() {
+                *bucket = "example-bucket".to_string();
+            }
+            if region.trim().is_empty() {
+                *region = "example-region".to_string();
+            }
+            if username.trim().is_empty() {
+                *username = "example-key".to_string();
+            }
+            if secret.is_empty() {
+                *secret = "example-secret".to_string();
+            }
+        }
+    }
+    if prefix.trim().is_empty() {
+        *prefix = DEFAULT_CLOUD_PREFIX.to_string();
+    }
+}
+
+/// 后端 Join 因本机图库非空被拒时的友好引导：仅精确识别该安全限制，其他错误原样透传。
+pub const JOIN_NONEMPTY_LIBRARY_GUIDANCE: &str = "本机已有内容，请选择合并或另建空图库下载";
+
+pub fn join_nonempty_library_guidance(error: &str) -> Option<&'static str> {
+    let reason = error.trim();
+    let core_reason = reason.strip_prefix("不支持：").unwrap_or(reason);
+    (core_reason == "只有空图库可以加入已有远端图库")
+        .then_some(JOIN_NONEMPTY_LIBRARY_GUIDANCE)
+}
+
+/// Join 因本机非空被拒后的引导页：保留云端图库检查上下文时回合并/另建选择页。
+pub fn join_nonempty_library_page(has_join_context: bool) -> CloudSyncPage {
+    if has_join_context {
+        CloudSyncPage::LocalChoice
+    } else {
+        CloudSyncPage::Form
+    }
+}
+
+/// 自动同步开关切换是否应立即触发一轮同步：仅打开且当前连接活跃时触发。
+pub fn auto_toggle_triggers_sync(next_enabled: bool, active: bool) -> bool {
+    next_enabled && active
+}
+
+/// 自动同步开启且连接活跃、无待上传/进行中任务时的状态卡说明；其余状态保持原文案。
+pub fn cloud_idle_status_key(
+    auto_sync: bool,
+    active: bool,
+    last_success: bool,
+) -> &'static str {
+    if auto_sync && active {
+        "自动同步已开启：本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新"
+    } else if last_success {
+        "本机已收齐云端更新。"
+    } else {
+        "当前图库没有待上传的内容。"
     }
 }
 

@@ -142,7 +142,6 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("已下载 · {}", "Downloaded · {0}"),
     ("已下载，可离线播放", "Downloaded; plays offline"),
     ("已为 {count} 项添加标签 #{tag}", "Added tag #{tag} to {count} items"),
-    ("已为开发库生成 {} 条样例（统一标签 dev-samples）。", "Generated {0} samples for the dev library (tag: dev-samples)."),
     ("已保存批注", "Note saved"),
     ("已保存透明玻璃偏好（当前系统使用纯净底色）", "Translucent glass preference saved (this system uses a solid background)"),
     ("已允许插件连接，之后会自动记住本浏览器", "Extension connection allowed; this browser will be remembered"),

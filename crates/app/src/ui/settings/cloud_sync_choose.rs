@@ -1,7 +1,10 @@
 //! 设置 → 云同步：选择云端图库（加入已有 / 这台电脑新建）。
 
 use fullfold_core::{CloudSyncDirectoryState, CloudSyncProvider};
-use crate::state::cloud_sync::CloudSyncErrorCategory;
+use crate::state::cloud_sync::{
+    CloudSyncErrorCategory, cloud_library_choice_availability, directory_allows_create,
+    directory_allows_join,
+};
 
 use super::cloud_sync::*;
 use super::cloud_sync_summary::{CloudConnectionStatus, CloudConnectionSummary};
@@ -66,6 +69,14 @@ impl AppView {
                         &[("0", format!("{cloud_active}"))],
                     ),
                 )];
+                lines.push(cloud_note(
+                    s,
+                    if cloud_active == 0 {
+                        ct("此目录已有云端图库（当前 0 条），也是既有云库，不能覆盖新建；可加入已有云端图库（可合并或单独下载）。要新建请返回上一步更换同步目录/前缀。")
+                    } else {
+                        ct("此目录已有云端图库，不能覆盖新建；可加入已有云端图库（可合并或单独下载），原图库保留。要新建请返回上一步更换同步目录/前缀。")
+                    },
+                ));
                 if cloud_trashed > 0 {
                     lines.push(cloud_note(
                         s,
@@ -109,7 +120,7 @@ impl AppView {
             CloudSyncDirectoryState::LibraryExists => {
                 if local_nonempty {
                     ctf(
-                        "本机「{}」已有 {} 条活跃内容{}。可合并或单独下载，原图库保留。",
+                        "本机「{}」已有 {} 条内容{}。可合并或单独下载，原图库保留。",
                         &[
                             ("0", lib_name.clone()),
                             ("1", format!("{}", summary.active_items)),
@@ -134,21 +145,25 @@ impl AppView {
             }
             _ => ct("当前目录没有可加入的云端图库；请先核对账号和同步目录，或由第一台电脑新建。"),
         };
-        let create_desc = if summary.active_items > 0 {
-            ctf(
+        let create_desc = match directory {
+            CloudSyncDirectoryState::LibraryExists => ct("当前目录已有云端图库（即使 0 条也是既有云库），不能覆盖新建；请返回上一步更换同步目录/前缀。"),
+            CloudSyncDirectoryState::Occupied => ct("当前目录或对象前缀被其他文件占用，不能新建；请返回上一步更换同步目录/前缀。"),
+            _ if summary.active_items > 0 => ctf(
                 "用「{}」的 {} 条内容创建独立云端图库，不会覆盖已有图库。",
                 &[
                     ("0", lib_name.clone()),
                     ("1", format!("{}", summary.active_items)),
                 ],
-            )
-        } else {
-            ctf(
+            ),
+            _ => ctf(
                 "用「{}」从空图库开始创建独立云端图库，不会覆盖已有图库。",
                 &[("0", lib_name.clone())],
-            )
+            ),
         };
         let options_disabled = run_pending;
+        let availability = cloud_library_choice_availability(directory);
+        let join_enabled = availability.join && !options_disabled;
+        let create_enabled = availability.create && !options_disabled;
         let join_id = "set:conn:cloud:choose-join";
         let create_id = "set:conn:cloud:choose-create";
         let join_card = self
@@ -158,11 +173,15 @@ impl AppView {
                 IconName::Download,
                 ct("加入已有云端图库"),
                 join_desc,
-                !options_disabled,
+                join_enabled,
                 cx,
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if !this.cloud_sync.run.pending {
+                if !this.cloud_sync.run.pending
+                    && this.cloud_sync.inspection.as_ref().is_some_and(|inspection| {
+                        directory_allows_join(inspection.directory)
+                    })
+                {
                     this.cloud_sync_choose_join(cx);
                 }
             }));
@@ -173,11 +192,15 @@ impl AppView {
                 IconName::Plus,
                 ct("这台电脑新建云端图库"),
                 create_desc,
-                !options_disabled,
+                create_enabled,
                 cx,
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if !this.cloud_sync.run.pending {
+                if !this.cloud_sync.run.pending
+                    && this.cloud_sync.inspection.as_ref().is_some_and(|inspection| {
+                        directory_allows_create(inspection.directory)
+                    })
+                {
                     this.cloud_sync_choose_create_begin(cx);
                 }
             }));
@@ -206,7 +229,7 @@ impl AppView {
         if let Some(status) = status {
             root = root.child(status);
         }
-        if confirm_create {
+        if confirm_create && create_enabled {
             let cancel_id = "set:conn:cloud:create-cancel";
             let confirm_id = "set:conn:cloud:create-confirm";
             let interrupted = self
@@ -241,7 +264,7 @@ impl AppView {
                     .child(cloud_strong(
                         s,
                         ctf(
-                            "本机图库：『{}』（活跃 {} 条）",
+                            "本机图库：『{}』（{} 条内容）",
                             &[("0", lib_name.clone()), ("1", format!("{}", summary.active_items))],
                         ),
                     ))

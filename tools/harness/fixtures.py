@@ -260,7 +260,7 @@ def generate_empty_library(dest: Path) -> dict:
             {"id": "fld_mx_clips", "name": "矩阵剪藏", "parent": None, "scope": "clips", "color": "#F2994A"},
         ],
     )
-    # 开发版空库会自动补种开发样例；预置空清单让自动种子判定为 UpToDate，保持真正空态。
+    # 预置空清单保持夹具空态：启动不再自动补种，显式 dev-samples --seed 也会判定 UpToDate。
     (meta / "dev-samples.json").write_text(
         json.dumps(
             {
