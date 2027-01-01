@@ -5,7 +5,7 @@ use fullfold_core::sync::{s3::S3Config, webdav::webdav_directory_endpoint};
 
 use super::CloudSyncState;
 
-const HEADER: &str = "Fullfold connection v1\n";
+const HEADER: &str = "Fullfold connection v1";
 const MAX_BYTES: usize = 8192;
 
 pub(crate) enum CloudSyncLocation {
@@ -106,7 +106,7 @@ impl CloudSyncLocation {
             } => serde_json::to_string(&["s3", endpoint, bucket, region, prefix]),
         }
         .ok()?;
-        let text = format!("{HEADER}{json}");
+        let text = format!("{HEADER}\n{json}");
         (text.len() <= MAX_BYTES).then_some(text)
     }
 
@@ -114,7 +114,11 @@ impl CloudSyncLocation {
         if text.len() > MAX_BYTES {
             return None;
         }
-        let fields: Vec<String> = serde_json::from_str(text.strip_prefix(HEADER)?).ok()?;
+        let (header, json) = text.split_once('\n')?;
+        if header.strip_suffix('\r').unwrap_or(header) != HEADER {
+            return None;
+        }
+        let fields: Vec<String> = serde_json::from_str(json).ok()?;
         let location = match fields.as_slice() {
             [provider, endpoint, directory] if provider == "webdav" => {
                 Self::new(CloudSyncProvider::WebDav, endpoint, "", "", directory)
@@ -184,7 +188,7 @@ mod tests {
             r#"["s3","https://example.test","bucket","auto","Fullfold","secret"]"#,
             r#"{"provider":"webdav","secret":"secret"}"#,
         ] {
-            assert!(CloudSyncLocation::decode(&format!("{HEADER}{json}")).is_none());
+            assert!(CloudSyncLocation::decode(&format!("{HEADER}\n{json}")).is_none());
         }
         assert!(
             CloudSyncLocation::decode(
@@ -213,7 +217,8 @@ mod tests {
         )
         .encode()
         .unwrap();
-        CloudSyncLocation::decode(&text)
+        let windows_text = text.replacen('\n', "\r\n", 1);
+        CloudSyncLocation::decode(&windows_text)
             .unwrap()
             .apply_to(&mut state);
         assert_eq!(state.provider, CloudSyncProvider::S3);
