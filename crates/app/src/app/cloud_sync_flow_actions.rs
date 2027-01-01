@@ -3,7 +3,8 @@
 use fullfold_core::{CloudSyncAction, CloudSyncDirectoryState, CloudSyncProvider};
 
 use crate::state::cloud_sync::{
-    CloudSyncPage, apply_form_provider_preset, directory_allows_create, directory_allows_join,
+    CloudSyncPage, DEFAULT_CLOUD_PREFIX, apply_form_provider_preset, directory_allows_create,
+    directory_allows_join,
 };
 use crate::*;
 
@@ -62,7 +63,7 @@ impl AppView {
         self.cloud_sync.endpoint.clear();
         self.cloud_sync.bucket.clear();
         self.cloud_sync.region.clear();
-        self.cloud_sync.prefix = "Fullfold".to_string();
+        self.cloud_sync.prefix = DEFAULT_CLOUD_PREFIX.to_string();
         self.cloud_sync.username.clear();
         self.cloud_sync.secret.clear();
         self.cloud_sync.session_token.clear();
@@ -186,7 +187,7 @@ impl AppView {
         let target = match self.cloud_sync.build_target() {
             Ok(target) => target,
             Err(key) => {
-                self.cloud_sync.inspect_error = Some(crate::i18n::t(key).to_string());
+                self.cloud_sync.inspect_error = Some(crate::i18n::t(&key).to_string());
                 self.cloud_sync.page = CloudSyncPage::Form;
                 cx.notify();
                 return;
@@ -196,7 +197,6 @@ impl AppView {
         self.cloud_sync.inspect_request_id = self.cloud_sync.inspect_request_id.wrapping_add(1);
         let request_id = self.cloud_sync.inspect_request_id;
         self.cloud_sync.inspection = None;
-        self.cloud_sync.local_summary = None;
         self.cloud_sync.inspect_error = None;
         self.cloud_sync.confirm_create = false;
         self.cloud_sync.confirm_join = false;
@@ -335,7 +335,7 @@ impl AppView {
             Ok(target) => target,
             Err(key) => {
                 self.cloud_sync.confirm_create = false;
-                self.cloud_sync.run.error = Some(crate::i18n::t(key).to_string());
+                self.cloud_sync.run.error = Some(crate::i18n::t(&key).to_string());
                 self.cloud_sync.inspect_error = self.cloud_sync.run.error.clone();
                 self.cloud_sync.page = CloudSyncPage::Form;
                 cx.notify();
@@ -394,7 +394,7 @@ impl AppView {
             Ok(target) => target,
             Err(key) => {
                 self.cloud_sync.confirm_join = false;
-                self.cloud_sync.run.error = Some(crate::i18n::t(key).to_string());
+                self.cloud_sync.run.error = Some(crate::i18n::t(&key).to_string());
                 self.cloud_sync.inspect_error = self.cloud_sync.run.error.clone();
                 self.cloud_sync.page = CloudSyncPage::Form;
                 cx.notify();

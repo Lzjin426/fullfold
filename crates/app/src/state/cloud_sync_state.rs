@@ -15,7 +15,7 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use crate::state::cloud_credentials::CredentialLink;
 use super::{
     CloudSyncErrorCategory, CloudSyncPage, CloudSyncPrefs, CloudSyncRetryInfo, CloudSyncSyncMode,
-    PendingCloudMergeReady, plan_sync_mode,
+    DEFAULT_CLOUD_PREFIX, PendingCloudMergeReady, plan_sync_mode, webdav_form_directory,
 };
 
 /// 输入框实体（懒创建；销毁与图库无关，凭据不落盘）。
@@ -162,6 +162,8 @@ pub struct CloudSyncState {
     pub inspect_request_id: u64,
     pub inspection: Option<CloudSyncTargetInspection>,
     pub local_summary: Option<CloudSyncLocalSummary>,
+    /// 本机图库摘要扫描请求序号（丢弃过期回包）。
+    pub local_summary_request_id: u64,
     pub inspect_error: Option<String>,
     pub inspected_target: Option<CloudSyncTarget>,
     pub confirm_create: bool,
@@ -220,7 +222,7 @@ impl Default for CloudSyncState {
             endpoint: String::new(),
             bucket: String::new(),
             region: String::new(),
-            prefix: "Fullfold".to_string(),
+            prefix: DEFAULT_CLOUD_PREFIX.to_string(),
             username: String::new(),
             secret: String::new(),
             session_token: String::new(),
@@ -245,6 +247,7 @@ impl Default for CloudSyncState {
             inspect_request_id: 0,
             inspection: None,
             local_summary: None,
+            local_summary_request_id: 0,
             inspect_error: None,
             inspected_target: None,
             confirm_create: false,
@@ -367,7 +370,7 @@ impl CloudSyncState {
         self.endpoint.clear();
         self.bucket.clear();
         self.region.clear();
-        self.prefix = "Fullfold".to_string();
+        self.prefix = DEFAULT_CLOUD_PREFIX.to_string();
         self.username.clear();
         self.secret.clear();
         self.session_token.clear();
@@ -513,7 +516,6 @@ impl CloudSyncState {
         self.page = CloudSyncPage::Home;
         self.inspected_target = None;
         self.inspection = None;
-        self.local_summary = None;
         self.inspect_error = None;
         self.confirm_create = false;
         self.confirm_join = false;
@@ -630,7 +632,6 @@ impl CloudSyncState {
             self.inspect_request_id = self.inspect_request_id.wrapping_add(1);
         }
         self.inspection = None;
-        self.local_summary = None;
         self.inspect_error = None;
         self.inspected_target = None;
         self.confirm_action = None;
@@ -721,30 +722,26 @@ impl CloudSyncState {
         prefs
     }
 
-    pub fn build_target(&self) -> Result<CloudSyncTarget, &'static str> {
+    pub fn build_target(&self) -> Result<CloudSyncTarget, String> {
         let endpoint = self.endpoint.trim();
         if endpoint.is_empty() {
-            return Err(if self.provider == CloudSyncProvider::WebDav {
+            let message = if self.provider == CloudSyncProvider::WebDav {
                 "请填写 WebDAV 服务地址"
             } else {
                 "请填写 S3 Endpoint"
-            });
+            };
+            return Err(message.into());
         }
         match self.provider {
             CloudSyncProvider::WebDav => {
                 let username = self.username.trim();
                 if username.is_empty() {
-                    return Err("请填写 WebDAV 账号");
+                    return Err("请填写 WebDAV 账号".into());
                 }
                 if self.secret.is_empty() {
-                    return Err("请填写 WebDAV 密码或应用密码");
+                    return Err("请填写 WebDAV 密码或应用密码".into());
                 }
-                let directory = match fullfold_core::sync::webdav::validate_webdav_directory(&self.prefix) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        return Err("同步目录需为单层安全名称（不含斜杠、反斜杠、控制字符，且不能为空或 . / ..）")
-                    }
-                };
+                let directory = webdav_form_directory(&self.prefix)?;
                 Ok(CloudSyncTarget {
                     provider: CloudSyncProvider::WebDav,
                     endpoint: endpoint.to_string(),
@@ -760,20 +757,22 @@ impl CloudSyncState {
             CloudSyncProvider::S3 => {
                 let bucket = self.bucket.trim();
                 if bucket.is_empty() {
-                    return Err("请填写存储桶 Bucket");
+                    return Err("请填写存储桶 Bucket".into());
                 }
                 let username = self.username.trim();
                 if username.is_empty() {
-                    return Err("请填写 Access Key ID");
+                    return Err("请填写 Access Key ID".into());
                 }
                 if self.secret.is_empty() {
-                    return Err("请填写 Secret Key");
+                    return Err("请填写 Secret Key".into());
                 }
                 let region = self.region.trim();
                 let prefix = self.prefix.trim();
-                if prefix.is_empty() {
-                    return Err("请填写对象前缀（默认 Fullfold）");
-                }
+                let prefix = if prefix.is_empty() {
+                    DEFAULT_CLOUD_PREFIX
+                } else {
+                    prefix
+                };
                 let token = self.session_token.trim();
                 Ok(CloudSyncTarget {
                     provider: CloudSyncProvider::S3,

@@ -8,7 +8,7 @@ use crate::state::cloud_sync::{CloudSyncPage, CloudSyncState};
 
 use super::rows::*;
 use super::*;
-use crate::state::cloud_sync::CloudSyncInputs;
+use crate::state::cloud_sync::{CloudSyncInputs, DEFAULT_CLOUD_PREFIX};
 
 /// 动态中文辅助：新文案不新增静态词典 key。
 pub(super) fn ct(text: &'static str) -> String {
@@ -70,31 +70,6 @@ pub(super) fn cloud_action_label(action: CloudSyncAction) -> String {
         CloudSyncAction::Join => ct("正在加入已有云端图库…"),
         CloudSyncAction::SyncNow => ct("正在连接并同步…"),
         CloudSyncAction::RetryBlocked => ct("正在重试失败项…"),
-    }
-}
-
-/// 已连接页与确认卡共用的远端位置描述（不含账号、密码、密钥或令牌）。
-pub(super) fn cloud_remote_location(
-    provider: CloudSyncProvider,
-    endpoint: &str,
-    bucket: &str,
-    region: &str,
-    prefix: &str,
-) -> String {
-    match provider {
-        CloudSyncProvider::WebDav => ctf(
-            "WebDAV 网盘 · {} · 目录 {}",
-            &[("0", endpoint.to_string()), ("1", prefix.to_string())],
-        ),
-        CloudSyncProvider::S3 => ctf(
-            "S3 · {} · 桶 {} · 区域 {} · 前缀 {}",
-            &[
-                ("0", endpoint.to_string()),
-                ("1", bucket.to_string()),
-                ("2", region.to_string()),
-                ("3", prefix.to_string()),
-            ],
-        ),
     }
 }
 
@@ -269,7 +244,7 @@ pub(super) fn cloud_input_placeholders(provider: CloudSyncProvider) -> CloudInpu
             region: "auto",
             username: "example@example.com",
             secret: "example-password",
-            prefix: "Fullfold",
+            prefix: DEFAULT_CLOUD_PREFIX,
         },
         CloudSyncProvider::S3 => CloudInputPlaceholders {
             endpoint: "https://s3.example.com",
@@ -277,7 +252,7 @@ pub(super) fn cloud_input_placeholders(provider: CloudSyncProvider) -> CloudInpu
             region: "example-region",
             username: "example-key",
             secret: "example-secret",
-            prefix: "Fullfold",
+            prefix: DEFAULT_CLOUD_PREFIX,
         },
     }
 }
@@ -606,6 +581,36 @@ impl AppView {
             Some(info) => (info.name.clone(), info.id.clone()),
             None => (ct("当前图库"), String::new()),
         }
+    }
+
+    /// 当前同步对象：只绑定当前打开的本机图库，按库独立配置。
+    pub(super) fn cloud_local_library_block(&self, s: &SettingsStyle) -> Div {
+        let (lib_name, _) = self.cloud_local_names();
+        let active = crate::state::cloud_sync::local_active_items_for_display(
+            self.cloud_sync.local_summary.as_ref(),
+            self.collection.counts.all,
+            self.collection.counts.archived,
+        );
+        cloud_confirm_card(s)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w(px(0.))
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon_el(IconName::Folder, 15., s.text2))
+                    .child(cloud_strong(
+                        s,
+                        ctf(
+                            "本机图库：『{}』（活跃 {} 条）",
+                            &[("0", lib_name), ("1", format!("{active}"))],
+                        ),
+                    )),
+            )
+            .child(cloud_note(
+                s,
+                ct("云同步只作用于当前打开的本机图库；需同步其他图库时，请先在应用左下角切换本机图库，再进入云同步。"),
+            ))
     }
 
     pub(crate) fn render_settings_cloud_sync(

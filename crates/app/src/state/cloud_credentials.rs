@@ -76,7 +76,7 @@ impl CredentialService {
                 };
                 let prefix = prefix.trim().trim_matches('/');
                 let prefix = if prefix.is_empty() {
-                    "Fullfold".to_string()
+                    super::cloud_sync::DEFAULT_CLOUD_PREFIX.to_string()
                 } else {
                     prefix.to_string()
                 };

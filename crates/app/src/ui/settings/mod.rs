@@ -233,6 +233,7 @@ mod cloud_sync_library;
 mod cloud_sync_merge;
 mod cloud_sync_onboarding;
 pub(crate) mod cloud_sync_status;
+mod cloud_sync_summary;
 mod connections;
 mod esc_actions;
 mod extension;

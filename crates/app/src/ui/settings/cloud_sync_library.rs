@@ -4,6 +4,7 @@ use crate::state::cloud_sync::{CloudSyncMergeOutcome, CloudSyncSyncMode};
 
 use super::cloud_sync::*;
 use super::cloud_sync_merge::merge_progress_text;
+use super::cloud_sync_summary::{CloudConnectionStatus, CloudConnectionSummary};
 use super::rows::*;
 use super::*;
 
@@ -293,16 +294,12 @@ impl AppView {
                         .child(top_text),
                 ),
         );
-        if !is_merge {
-            let location = cloud_remote_location(
-                profile.provider,
-                &profile.endpoint,
-                &profile.bucket,
-                &profile.region,
-                &profile.prefix,
-            );
-            root = root.child(cloud_note(s, location));
-        }
+        root = root.child(self.cloud_connection_summary(
+            s,
+            CloudConnectionSummary::from_profile(&profile),
+            if is_merge { CloudConnectionStatus::MergeReady } else { CloudConnectionStatus::Connected },
+            cx,
+        ));
         if let Some((outcome, cloud_active)) = outcome {
             let mut lines = vec![cloud_strong(
                 s,

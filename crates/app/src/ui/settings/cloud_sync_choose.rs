@@ -4,6 +4,7 @@ use fullfold_core::{CloudSyncDirectoryState, CloudSyncProvider};
 use crate::state::cloud_sync::CloudSyncErrorCategory;
 
 use super::cloud_sync::*;
+use super::cloud_sync_summary::{CloudConnectionStatus, CloudConnectionSummary};
 use super::rows::*;
 use super::*;
 
@@ -24,13 +25,6 @@ impl AppView {
         let progress = self.cloud_sync.run.progress.clone();
         let action = self.cloud_sync.run.action;
         let (lib_name, _) = self.cloud_local_names();
-        let location = cloud_remote_location(
-            self.cloud_sync.provider,
-            self.cloud_sync.endpoint.trim(),
-            self.cloud_sync.bucket.trim(),
-            self.cloud_sync.region.trim(),
-            self.cloud_sync.prefix.trim(),
-        );
         let header = h_flex()
             .w_full()
             .items_center()
@@ -44,20 +38,12 @@ impl AppView {
                 },
                 38.,
             ))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(2.))
-                    .child(cloud_heading(s, ct("选择云端图库")))
-                    .child(cloud_note(
-                        s,
-                        ctf(
-                            "{} · 连接测试通过。不会展示密码、密钥或令牌。",
-                            &[("0", location)],
-                        ),
-                    )),
-            );
+            .child(cloud_heading(s, ct("选择云端图库")));
+        let connection = self.cloud_sync.inspected_target.as_ref().map(|target| {
+            self.cloud_connection_summary(
+                s, CloudConnectionSummary::from_target(target), CloudConnectionStatus::Tested, cx,
+            )
+        });
 
         let directory = inspection
             .as_ref()
@@ -213,6 +199,8 @@ impl AppView {
         let mut root = cloud_page_stack()
             .child(cloud_stepper(&p, s, 3))
             .child(header)
+            .children(connection)
+            .child(self.cloud_local_library_block(s))
             .child(notice)
             .child(join_card)
             .child(create_card);
@@ -250,6 +238,13 @@ impl AppView {
                     .child(cloud_strong(
                         s,
                         if interrupted { ct("创建中断，重新创建？") } else { ct("新建云端图库？") },
+                    ))
+                    .child(cloud_strong(
+                        s,
+                        ctf(
+                            "本机图库：『{}』（活跃 {} 条）",
+                            &[("0", lib_name.clone()), ("1", format!("{}", summary.active_items))],
+                        ),
                     ))
                     .child(cloud_note(s, body))
                     .child(cloud_note(s, ct("已有云端图库保持不变。")))

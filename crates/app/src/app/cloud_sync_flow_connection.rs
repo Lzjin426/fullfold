@@ -62,7 +62,7 @@ impl AppView {
         let target = match self.cloud_sync.build_target() {
             Ok(target) => target,
             Err(key) => {
-                self.cloud_sync.run.error = Some(crate::i18n::t(key).to_string());
+                self.cloud_sync.run.error = Some(crate::i18n::t(&key).to_string());
                 cx.notify();
                 return;
             }

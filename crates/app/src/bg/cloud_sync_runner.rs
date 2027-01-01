@@ -39,6 +39,10 @@ pub(super) enum CloudSyncCommand {
         library_stamp: String,
         target: CloudSyncTarget,
     },
+    LocalSummary {
+        request_id: u64,
+        library_stamp: String,
+    },
     Pending {
         request_id: u64,
         library_stamp: String,
@@ -224,6 +228,29 @@ pub(super) fn handle_command(
                 Ok((inspection, local))
             })();
             let _ = tx.send(Msg::CloudSyncInspectDone {
+                request_id,
+                library_stamp,
+                result,
+            });
+        }
+        CloudSyncCommand::LocalSummary {
+            request_id,
+            library_stamp,
+        } => {
+            let Some(backend) = shared.snapshot_backend(&library_stamp) else {
+                if shared.state().stamp == library_stamp {
+                    let _ = tx.send(Msg::CloudSyncLocalSummaryDone {
+                        request_id,
+                        library_stamp,
+                        result: Err("当前图库尚未就绪，请稍后重试".to_string()),
+                    });
+                }
+                return;
+            };
+            let result = backend
+                .cloud_sync_local_summary()
+                .map_err(|error| error.to_string());
+            let _ = tx.send(Msg::CloudSyncLocalSummaryDone {
                 request_id,
                 library_stamp,
                 result,

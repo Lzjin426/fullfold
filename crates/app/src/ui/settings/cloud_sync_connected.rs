@@ -6,6 +6,7 @@ use crate::state::cloud_sync::{CloudSyncErrorCategory, CloudSyncMergeOutcome};
 
 use super::cloud_sync::*;
 use super::cloud_sync_status::{CloudStatusAction, CloudStatusTone};
+use super::cloud_sync_summary::{CloudConnectionStatus, CloudConnectionSummary};
 use super::rows::*;
 use super::*;
 
@@ -20,20 +21,16 @@ impl AppView {
             return cloud_page_stack().child(cloud_note(s, ct("尚未连接云端图库。")));
         };
         let p = self.palette;
-        let (lib_name, _) = match self.lib.as_ref() {
-            Some(info) => (info.name.clone(), info.id.clone()),
-            None => (ct("当前图库"), String::new()),
-        };
+        let lib_name = self.lib.as_ref().map_or_else(|| ct("当前图库"), |info| info.name.clone());
         let active = self.cloud_sync.active_target.is_some();
         let restoring = self.cloud_sync.credential_restoring && !active;
         let needs_auth = profile.last_error == Some(CloudSyncErrorCategory::NeedsAuth);
         let paused = !active || needs_auth;
-        let location = cloud_remote_location(
-            profile.provider,
-            &profile.endpoint,
-            &profile.bucket,
-            &profile.region,
-            &profile.prefix,
+        let connection_summary = self.cloud_connection_summary(
+            s,
+            CloudConnectionSummary::from_profile(&profile),
+            if paused { CloudConnectionStatus::Paused } else { CloudConnectionStatus::Connected },
+            cx,
         );
         let now_ms = cloud_now_ms();
         let status = self.cloud_dashboard_status(&profile, now_ms);
@@ -69,33 +66,10 @@ impl AppView {
             .gap(px(10.))
             .child(cloud_icon_tile(&p, s, IconName::Cloud, 38.))
             .child(
-                v_flex()
+                cloud_strong(s, lib_name)
                     .flex_1()
                     .min_w(px(0.))
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(s.text_strong)
-                            .child(ctf(
-                                "{} · {}",
-                                &[
-                                    ("0", lib_name.clone()),
-                                    ("1", if paused { ct("已暂停") } else { ct("已连接") }),
-                                ],
-                            )),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w(px(0.))
-                            .whitespace_normal()
-                            .text_size(px(11.5))
-                            .line_height(relative(1.4))
-                            .text_color(s.text2)
-                            .child(location.clone()),
-                    ),
+                    .whitespace_normal(),
             )
             .child(
                 self.cloud_hover_button(
@@ -123,11 +97,7 @@ impl AppView {
                     .py(px(10.))
                     .gap(px(6.))
                     .child(cloud_strong(s, ct("管理连接")))
-                    .child(cloud_note(s, location))
-                    .child(cloud_note(
-                        s,
-                        ctf("云端图库 · {}", &[("0", lib_name.clone())]),
-                    ))
+                    .child(connection_summary)
                     .child(cloud_note(
                         s,
                         ct("更换账号或断开都会清除本机授权。已有内容保留，未上传的改动留在本机。"),
@@ -185,6 +155,8 @@ impl AppView {
                             ),
                     ),
             );
+        } else {
+            rows.push(connection_summary);
         }
         if confirm_change {
             let cancel_id = "set:conn:cloud:change-cancel";

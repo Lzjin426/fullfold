@@ -838,7 +838,11 @@ fn form_invalidation_clears_test_inspect_and_confirm_and_ignores_inflight_replie
     assert!(!state.inspect_pending);
     assert_eq!(state.inspect_request_id, 12, "在途目录检查回执必须失效");
     assert!(state.inspection.is_none());
-    assert!(state.local_summary.is_none());
+    assert_eq!(
+        state.local_summary.as_ref().map(|summary| summary.active_items),
+        Some(3),
+        "表单变化只作废远端检查，不清空本机图库摘要"
+    );
     assert!(state.inspect_error.is_none());
     assert!(state.inspected_target.is_none());
     assert!(state.confirm_action.is_none());

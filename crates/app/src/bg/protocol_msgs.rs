@@ -681,6 +681,8 @@ pub enum Msg {
     CloudSyncTestDone { request_id: u64, library_stamp: String, result: std::result::Result<(), String> },
     /// 只读检查目标目录/云端图库结果。
     CloudSyncInspectDone { request_id: u64, library_stamp: String, result: std::result::Result<(fullfold_core::CloudSyncTargetInspection, fullfold_core::CloudSyncLocalSummary), String> },
+    /// 当前本机图库云同步摘要扫描结果。
+    CloudSyncLocalSummaryDone { request_id: u64, library_stamp: String, result: std::result::Result<fullfold_core::CloudSyncLocalSummary, String> },
     /// 待上传/被隔离条目有限清单。
     CloudSyncPendingDone { request_id: u64, library_stamp: String, result: std::result::Result<fullfold_core::CloudSyncPendingList, String> },
     /// 合并本机准备进度。

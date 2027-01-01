@@ -1,0 +1,237 @@
+//! 云同步各步骤共用的连接摘要，只接收远端位置字段。
+
+use fullfold_core::{CloudSyncProvider, CloudSyncTarget};
+
+use crate::state::cloud_credentials::normalize_endpoint;
+use crate::state::cloud_sync::CloudSyncPrefs;
+use crate::ui::metrics::{SPACE_4, SPACE_8, SPACE_12};
+
+use super::cloud_sync::{cloud_confirm_card, cloud_strong, ct, provider_label};
+use super::rows::SettingsButtonKind;
+use super::*;
+
+pub(super) enum CloudConnectionStatus {
+    Tested,
+    Connected,
+    Paused,
+    MergeReady,
+}
+
+impl CloudConnectionStatus {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Tested => "连接测试通过",
+            Self::Connected => "已连接",
+            Self::Paused => "已暂停",
+            Self::MergeReady => "本机合并完成",
+        }
+    }
+}
+
+pub(super) struct CloudConnectionSummary {
+    provider: CloudSyncProvider,
+    fields: Vec<(&'static str, String)>,
+}
+
+impl CloudConnectionSummary {
+    pub(super) fn from_target(target: &CloudSyncTarget) -> Self {
+        Self::new(
+            target.provider,
+            &target.endpoint,
+            &target.bucket,
+            &target.region,
+            &target.prefix,
+        )
+    }
+
+    pub(super) fn from_profile(profile: &CloudSyncPrefs) -> Self {
+        Self::new(
+            profile.provider,
+            &profile.endpoint,
+            &profile.bucket,
+            &profile.region,
+            &profile.prefix,
+        )
+    }
+
+    fn new(
+        provider: CloudSyncProvider,
+        endpoint: &str,
+        bucket: &str,
+        region: &str,
+        prefix: &str,
+    ) -> Self {
+        // 已测试的地址不能含凭据。旧配置也只展示和复制去掉登录信息、查询参数及片段的地址。
+        let endpoint = endpoint.split(['?', '#']).next().unwrap_or_default();
+        let endpoint = normalize_endpoint(endpoint);
+        let fields = match provider {
+            CloudSyncProvider::WebDav => {
+                vec![("服务地址", endpoint), ("同步目录", prefix.to_owned())]
+            }
+            CloudSyncProvider::S3 => vec![
+                ("服务端点", endpoint),
+                ("存储桶", bucket.to_owned()),
+                ("区域", region.to_owned()),
+                ("对象前缀", prefix.to_owned()),
+            ],
+        };
+        Self { provider, fields }
+    }
+
+    fn clipboard_text(&self) -> String {
+        let mut lines = vec![provider_label(self.provider)];
+        lines.extend(
+            self.fields
+                .iter()
+                .map(|(label, value)| format!("{}: {value}", ct(label))),
+        );
+        lines.join("\n")
+    }
+}
+
+impl AppView {
+    pub(super) fn cloud_connection_summary(
+        &self,
+        s: &SettingsStyle,
+        summary: CloudConnectionSummary,
+        status: CloudConnectionStatus,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut labels = v_flex().flex_shrink_0().gap(px(SPACE_4));
+        let mut values = v_flex().flex_1().min_w(px(0.)).gap(px(SPACE_4));
+        for (label, value) in &summary.fields {
+            labels = labels.child(t_caption().text_color(s.text2).child(ct(label)));
+            values = values.child(
+                t_caption()
+                    .w_full()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(s.text_strong)
+                    .child(value.clone()),
+            );
+        }
+
+        let status_color = match status {
+            CloudConnectionStatus::Paused => s.text2,
+            _ => s.ok_dot,
+        };
+        let clipboard = summary.clipboard_text();
+        let copy = self
+            .cloud_hover_button(
+                s,
+                "set:conn:cloud:copy-summary",
+                SettingsButtonKind::Ghost,
+                ct("复制连接信息"),
+                true,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(clipboard.clone()));
+                this.show_notice(ct("已复制连接信息"));
+                cx.notify();
+            }));
+
+        cloud_confirm_card(s)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(SPACE_8))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(SPACE_8))
+                            .child(cloud_strong(s, provider_label(summary.provider)))
+                            .child(
+                                pill(ct(status.label()), &self.palette).text_color(status_color),
+                            ),
+                    )
+                    .child(copy),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(px(SPACE_12))
+                    .child(labels)
+                    .child(values),
+            )
+            .child(
+                t_caption()
+                    .text_color(s.text2)
+                    .child(ct("不会展示或复制密码、密钥或令牌。")),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CloudConnectionSummary;
+    use crate::state::cloud_sync::CloudSyncPrefs;
+    use fullfold_core::{CloudSyncProvider, CloudSyncTarget};
+
+    fn location(provider: CloudSyncProvider) -> CloudSyncTarget {
+        CloudSyncTarget {
+            provider,
+            endpoint: "https://example.test/dav/team/".into(),
+            bucket: "photos".into(),
+            region: "auto".into(),
+            prefix: "Team photos".into(),
+            path_style: None,
+            username: "example-account".into(),
+            secret: "example-secret".into(),
+            session_token: Some("example-token".into()),
+        }
+    }
+
+    #[test]
+    fn cloud_sync_summary_has_provider_fields_and_only_copies_locations() {
+        let dav = CloudConnectionSummary::from_target(&location(CloudSyncProvider::WebDav));
+        assert_eq!(
+            dav.fields
+                .iter()
+                .map(|(label, _)| *label)
+                .collect::<Vec<_>>(),
+            ["服务地址", "同步目录"]
+        );
+        let mut target = location(CloudSyncProvider::S3);
+        target.prefix = "long-prefix-".repeat(14);
+        let s3 = CloudConnectionSummary::from_target(&target);
+        assert_eq!(
+            s3.fields
+                .iter()
+                .map(|(label, _)| *label)
+                .collect::<Vec<_>>(),
+            ["服务端点", "存储桶", "区域", "对象前缀"]
+        );
+        assert!(s3.clipboard_text().contains(&target.prefix));
+        assert!(s3.clipboard_text().contains("auto"));
+        for value in [dav.clipboard_text(), s3.clipboard_text()] {
+            for credential in ["example-account", "example-secret", "example-token"] {
+                assert!(!value.contains(credential));
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_sync_summary_removes_sensitive_parts_from_legacy_urls() {
+        let profile = CloudSyncPrefs {
+            provider: CloudSyncProvider::WebDav,
+            endpoint:
+                "https://alice:example-password@example.test/dav/team/?token=example-token#fragment"
+                    .into(),
+            prefix: "Fullfold".into(),
+            ..Default::default()
+        };
+        let summary = CloudConnectionSummary::from_profile(&profile);
+        assert_eq!(summary.fields[0].1, "https://example.test/dav/team");
+        let copied = summary.clipboard_text();
+        for sensitive in ["alice", "example-password", "example-token", "fragment"] {
+            assert!(!copied.contains(sensitive));
+        }
+    }
+}

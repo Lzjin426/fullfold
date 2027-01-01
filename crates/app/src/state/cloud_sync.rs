@@ -10,6 +10,22 @@ use fullfold_core::{CloudSyncLocalSummary, CloudSyncMergeResult, CloudSyncTarget
 
 use super::cloud_credentials::CredentialFailure;
 
+pub(crate) const DEFAULT_CLOUD_PREFIX: &str = "Fullfold";
+
+fn webdav_form_directory(raw: &str) -> Result<String, String> {
+    if raw.chars().any(char::is_control) {
+        return Err("WebDAV 同步目录名不能包含控制字符".into());
+    }
+    let directory = match raw.trim() {
+        "" => DEFAULT_CLOUD_PREFIX,
+        name => name,
+    };
+    fullfold_core::sync::webdav::validate_webdav_directory(directory).map_err(|error| match error {
+        fullfold_core::CoreError::Unsupported(reason) => reason,
+        error => error.to_string(),
+    })
+}
+
 #[path = "cloud_sync_prefs.rs"]
 mod prefs;
 pub use prefs::*;
@@ -94,6 +110,15 @@ pub fn directory_allows_join(state: fullfold_core::CloudSyncDirectoryState) -> b
 /// 本机图库（活跃+回收站+配置）是否为空库；非空时加入必须先进入 LocalChoice。
 pub fn local_summary_is_empty(summary: &CloudSyncLocalSummary) -> bool {
     summary.active_items == 0 && summary.trashed_items == 0 && !summary.has_config
+}
+
+/// 同步对象提示里的当前本机活跃条目数：已扫描摘要优先，否则用侧栏活跃+归档计数。
+pub fn local_active_items_for_display(
+    summary: Option<&CloudSyncLocalSummary>,
+    counts_all: usize,
+    counts_archived: usize,
+) -> usize {
+    summary.map_or(counts_all + counts_archived, |summary| summary.active_items)
 }
 
 /// 表单服务商示例：只预填地址/端点与区域，不覆盖目录/前缀，也不触发测试或保存。

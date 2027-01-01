@@ -157,13 +157,27 @@ impl AppView {
                     }
                     Err(error) => {
                         self.cloud_sync.inspection = None;
-                        self.cloud_sync.local_summary = None;
                         self.cloud_sync.inspected_target = None;
                         self.cloud_sync.confirm_create = false;
                         self.cloud_sync.confirm_join = false;
                         self.cloud_sync.inspect_error = Some(sanitize_error_message(&error));
                         self.cloud_sync.page = CloudSyncPage::Form;
                     }
+                }
+            }
+            Msg::CloudSyncLocalSummaryDone {
+                request_id,
+                library_stamp,
+                result,
+            } => {
+                if library_stamp != current_stamp
+                    || request_id != self.cloud_sync.local_summary_request_id
+                {
+                    return;
+                }
+                if let Ok(local) = result {
+                    self.cloud_sync.local_summary = Some(local);
+                    cx.notify();
                 }
             }
             Msg::CloudSyncPendingDone {

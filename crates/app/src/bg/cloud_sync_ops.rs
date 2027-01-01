@@ -243,6 +243,15 @@ impl CloudSyncRuntime {
                             target,
                         });
                     }
+                    CloudJob::LocalSummary {
+                        request_id,
+                        library_stamp,
+                    } => {
+                        self.send(CloudSyncCommand::LocalSummary {
+                            request_id,
+                            library_stamp,
+                        });
+                    }
                     CloudJob::Pending {
                         request_id,
                         library_stamp,

@@ -130,7 +130,7 @@ impl Default for CloudSyncPrefs {
             endpoint: String::new(),
             bucket: String::new(),
             region: String::new(),
-            prefix: "Fullfold".to_string(),
+            prefix: super::DEFAULT_CLOUD_PREFIX.to_string(),
             auto_sync: false,
             secure_store: false,
             last_success_at: None,
@@ -434,7 +434,7 @@ pub fn parse_prefs_file(text: &str) -> BTreeMap<String, CloudSyncPrefs> {
                     region.to_string()
                 },
                 prefix: if prefix.is_empty() {
-                    "Fullfold".to_string()
+                    super::DEFAULT_CLOUD_PREFIX.to_string()
                 } else {
                     prefix.to_string()
                 },

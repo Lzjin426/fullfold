@@ -8,6 +8,55 @@ use crate::state::cloud_sync::{
 };
 use fullfold_core::{CloudSyncProvider, CloudSyncTarget};
 
+fn webdav_form(prefix: &str) -> CloudSyncState {
+    CloudSyncState {
+        provider: CloudSyncProvider::WebDav,
+        endpoint: "https://example.test/dav/team/library/".into(),
+        username: "alice".into(),
+        secret: "example-password".into(),
+        prefix: prefix.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn webdav_form_defaults_blank_and_preserves_safe_names_under_a_nested_address() {
+    use fullfold_core::sync::webdav::webdav_directory_endpoint;
+
+    for (input, expected, encoded) in [
+        ("", "Fullfold", "Fullfold"),
+        (" 　", "Fullfold", "Fullfold"),
+        ("Fullfold", "Fullfold", "Fullfold"),
+        (" Team photos ", "Team photos", "Team%20photos"),
+        ("图库", "图库", "%E5%9B%BE%E5%BA%93"),
+    ] {
+        let target = webdav_form(input).build_target().unwrap();
+        assert_eq!(target.prefix, expected);
+        assert_eq!(
+            webdav_directory_endpoint(&target.endpoint, &target.prefix).unwrap(),
+            format!("https://example.test/dav/team/library/{encoded}/")
+        );
+    }
+}
+
+#[test]
+fn webdav_form_keeps_the_specific_core_reason_for_unsafe_names() {
+    use fullfold_core::sync::webdav::validate_webdav_directory;
+
+    for name in [".", "..", "other/child", "other\\child", "../outside", "bad?", "bad#", "%2e%2e", "bad.", &"a".repeat(129)] {
+        let Err(fullfold_core::CoreError::Unsupported(reason)) = validate_webdav_directory(name) else {
+            panic!("core accepted invalid test folder {name:?}");
+        };
+        assert_eq!(webdav_form(name).build_target().unwrap_err(), reason, "{name:?}");
+        assert!(crate::i18n::has_key(&reason), "{reason}");
+    }
+    for name in ["x\u{7f}y", "\t", "Trailing\n"] {
+        let reason = webdav_form(name).build_target().unwrap_err();
+        assert_eq!(reason, "WebDAV 同步目录名不能包含控制字符");
+        assert!(crate::i18n::has_key(&reason));
+    }
+}
+
 #[test]
 fn reconnect_after_disconnect_restores_profile_key_without_overwriting_existing() {
     let target = CloudSyncTarget {
@@ -129,22 +178,26 @@ fn loaded_profile_never_rehydrates_credentials_and_target_redacts() {
 #[test]
 fn build_target_requires_required_fields_and_keeps_secret_masked() {
     let mut state = CloudSyncState::default();
-    assert_eq!(state.build_target(), Err("请填写 WebDAV 服务地址"));
+    assert_eq!(state.build_target().unwrap_err(), "请填写 WebDAV 服务地址");
     state.endpoint = "https://dav.example.test/".into();
-    assert_eq!(state.build_target(), Err("请填写 WebDAV 账号"));
+    assert_eq!(state.build_target().unwrap_err(), "请填写 WebDAV 账号");
     state.username = "alice".into();
-    assert_eq!(state.build_target(), Err("请填写 WebDAV 密码或应用密码"));
+    assert_eq!(state.build_target().unwrap_err(), "请填写 WebDAV 密码或应用密码");
     state.secret = "alice-secret-value".into();
     let webdav = state.build_target().unwrap();
     assert_eq!(webdav.provider, CloudSyncProvider::WebDav);
     assert_eq!(webdav.endpoint, "https://dav.example.test/");
     assert_eq!(webdav.secret, "alice-secret-value");
     state.provider = CloudSyncProvider::S3;
-    assert_eq!(state.build_target(), Err("请填写存储桶 Bucket"));
+    assert_eq!(state.build_target().unwrap_err(), "请填写存储桶 Bucket");
     state.bucket = "bucket".into();
     state.region.clear();
     state.prefix.clear();
-    assert_eq!(state.build_target(), Err("请填写对象前缀（默认 Fullfold）"));
+    let defaulted = state.build_target().unwrap();
+    assert_eq!(defaulted.prefix, "Fullfold");
+    assert_eq!(defaulted.region, "auto");
+    state.prefix = "   ".into();
+    assert_eq!(state.build_target().unwrap().prefix, "Fullfold");
     state.prefix = "Fullfold".into();
     let s3 = state.build_target().unwrap();
     assert_eq!(s3.region, "auto");
@@ -411,7 +464,7 @@ fn cloud_sync_ui_contract_covers_library_merge_connected_and_errors() {
         "cloud_sync_cancel_change_account",
         "cloud_sync_disable_secure_store_now(cx)",
         "cloud_sync_enable_secure_store_now",
-        "cloud_remote_location",
+        "cloud_connection_summary",
         "上次成功 · {}",
         "上次尝试 · {}",
         "管理连接",
@@ -532,16 +585,39 @@ fn unavailable_guards_cover_demo_no_library_readonly_icloud_and_wasm() {
 }
 
 #[test]
-fn confirm_shows_full_s3_target_and_new_sync_mode_copy() {
+fn connection_summary_is_shared_and_sync_mode_copy_is_preserved() {
     let ui = include_str!("../../src/ui/settings/cloud_sync.rs");
-    assert!(ui.contains("S3 · {} · 桶 {} · 区域 {} · 前缀 {}"));
     assert!(ui.contains("cloud_sync_unavailable_reason("));
+    let choose = include_str!("../../src/ui/settings/cloud_sync_choose.rs");
+    assert!(choose.contains("CloudConnectionSummary::from_target(target)"));
     let connected = include_str!("../../src/ui/settings/cloud_sync_connected.rs");
-    assert!(connected.contains("cloud_remote_location("));
+    assert!(connected.contains("CloudConnectionSummary::from_profile(&profile)"));
     let library = include_str!("../../src/ui/settings/cloud_sync_library.rs");
+    assert!(library.contains("CloudConnectionStatus::MergeReady"));
     assert!(library.contains("允许系统在本机保存凭据，重启后仍能自动连接。"));
     assert!(library.contains("应用运行、电脑唤醒时，每 2 分钟检查当前图库的更新。"));
     assert!(!library.contains("记住密码"));
+    let onboarding = include_str!("../../src/ui/settings/cloud_sync_onboarding.rs");
+    assert!(onboarding.matches("cloud_local_library_block").count() >= 2);
+    let choose = include_str!("../../src/ui/settings/cloud_sync_choose.rs");
+    assert!(choose.contains("cloud_local_library_block"));
+    assert!(choose.contains("本机图库：『{}』（活跃 {} 条）"));
+    assert!(crate::i18n::has_key("本机图库：『{}』（活跃 {} 条）"));
+    assert!(crate::i18n::has_key("云同步只作用于当前打开的本机图库；需同步其他图库时，请先在应用左下角切换本机图库，再进入云同步。"));
+}
+
+#[test]
+fn local_library_context_prefers_scanned_summary_and_falls_back_to_active_counts() {
+    use crate::state::cloud_sync::local_active_items_for_display;
+    use fullfold_core::CloudSyncLocalSummary;
+
+    assert_eq!(local_active_items_for_display(None, 3, 2), 5);
+    let summary = CloudSyncLocalSummary {
+        active_items: 7,
+        trashed_items: 1,
+        has_config: false,
+    };
+    assert_eq!(local_active_items_for_display(Some(&summary), 3, 2), 7);
 }
 
 #[test]

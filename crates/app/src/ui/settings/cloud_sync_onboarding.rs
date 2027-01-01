@@ -6,6 +6,7 @@ use gpui_kit::component::input::{Input, InputState};
 use crate::palette::mix;
 
 use super::cloud_sync::*;
+use crate::state::cloud_sync::DEFAULT_CLOUD_PREFIX;
 use super::rows::*;
 use super::*;
 
@@ -138,6 +139,7 @@ impl AppView {
             ));
         cloud_page_stack()
             .child(hero)
+            .child(self.cloud_local_library_block(s))
             .child(cards)
             .child(self.cloud_scope_block(s, cx))
     }
@@ -213,7 +215,7 @@ impl AppView {
                     self.cloud_sync.secret = "example-password".to_string();
                 }
                 if self.cloud_sync.prefix.trim().is_empty() {
-                    self.cloud_sync.prefix = "Fullfold".to_string();
+                    self.cloud_sync.prefix = DEFAULT_CLOUD_PREFIX.to_string();
                 }
             }
             CloudSyncProvider::S3 => {
@@ -233,7 +235,7 @@ impl AppView {
                     self.cloud_sync.secret = "example-secret".to_string();
                 }
                 if self.cloud_sync.prefix.trim().is_empty() {
-                    self.cloud_sync.prefix = "Fullfold".to_string();
+                    self.cloud_sync.prefix = DEFAULT_CLOUD_PREFIX.to_string();
                 }
             }
         }
@@ -517,7 +519,14 @@ impl AppView {
                     s,
                     ct("同步目录"),
                     cloud_input_element(s, &inputs.prefix, busy),
-                );
+                )
+                .child(cloud_note(
+                    s,
+                    ctf(
+                        "填写服务地址下的一级目录名。留空时使用 {}。",
+                        &[("0", DEFAULT_CLOUD_PREFIX.to_string())],
+                    ),
+                ));
                 fields = fields
                     .child(endpoint)
                     .child(h_flex().w_full().items_start().gap(px(12.)).child(username).child(secret))
@@ -568,6 +577,7 @@ impl AppView {
             .w_full()
             .gap(px(10.))
             .child(header)
+            .child(self.cloud_local_library_block(s))
             .child(fields)
             .child(self.cloud_presets_block(s, cx));
         if reconnect_confirm {

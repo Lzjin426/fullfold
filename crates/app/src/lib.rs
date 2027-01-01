@@ -387,6 +387,7 @@ impl AppView {
             msg @ (Msg::CloudSyncStatusDone { .. }
             | Msg::CloudSyncTestDone { .. }
             | Msg::CloudSyncInspectDone { .. }
+            | Msg::CloudSyncLocalSummaryDone { .. }
             | Msg::CloudSyncPendingDone { .. }
             | Msg::CloudSyncMergeProgress { .. }
             | Msg::CloudSyncMergePreviewDone { .. }

@@ -111,16 +111,16 @@ pub(crate) fn set_lang(lang: Lang) {
     }
 }
 
-/// 按指定语言翻译静态源文案；未知键回退中文源文案。
-pub(crate) fn translate_for(lang: Lang, zh: &'static str) -> &'static str {
+/// 按指定语言翻译源文案；未知键回退中文源文案。
+pub(crate) fn translate_for(lang: Lang, zh: &str) -> &str {
     if lang == Lang::ZhCn {
         return zh;
     }
     dict().get(zh).copied().unwrap_or(zh)
 }
 
-/// 翻译一条静态源文案；未知键回退中文源文案。
-pub(crate) fn t(zh: &'static str) -> &'static str {
+/// 翻译一条源文案；未知键回退中文源文案。
+pub(crate) fn t(zh: &str) -> &str {
     translate_for(lang(), zh)
 }
 

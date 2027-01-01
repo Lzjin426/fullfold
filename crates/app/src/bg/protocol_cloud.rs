@@ -23,6 +23,11 @@ pub enum CloudJob {
         library_stamp: String,
         target: CloudSyncTarget,
     },
+    /// 只读扫描当前本机图库的云同步摘要（不联网）。
+    LocalSummary {
+        request_id: u64,
+        library_stamp: String,
+    },
     /// 读取有限条待上传/被隔离条目。
     Pending {
         request_id: u64,

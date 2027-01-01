@@ -119,6 +119,9 @@ impl AppView {
     }
 
     pub(crate) fn cloud_sync_enter(&mut self, cx: &mut Context<Self>) {
+        if !self.is_fake {
+            self.cloud_sync_request_local_summary(cx);
+        }
         if self.cloud_sync_stamp().is_some() && !self.is_fake {
             self.cloud_sync_request_status(cx);
             self.cloud_sync_request_pending(cx);
@@ -129,6 +132,23 @@ impl AppView {
                 self.cloud_sync_request_conflicts(cx);
             }
         }
+    }
+
+    pub(crate) fn cloud_sync_request_local_summary(&mut self, cx: &mut Context<Self>) {
+        let Some(stamp) = self.cloud_sync_stamp() else {
+            return;
+        };
+        if self.is_fake {
+            return;
+        }
+        self.cloud_sync.local_summary_request_id =
+            self.cloud_sync.local_summary_request_id.wrapping_add(1);
+        let request_id = self.cloud_sync.local_summary_request_id;
+        self.bg.send(Job::CloudSync(CloudJob::LocalSummary {
+            request_id,
+            library_stamp: stamp,
+        }));
+        cx.notify();
     }
 
     pub(crate) fn cloud_sync_request_status(&mut self, cx: &mut Context<Self>) {
@@ -181,7 +201,7 @@ impl AppView {
         let target = match self.cloud_sync.build_target() {
             Ok(target) => target,
             Err(key) => {
-                self.cloud_sync.test.result = Some(Err(crate::i18n::t(key).to_string()));
+                self.cloud_sync.test.result = Some(Err(crate::i18n::t(&key).to_string()));
                 cx.notify();
                 return;
             }
@@ -192,7 +212,6 @@ impl AppView {
         self.cloud_sync.test.result = None;
         self.cloud_sync.inspect_error = None;
         self.cloud_sync.inspection = None;
-        self.cloud_sync.local_summary = None;
         self.cloud_sync.inspected_target = None;
         self.cloud_sync.confirm_create = false;
         self.cloud_sync.confirm_join = false;
@@ -210,7 +229,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Err(key) = self.cloud_sync.build_target() {
-            self.show_notice(crate::i18n::t(key).to_string());
+            self.show_notice(crate::i18n::t(&key).to_string());
             return;
         }
         self.cloud_sync.confirm_action = Some(action);
@@ -297,7 +316,7 @@ impl AppView {
             None => match self.cloud_sync.build_target() {
                 Ok(target) => target,
                 Err(key) => {
-                    self.cloud_sync.run.error = Some(crate::i18n::t(key).to_string());
+                    self.cloud_sync.run.error = Some(crate::i18n::t(&key).to_string());
                     cx.notify();
                     return;
                 }
