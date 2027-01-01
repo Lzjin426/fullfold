@@ -28,6 +28,27 @@ impl CloudConnectionStatus {
     }
 }
 
+fn authority_looks_like_host(authority: &str) -> bool {
+    if authority.starts_with('[') {
+        return authority.contains(']');
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) => {
+            if host.contains(':')
+                || (!port.is_empty() && !port.bytes().all(|byte| byte.is_ascii_digit()))
+            {
+                return false;
+            }
+            host
+        }
+        None => authority,
+    };
+    !host.is_empty()
+        && (host.contains('.')
+            || host == "localhost"
+            || host.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 fn sanitized_endpoint(raw: &str) -> String {
     let trimmed = raw.trim();
     let (scheme, rest) = match trimmed.split_once("://") {
@@ -37,14 +58,11 @@ fn sanitized_endpoint(raw: &str) -> String {
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let tail = &rest[authority_end..];
-    let malformed_userinfo = !authority.contains('@')
-        && rest.contains('@')
-        && authority.rsplit_once(':').is_some_and(|(_, port)| {
-            !port.is_empty() && !port.bytes().all(|byte| byte.is_ascii_digit())
-        });
     let clean_rest = if let Some((_, host)) = authority.rsplit_once('@') {
         format!("{host}{tail}")
-    } else if malformed_userinfo {
+    } else if rest.contains('@') && !authority_looks_like_host(authority) {
+        // 非标准旧配置可能把 `/`、`?`、`#` 放进未编码的 userinfo，导致 `@` 落在首个分隔符之后。
+        // 无法确认主机时保守丢弃最后一个 `@` 之前的全部内容，绝不展示疑似凭据片段。
         rest.rsplit_once('@')
             .map_or_else(|| rest.to_string(), |(_, host_and_tail)| host_and_tail.to_string())
     } else {
@@ -270,9 +288,20 @@ mod tests {
             ("https://alice:pa?ss@example.test/dav", "https://example.test/dav"),
             ("https://alice:pa/ss@example.test/dav", "https://example.test/dav"),
             ("alice:secret@example.test/dav", "example.test/dav"),
+            ("https://alice:123?ss@example.test/dav", "https://example.test/dav"),
+            ("https://alice:123/ss@example.test/dav", "https://example.test/dav"),
+            ("https://alice?ss@example.test/dav", "https://example.test/dav"),
             (
                 "https://example.test/dav/user@example.com?email=alice@example.com",
                 "https://example.test/dav/user@example.com",
+            ),
+            (
+                "http://[::1]/dav/user@example.com",
+                "http://[::1]/dav/user@example.com",
+            ),
+            (
+                "https://[2001:db8::1]/dav/user@example.com?email=alice@example.com",
+                "https://[2001:db8::1]/dav/user@example.com",
             ),
         ];
         for (raw, expected) in cases {
@@ -287,6 +316,9 @@ mod tests {
             let copied = summary.clipboard_text();
             for sensitive in ["alice", "pa?", "pa/", "secret", "email="] {
                 assert!(!copied.contains(sensitive), "raw={raw} leaked {sensitive}");
+            }
+            if raw.contains(":123") {
+                assert!(!copied.contains("123"), "raw={raw} leaked numeric password");
             }
         }
     }
