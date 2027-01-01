@@ -137,12 +137,8 @@ impl AppView {
         self.cloud_sync_back_to_home(window, cx);
     }
 
-    /// 表单底部按钮：未测试/失败时测试连接；测试成功且已通过只读检查前先检查云端。
-    pub(crate) fn cloud_sync_primary_form_action(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// 首次连接一次点击完成两项只读检查；重连沿用原有凭据确认流程。
+    pub(crate) fn cloud_sync_primary_form_action(&mut self, cx: &mut Context<Self>) {
         if self.cloud_sync.test.pending
             || self.cloud_sync.run.pending
             || self.cloud_sync.inspect_pending
@@ -152,21 +148,17 @@ impl AppView {
         if self.cloud_sync.reconnect_mode {
             match self.cloud_sync.test.result.clone() {
                 Some(Ok(())) => self.cloud_sync_begin_reconnect_submit(cx),
-                _ => self.cloud_sync_test_connection(cx),
+                _ => self.cloud_sync_test_connection(false, cx),
             }
             return;
         }
         match self.cloud_sync.test.result.clone() {
-            Some(Ok(())) => self.cloud_sync_begin_inspect(window, cx),
-            _ => self.cloud_sync_test_connection(cx),
+            Some(Ok(())) => self.cloud_sync_begin_inspect(cx),
+            _ => self.cloud_sync_test_connection(true, cx),
         }
     }
 
-    pub(crate) fn cloud_sync_begin_inspect(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn cloud_sync_begin_inspect(&mut self, cx: &mut Context<Self>) {
         let Some(stamp) = self.cloud_sync_stamp() else {
             return;
         };

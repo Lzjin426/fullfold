@@ -294,7 +294,9 @@ fn cloud_sync_ui_contract_covers_onboarding_form_and_scope_facts() {
     }
 
     for label in [
-        "选择连接方式",
+        "连接云存储",
+        "连接并继续",
+        "仅检查连接",
         "WebDAV 网盘",
         "S3 兼容对象存储",
         "用网盘地址和账号连接",
@@ -357,9 +359,9 @@ fn cloud_sync_ui_contract_covers_onboarding_form_and_scope_facts() {
     assert!(!onboarding.contains("cloud_sync_test_connection(cx);\n                            this.cloud_sync_apply_sync_mode"));
 
     for label in [
-        "选择云端图库",
+        "确认同步图库",
         "加入已有云端图库",
-        "这台电脑新建云端图库",
+        "新建云端图库",
         "cloud_sync_choose_join",
         "cloud_sync_choose_create_begin",
         "cloud_sync_confirm_create_run",
@@ -369,7 +371,7 @@ fn cloud_sync_ui_contract_covers_onboarding_form_and_scope_facts() {
     ] {
         assert!(choose.contains(label), "选择图库页缺少：{label}");
     }
-    assert!(choose.contains("当前目录或对象前缀被其他文件或内容占用"));
+    assert!(choose.contains("云端位置已被占用"));
 
     let test_fn = actions
         .split_once("pub(crate) fn cloud_sync_test_connection")
@@ -394,8 +396,11 @@ fn cloud_sync_ui_contract_covers_library_merge_connected_and_errors() {
     let onboarding = include_str!("../../src/ui/settings/cloud_sync_onboarding.rs");
 
     for label in [
-        "合并到云端图库",
-        "不合并，另建空图库",
+        "把本机内容也同步过去",
+        "只下载云端图库",
+        "接下来同步「{}」",
+        "本机合并完成。原图库「{}」完整保留。",
+        "{} 条新增内容待上传",
         "cloud_sync_start_merge_preview",
         "cloud_sync_choose_no_merge",
         "cloud_sync_confirm_join_run",
@@ -599,10 +604,10 @@ fn connection_summary_is_shared_and_sync_mode_copy_is_preserved() {
     assert!(library.contains("本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新。"));
     assert!(!library.contains("记住密码"));
     let onboarding = include_str!("../../src/ui/settings/cloud_sync_onboarding.rs");
-    assert!(onboarding.matches("cloud_local_library_block").count() >= 2);
+    assert!(onboarding.contains("cloud_local_library_block"));
     let choose = include_str!("../../src/ui/settings/cloud_sync_choose.rs");
     assert!(choose.contains("cloud_local_library_block"));
-    assert!(choose.contains("本机图库：『{}』（{} 条内容）"));
+    assert!(ui.contains("本机图库：『{}』（{} 条内容）"));
     assert!(crate::i18n::has_key("本机图库：『{}』（{} 条内容）"));
     assert!(crate::i18n::has_key("云同步只作用于当前打开的本机图库；需同步其他图库时，请先在应用左下角切换本机图库，再进入云同步。"));
 }
@@ -921,7 +926,7 @@ fn blocked_status_card_is_shown_whenever_status_has_blocked_changes_and_busy_dis
     assert!(onboarding.contains(".h(px(CLOUD_FORM_VIEWPORT_H))"));
     assert!(onboarding.contains(".flex_1()"));
     assert!(onboarding.contains(".min_h(px(0.))"));
-    assert!(onboarding.contains(".child(cloud_stepper(&p, s, 2))"));
+    assert!(onboarding.contains("cloud_stepper(&p, s, 1)"));
     assert!(onboarding.contains(".child(scroll_body)"));
     assert!(onboarding.contains(".child(footer)"));
 }
@@ -1137,17 +1142,15 @@ fn library_exists_zero_item_directory_disables_create_and_keeps_existing_guard()
     assert!(!occupied.create && !occupied.join);
 
     let choose = include_str!("../../src/ui/settings/cloud_sync_choose.rs");
-    assert!(choose.contains("cloud_library_choice_availability(directory)"));
-    assert!(choose.contains("let join_enabled = availability.join && !options_disabled;"));
-    assert!(choose.contains("let create_enabled = availability.create && !options_disabled;"));
-    assert!(choose.contains("directory_allows_create(inspection.directory)"));
-    assert!(choose.contains("directory_allows_join(inspection.directory)"));
-    assert!(choose.contains("if confirm_create && create_enabled"));
+    assert!(choose.contains("directory.map(cloud_library_choice_availability)"));
+    assert!(choose.contains("if can_join"));
+    assert!(choose.contains("else if can_create && !confirm_create"));
+    assert!(choose.contains("if confirm_create"));
     for key in [
-        "此目录已有云端图库（当前 0 条），也是既有云库，不能覆盖新建；可加入已有云端图库（可合并或单独下载）。要新建请返回上一步更换同步目录/前缀。",
-        "此目录已有云端图库，不能覆盖新建；可加入已有云端图库（可合并或单独下载），原图库保留。要新建请返回上一步更换同步目录/前缀。",
-        "当前目录已有云端图库（即使 0 条也是既有云库），不能覆盖新建；请返回上一步更换同步目录/前缀。",
-        "当前目录或对象前缀被其他文件占用，不能新建；请返回上一步更换同步目录/前缀。",
+        "找到了云端图库 · {} 条",
+        "未找到云端图库",
+        "云端位置已被占用",
+        "返回修改连接",
     ] {
         assert!(crate::i18n::has_key(key), "缺少词典：{key}");
     }
@@ -1319,7 +1322,7 @@ fn cloud_ui_uses_plain_item_counts_and_explains_sync_directory_semantics() {
     assert!(!crate::i18n::has_key("本机「{}」已有 {} 条活跃内容{}。可合并或单独下载，原图库保留。"));
     assert!(!crate::i18n::has_key("云端图库有 {} 条{}。本机「{}」有 {} 条活跃内容，回收站 {} 条留在原库。"));
     let choose = include_str!("../../src/ui/settings/cloud_sync_choose.rs");
-    assert!(choose.contains("本机「{}」已有 {} 条内容{}"));
+    assert!(choose.contains("cloud_local_library_block"));
     let library = include_str!("../../src/ui/settings/cloud_sync_library.rs");
     assert!(library.contains("本机「{}」有 {} 条内容"));
     let merge = include_str!("../../src/ui/settings/cloud_sync_merge.rs");
@@ -1368,9 +1371,9 @@ fn auto_sync_toggle_and_copy_match_real_behavior() {
     let auto_idle = "自动同步已开启：本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新";
     assert_eq!(cloud_idle_status_key(true, true, true), auto_idle);
     assert_eq!(cloud_idle_status_key(true, true, false), auto_idle);
-    assert_eq!(cloud_idle_status_key(false, true, true), "本机已收齐云端更新。");
+    assert_eq!(cloud_idle_status_key(false, true, true), "这台电脑与云端图库已完成最近一轮同步。");
     assert_eq!(cloud_idle_status_key(false, true, false), "当前图库没有待上传的内容。");
-    assert_eq!(cloud_idle_status_key(true, false, true), "本机已收齐云端更新。");
+    assert_eq!(cloud_idle_status_key(true, false, true), "这台电脑与云端图库已完成最近一轮同步。");
 
     let status = include_str!("../../src/ui/settings/cloud_sync_status.rs");
     assert!(status.contains("cloud_idle_status_key("));

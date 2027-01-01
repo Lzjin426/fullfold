@@ -32,6 +32,10 @@ fn webdav_form_directory(raw: &str) -> Result<String, String> {
 mod prefs;
 pub use prefs::*;
 
+#[path = "cloud_sync_location.rs"]
+mod location;
+pub(crate) use location::CloudSyncLocation;
+
 #[path = "cloud_sync_transitions.rs"]
 mod transitions;
 
@@ -52,6 +56,23 @@ pub enum CloudSyncPage {
     SyncChoice,
     Connected,
     Disconnected,
+}
+
+#[derive(Clone, Default)]
+pub struct CloudSyncTestUi {
+    pub pending: bool,
+    pub request_id: u64,
+    pub result: Option<Result<(), String>>,
+    pub inspect_on_success: bool,
+}
+
+impl CloudSyncTestUi {
+    pub fn finish(&mut self, result: Result<(), String>) -> bool {
+        self.pending = false;
+        let inspect = std::mem::take(&mut self.inspect_on_success) && result.is_ok();
+        self.result = Some(result);
+        inspect
+    }
 }
 
 /// 连接成功后的三种同步方式选择。
@@ -239,7 +260,7 @@ pub fn cloud_idle_status_key(
     if auto_sync && active {
         "自动同步已开启：本机改动自动上传；启动或切回应用会立即核对；应用后台运行时约每 2 分钟自动核对云端更新"
     } else if last_success {
-        "本机已收齐云端更新。"
+        "这台电脑与云端图库已完成最近一轮同步。"
     } else {
         "当前图库没有待上传的内容。"
     }

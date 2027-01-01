@@ -382,7 +382,7 @@ impl AppView {
         }
         CloudStatusView {
             tone: CloudStatusTone::Ok,
-            title: ct("已同步"),
+            title: if profile.last_success_at.is_some() { ct("本轮同步已完成") } else { ct("已连接") },
             desc: ct(cloud_idle_status_key(
                 profile.auto_sync,
                 active,

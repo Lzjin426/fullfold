@@ -74,7 +74,7 @@ pub(super) fn cloud_page_stack() -> Div {
 }
 
 pub(super) fn cloud_stepper(p: &Palette, s: &SettingsStyle, current: u8) -> Div {
-    let steps = ["1 连接方式", "2 测试连接", "3 选择图库"];
+    let steps = ["连接云存储", "确认同步图库"];
     let mut row = h_flex().items_center().gap(px(6.));
     for (index, label) in steps.into_iter().enumerate() {
         if index > 0 {
@@ -95,6 +95,19 @@ pub(super) fn cloud_stepper(p: &Palette, s: &SettingsStyle, current: u8) -> Div 
         );
     }
     h_flex().w_full().justify_end().child(row)
+}
+
+pub(super) fn cloud_keyboard_control(
+    control: Stateful<Div>,
+    accent: Hsla,
+    enabled: bool,
+) -> Stateful<Div> {
+    control.when(enabled, |control| {
+        control
+            .focusable()
+            .tab_index(0)
+            .focus_visible(move |style| style.shadow(crate::ui::shared::pill::focus_ring(accent)))
+    })
 }
 
 pub(super) fn cloud_icon_tile(
@@ -396,7 +409,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let hover = if enabled { self.hover_value(id) } else { 0.0 };
-        button_shell(s, id, kind, hover, enabled)
+        cloud_keyboard_control(
+            button_shell(s, id, kind, hover, enabled),
+            self.palette.accent,
+            enabled,
+        )
             .child(label)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 this.set_hover_target(id, if *hovered { 1. } else { 0. });
@@ -549,12 +566,14 @@ impl AppView {
                     ),
             )
             .child(icon_el(IconName::ChevronRight, 15., s.text3));
-        card.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-            if enabled {
-                this.set_hover_target(id, if *hovered { 1. } else { 0. });
-                cx.notify();
-            }
-        }))
+        cloud_keyboard_control(card, self.palette.accent, enabled).on_hover(cx.listener(
+            move |this, hovered: &bool, _, cx| {
+                if enabled {
+                    this.set_hover_target(id, if *hovered { 1. } else { 0. });
+                    cx.notify();
+                }
+            },
+        ))
     }
 
     pub(super) fn cloud_info_surface(&self, s: &SettingsStyle, lines: Vec<Div>) -> Div {
@@ -598,7 +617,7 @@ impl AppView {
             )
             .child(cloud_note(
                 s,
-                ct("云同步只作用于当前打开的本机图库；需同步其他图库时，请先在应用左下角切换本机图库，再进入云同步。"),
+                ct("要同步其他本机图库，请先在应用左下角切换。"),
             ))
     }
 

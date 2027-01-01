@@ -130,9 +130,9 @@ pub fn webdav_directory_endpoint(base: &str, directory: &str) -> Result<String> 
         }
         segments.push(&name).push("");
     }
-    // 交给构造函数再统一校验一遍路径与编码，避免双重规则漂移。
+    // 与构造函数统一校验路径与编码，无需初始化 HTTP 客户端。
     let text = base_url.to_string();
-    let _ = WebDavStorage::new(&text, "", "")?;
+    WebDavStorage::parse_location(&text)?;
     Ok(text)
 }
 
@@ -197,13 +197,7 @@ enum LockAcquisition {
 }
 
 impl WebDavStorage {
-    /// 创建 WebDAV 存储。`base_url` 必须是 HTTPS；仅 `localhost`/回环 IP 允许 HTTP。
-    /// 凭据只保存在内存，不进入 URL、图库或日志。
-    pub fn new(
-        base_url: &str,
-        username: impl Into<String>,
-        password: impl Into<String>,
-    ) -> Result<Self> {
+    fn parse_location(base_url: &str) -> Result<(Url, String)> {
         let trimmed = base_url.trim();
         let mut url = Url::parse(trimmed)
             .map_err(|error| CoreError::Corrupt(format!("WebDAV 地址非法：{error}")))?;
@@ -243,6 +237,17 @@ impl WebDavStorage {
         {
             return Err(CoreError::Corrupt("WebDAV 地址路径非法".to_string()));
         }
+        Ok((url, base_path_decoded))
+    }
+
+    /// 创建 WebDAV 存储。`base_url` 必须是 HTTPS；仅 `localhost`/回环 IP 允许 HTTP。
+    /// 凭据只保存在内存，不进入 URL、图库或日志。
+    pub fn new(
+        base_url: &str,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Result<Self> {
+        let (url, base_path_decoded) = Self::parse_location(base_url)?;
         let username = username.into();
         let password = password.into();
         if username.contains(':')

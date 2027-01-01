@@ -30,6 +30,7 @@ impl AppView {
             s,
             CloudConnectionSummary::from_profile(&profile),
             if paused { CloudConnectionStatus::Paused } else { CloudConnectionStatus::Connected },
+            true,
             cx,
         );
         let now_ms = cloud_now_ms();
@@ -66,7 +67,7 @@ impl AppView {
             .gap(px(10.))
             .child(cloud_icon_tile(&p, s, IconName::Cloud, 38.))
             .child(
-                cloud_strong(s, lib_name)
+                cloud_strong(s, ctf("当前同步图库「{}」", &[("0", lib_name)]))
                     .flex_1()
                     .min_w(px(0.))
                     .whitespace_normal(),
@@ -355,7 +356,7 @@ impl AppView {
             }
             status_card = status_card.child(btn);
         }
-        rows.push(status_card);
+        rows.insert(1, status_card);
         if let Some(retry) = &self.cloud_sync.run.retry {
             rows.push(cloud_note(s, ctf(
                 "已安排第 {} / {} 次自动重试",

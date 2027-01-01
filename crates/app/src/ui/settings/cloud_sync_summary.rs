@@ -3,7 +3,7 @@
 use fullfold_core::{CloudSyncProvider, CloudSyncTarget};
 
 use crate::state::cloud_credentials::normalize_endpoint;
-use crate::state::cloud_sync::CloudSyncPrefs;
+use crate::state::cloud_sync::{CloudSyncLocation, CloudSyncPage, CloudSyncPrefs};
 use crate::ui::metrics::{SPACE_4, SPACE_8, SPACE_12};
 
 use super::cloud_sync::{cloud_confirm_card, cloud_strong, ct, provider_label};
@@ -79,6 +79,7 @@ fn sanitized_endpoint(raw: &str) -> String {
 pub(super) struct CloudConnectionSummary {
     provider: CloudSyncProvider,
     fields: Vec<(&'static str, String)>,
+    location: CloudSyncLocation,
 }
 
 impl CloudConnectionSummary {
@@ -109,7 +110,8 @@ impl CloudConnectionSummary {
         region: &str,
         prefix: &str,
     ) -> Self {
-        // 已测试的地址不能含凭据。旧配置也只展示和复制去掉登录信息、查询参数及片段的地址。
+        let location = CloudSyncLocation::new(provider, endpoint, bucket, region, prefix);
+        // 旧配置也只展示去掉登录信息、查询参数及片段的地址。
         let endpoint = sanitized_endpoint(endpoint);
         let fields = match provider {
             CloudSyncProvider::WebDav => {
@@ -122,26 +124,54 @@ impl CloudConnectionSummary {
                 ("对象前缀", prefix.to_owned()),
             ],
         };
-        Self { provider, fields }
+        Self { provider, fields, location }
     }
 
-    fn clipboard_text(&self) -> String {
-        let mut lines = vec![provider_label(self.provider)];
-        lines.extend(
-            self.fields
-                .iter()
-                .map(|(label, value)| format!("{}: {value}", ct(label))),
-        );
-        lines.join("\n")
+    fn clipboard_text(&self) -> Option<String> {
+        self.location.encode()
     }
 }
 
 impl AppView {
+    pub(super) fn cloud_paste_connection_button(
+        &self,
+        s: &SettingsStyle,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        h_flex().w_full().child(
+            self.cloud_hover_button(
+                s, "set:conn:cloud:paste-connection", SettingsButtonKind::Secondary,
+                ct("粘贴连接信息"), enabled, cx,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                let cloud = &mut this.cloud_sync;
+                if cloud.page != CloudSyncPage::Form || cloud.reconnect_mode
+                    || cloud.test.pending || cloud.inspect_pending || cloud.run.pending
+                {
+                    return;
+                }
+                let location = cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .and_then(|text| CloudSyncLocation::decode(&text));
+                let Some(location) = location else {
+                    this.show_notice(ct("请先在另一台电脑的 Fullfold 中复制连接信息。"));
+                    return;
+                };
+                location.apply_to(cloud);
+                this.sync_cloud_sync_inputs(window, cx);
+                this.show_notice(ct("已填入云存储位置，请重新输入此位置的凭据。"));
+                cx.notify();
+            })),
+        )
+    }
+
     pub(super) fn cloud_connection_summary(
         &self,
         s: &SettingsStyle,
         summary: CloudConnectionSummary,
         status: CloudConnectionStatus,
+        allow_copy: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut labels = v_flex().flex_shrink_0().gap(px(SPACE_4));
@@ -163,8 +193,9 @@ impl AppView {
             CloudConnectionStatus::Paused => s.text2,
             _ => s.ok_dot,
         };
-        let clipboard = summary.clipboard_text();
-        let copy = self
+        let clipboard = if allow_copy { summary.clipboard_text() } else { None };
+        let copy_unavailable = allow_copy && clipboard.is_none();
+        let copy = clipboard.map(|clipboard| self
             .cloud_hover_button(
                 s,
                 "set:conn:cloud:copy-summary",
@@ -177,7 +208,7 @@ impl AppView {
                 cx.write_to_clipboard(ClipboardItem::new_string(clipboard.clone()));
                 this.show_notice(ct("已复制连接信息"));
                 cx.notify();
-            }));
+            })));
 
         cloud_confirm_card(s)
             .child(
@@ -197,7 +228,7 @@ impl AppView {
                                 pill(ct(status.label()), &self.palette).text_color(status_color),
                             ),
                     )
-                    .child(copy),
+                    .children(copy),
             )
             .child(
                 h_flex()
@@ -217,12 +248,17 @@ impl AppView {
                     .text_color(s.text2)
                     .child(ct("不会展示或复制密码、密钥或令牌。")),
             )
+            .children(copy_unavailable.then(|| {
+                t_caption()
+                    .text_color(s.text2)
+                    .child(ct("此位置请在另一台电脑上手动填写。"))
+            }))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::CloudConnectionSummary;
+    use super::{CloudConnectionSummary, CloudSyncLocation};
     use crate::state::cloud_sync::CloudSyncPrefs;
     use fullfold_core::{CloudSyncProvider, CloudSyncTarget};
 
@@ -260,9 +296,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["服务端点", "存储桶", "区域", "对象前缀"]
         );
-        assert!(s3.clipboard_text().contains(&target.prefix));
-        assert!(s3.clipboard_text().contains("auto"));
-        for value in [dav.clipboard_text(), s3.clipboard_text()] {
+        let s3_text = s3.clipboard_text().unwrap();
+        assert!(s3_text.contains(&target.prefix));
+        assert!(s3_text.contains("auto"));
+        for value in [dav.clipboard_text().unwrap(), s3_text] {
+            assert!(CloudSyncLocation::decode(&value).is_some());
             for credential in ["example-account", "example-secret", "example-token"] {
                 assert!(!value.contains(credential));
             }
@@ -281,10 +319,7 @@ mod tests {
         };
         let summary = CloudConnectionSummary::from_profile(&profile);
         assert_eq!(summary.fields[0].1, "https://example.test/dav/team");
-        let copied = summary.clipboard_text();
-        for sensitive in ["alice", "example-password", "example-token", "fragment"] {
-            assert!(!copied.contains(sensitive));
-        }
+        assert!(summary.clipboard_text().is_none());
     }
 
     #[test]
@@ -318,13 +353,7 @@ mod tests {
             };
             let summary = CloudConnectionSummary::from_profile(&profile);
             assert_eq!(summary.fields[0].1, expected, "raw={raw}");
-            let copied = summary.clipboard_text();
-            for sensitive in ["alice", "pa?", "pa/", "secret", "email="] {
-                assert!(!copied.contains(sensitive), "raw={raw} leaked {sensitive}");
-            }
-            if raw.contains(":123") {
-                assert!(!copied.contains("123"), "raw={raw} leaked numeric password");
-            }
+            assert!(summary.clipboard_text().is_none(), "raw={raw}");
         }
     }
 }

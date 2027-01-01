@@ -129,11 +129,15 @@ impl AppView {
                 if library_stamp != current_stamp || request_id != self.cloud_sync.test.request_id {
                     return;
                 }
-                self.cloud_sync.test.pending = false;
-                self.cloud_sync.test.result = Some(match result {
-                    Ok(()) => Ok(()),
-                    Err(error) => Err(sanitize_error_message(&error)),
-                });
+                let inspect = self.cloud_sync.test.finish(
+                    result.map_err(|error| sanitize_error_message(&error)),
+                );
+                if inspect
+                    && self.cloud_sync.page == CloudSyncPage::Form
+                    && !self.cloud_sync.reconnect_mode
+                {
+                    self.cloud_sync_begin_inspect(cx);
+                }
             }
             Msg::CloudSyncInspectDone {
                 request_id,

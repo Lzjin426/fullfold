@@ -128,6 +128,13 @@ impl S3Config {
         self.path_style = Some(path_style);
         self
     }
+
+    /// Validate the storage location without constructing a client or using credentials.
+    pub fn validate_location(mut self) -> Result<()> {
+        normalize_location_fields(&mut self)?;
+        normalize_location_endpoint(&mut self)?;
+        Ok(())
+    }
 }
 
 impl fmt::Debug for S3Config {
@@ -334,7 +341,7 @@ fn resolve_endpoint(config: &S3Config) -> Result<Endpoint> {
     })
 }
 
-fn normalize_config(mut config: S3Config) -> Result<(S3Config, Endpoint)> {
+fn normalize_location_fields(config: &mut S3Config) -> Result<()> {
     config.endpoint = config.endpoint.trim().to_string();
     config.bucket = config.bucket.trim().to_string();
     config.region = config.region.trim().to_string();
@@ -348,12 +355,21 @@ fn normalize_config(mut config: S3Config) -> Result<(S3Config, Endpoint)> {
     {
         return Err(config_error("区域名含非法字符"));
     }
+    Ok(())
+}
+
+fn normalize_location_endpoint(config: &mut S3Config) -> Result<Endpoint> {
+    config.prefix = normalize_prefix(&config.prefix)?;
+    resolve_endpoint(config)
+}
+
+fn normalize_config(mut config: S3Config) -> Result<(S3Config, Endpoint)> {
+    normalize_location_fields(&mut config)?;
     config.access_key_id = config.access_key_id.trim().to_string();
     validate_access_key(&config.access_key_id)?;
     validate_secret_key(&config.secret_key)?;
     config.session_token = validate_session_token(config.session_token)?;
-    config.prefix = normalize_prefix(&config.prefix)?;
-    let endpoint = resolve_endpoint(&config)?;
+    let endpoint = normalize_location_endpoint(&mut config)?;
     Ok((config, endpoint))
 }
 

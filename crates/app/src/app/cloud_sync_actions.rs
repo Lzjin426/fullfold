@@ -188,7 +188,11 @@ impl AppView {
         cx.notify();
     }
 
-    pub(crate) fn cloud_sync_test_connection(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cloud_sync_test_connection(
+        &mut self,
+        inspect_on_success: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(stamp) = self.cloud_sync_stamp() else {
             return;
         };
@@ -210,6 +214,7 @@ impl AppView {
         let request_id = self.cloud_sync.test.request_id;
         self.cloud_sync.test.pending = true;
         self.cloud_sync.test.result = None;
+        self.cloud_sync.test.inspect_on_success = inspect_on_success;
         self.cloud_sync.inspect_error = None;
         self.cloud_sync.inspection = None;
         self.cloud_sync.inspected_target = None;

@@ -13,6 +13,35 @@ use fullfold_core::{
 };
 use std::collections::BTreeMap;
 
+#[test]
+fn cloud_sync_connection_test_only_continues_for_successful_onboarding() {
+    use crate::state::cloud_sync::CloudSyncTestUi;
+
+    for (inspect_on_success, result, should_inspect) in [
+        (true, Ok(()), true),
+        (true, Err("offline".to_string()), false),
+        (false, Ok(()), false),
+    ] {
+        let mut test = CloudSyncTestUi {
+            pending: true,
+            inspect_on_success,
+            ..Default::default()
+        };
+        assert_eq!(test.finish(result.clone()), should_inspect);
+        assert_eq!(test.result, Some(result));
+        assert!(!test.pending);
+        assert!(!test.finish(Ok(())));
+    }
+
+    let mut state = CloudSyncState::default();
+    state.test.pending = true;
+    state.test.inspect_on_success = true;
+    let request_id = state.test.request_id;
+    state.invalidate_form_checks();
+    assert_ne!(state.test.request_id, request_id);
+    assert!(!state.test.finish(Ok(())));
+}
+
 fn sample_target() -> CloudSyncTarget {
     CloudSyncTarget {
         provider: CloudSyncProvider::S3,

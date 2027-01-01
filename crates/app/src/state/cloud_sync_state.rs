@@ -15,7 +15,7 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use crate::state::cloud_credentials::CredentialLink;
 use super::{
     CloudSyncErrorCategory, CloudSyncPage, CloudSyncPrefs, CloudSyncRetryInfo, CloudSyncSyncMode,
-    CloudSyncProgressView, DEFAULT_CLOUD_PREFIX, PendingCloudMergeReady, plan_sync_mode,
+    CloudSyncProgressView, CloudSyncTestUi, DEFAULT_CLOUD_PREFIX, PendingCloudMergeReady, plan_sync_mode,
     webdav_form_directory,
 };
 
@@ -29,13 +29,6 @@ pub struct CloudSyncInputs {
     pub username: Entity<InputState>,
     pub secret: Entity<InputState>,
     pub session_token: Entity<InputState>,
-}
-
-#[derive(Clone, Default)]
-pub struct CloudSyncTestUi {
-    pub pending: bool,
-    pub request_id: u64,
-    pub result: Option<Result<(), String>>,
 }
 
 #[derive(Clone, Default)]
@@ -626,6 +619,7 @@ impl CloudSyncState {
     /// 表单字段变化：作废在途/已完成测试与目录检查结果，并清掉所有确认标志。
     pub fn invalidate_form_checks(&mut self) {
         self.test.result = None;
+        self.test.inspect_on_success = false;
         if self.test.pending {
             self.test.pending = false;
             self.test.request_id = self.test.request_id.wrapping_add(1);

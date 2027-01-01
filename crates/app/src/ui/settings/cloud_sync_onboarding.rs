@@ -42,7 +42,7 @@ impl AppView {
     ) -> Stateful<Div> {
         let hover = self.hover_value(id);
         let bg = mix(s.group_bg, s.control_bg, hover);
-        h_flex()
+        let card = h_flex()
             .id(id)
             .flex_1()
             .min_w(px(0.))
@@ -78,7 +78,8 @@ impl AppView {
                             .child(desc),
                     ),
             )
-            .child(icon_el(IconName::ChevronRight, 15., s.text3))
+            .child(icon_el(IconName::ChevronRight, 15., s.text3));
+        cloud_keyboard_control(card, p.accent, true)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 this.set_hover_target(id, if *hovered { 1. } else { 0. });
                 cx.notify();
@@ -106,10 +107,10 @@ impl AppView {
                     .flex_1()
                     .min_w(px(0.))
                     .gap(px(5.))
-                    .child(cloud_heading(s, ct("选择连接方式")))
+                    .child(cloud_heading(s, ct("连接云存储")))
                     .child(cloud_note(
                         s,
-                        ct("在多台电脑上同步同一个图库。已有云端图库？选择和第一台电脑相同的连接方式。"),
+                        ct("连接后确认要同步的图库。第二台电脑请使用第一台的云存储位置，包括相同的同步目录或对象前缀。"),
                     )),
             )
             .child(cloud_icon_tile(&p, s, IconName::Cloud, 42.));
@@ -241,7 +242,7 @@ impl AppView {
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(s.text_strong)
-                    .child(ct("常见服务填法")),
+                    .child(if allow_fill { ct("连接示例与高级检查") } else { ct("常见服务填法") }),
             )
             .child(icon_el(
                 if open {
@@ -251,7 +252,8 @@ impl AppView {
                 },
                 13.,
                 s.text3,
-            ))
+            ));
+        let header = cloud_keyboard_control(header, self.palette.accent, true)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 this.set_hover_target(id, if *hovered { 1. } else { 0. });
                 cx.notify();
@@ -283,7 +285,7 @@ impl AppView {
                     && !self.cloud_sync.run.pending
                     && !self.cloud_sync.inspect_pending;
                 body = body.child(
-                    h_flex().w_full().justify_end().child(
+                    h_flex().w_full().flex_wrap().justify_end().gap(px(8.)).child(
                         self.cloud_hover_button(
                             s,
                             fill_id,
@@ -300,6 +302,18 @@ impl AppView {
                                 return;
                             }
                             this.cloud_fill_example(window, cx);
+                        })),
+                    ).child(
+                        self.cloud_hover_button(
+                            s,
+                            "set:conn:cloud:test-only",
+                            SettingsButtonKind::Ghost,
+                            ct("仅检查连接"),
+                            fill_enabled,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.cloud_sync_test_connection(false, cx);
                         })),
                     ),
                 );
@@ -459,12 +473,7 @@ impl AppView {
                 &[("0", provider_label(provider))],
             )
         } else {
-            match provider {
-                CloudSyncProvider::WebDav => {
-                    ct("测试和加入只读取云端，确认新建后才会创建目录。")
-                }
-                CloudSyncProvider::S3 => ct("可连接兼容 S3 的对象存储。测试和加入只读取云端。"),
-            }
+            ct("继续后会只读检查连接和同步位置，再确认这台电脑要同步哪份图库。")
         };
         let icon = match provider {
             CloudSyncProvider::WebDav => IconName::Cloud,
@@ -573,7 +582,7 @@ impl AppView {
             .w_full()
             .gap(px(10.))
             .child(header)
-            .child(self.cloud_local_library_block(s))
+            .children((!reconnect).then(|| self.cloud_paste_connection_button(s, !busy, cx)))
             .child(fields)
             .child(self.cloud_presets_block(s, !reconnect, cx));
         if reconnect_confirm {
@@ -669,16 +678,10 @@ impl AppView {
             } else {
                 ct("测试连接")
             }
-        } else if inspect_pending {
+        } else if busy {
             ct("正在检查…")
-        } else if test_pending {
-            ct("测试中…")
-        } else if passed {
-            ct("下一步")
-        } else if matches!(test_result, Some(Err(_))) {
-            ct("重新测试")
         } else {
-            ct("测试连接")
+            ct("连接并继续")
         };
         let primary_enabled = !busy && !reconnect_confirm;
         let back_id = "set:conn:cloud:form-back";
@@ -721,9 +724,8 @@ impl AppView {
                             primary_enabled,
                             cx,
                         )
-                        .w(px(112.))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.cloud_sync_primary_form_action(window, cx);
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.cloud_sync_primary_form_action(cx);
                         })),
                     ),
             );
@@ -743,7 +745,7 @@ impl AppView {
             .h(px(CLOUD_FORM_VIEWPORT_H))
             .gap(px(10.))
             .pt(px(2.))
-            .child(cloud_stepper(&p, s, 2))
+            .children((!reconnect).then(|| cloud_stepper(&p, s, 1)))
             .child(scroll_body)
             .child(footer)
     }

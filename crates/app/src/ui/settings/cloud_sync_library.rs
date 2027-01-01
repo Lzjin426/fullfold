@@ -20,14 +20,7 @@ impl AppView {
             .cloud_sync
             .inspection
             .as_ref()
-            .and_then(|value| value.active_items)
-            .unwrap_or(0);
-        let cloud_trashed = self
-            .cloud_sync
-            .inspection
-            .as_ref()
-            .and_then(|value| value.trashed_items)
-            .unwrap_or(0);
+            .and_then(|value| value.active_items);
         let (lib_name, _) = self.cloud_local_names();
         let pending = self.cloud_sync.merge_preview_pending
             || self.cloud_sync.merge_apply_pending
@@ -40,22 +33,20 @@ impl AppView {
             .gap(px(4.))
             .child(cloud_heading(s, ct("本机已有内容，如何处理？")));
         let intro = ctf(
-            "云端图库有 {} 条{}。本机「{}」有 {} 条内容，回收站 {} 条留在原库。",
+            "本机「{}」有 {} 条内容，回收站 {} 条留在原库。",
             &[
-                ("0", format!("{cloud_active}")),
-                (
-                    "1",
-                    if cloud_trashed > 0 {
-                        ctf("（云端回收站 {} 条）", &[("0", format!("{cloud_trashed}"))])
-                    } else {
-                        String::new()
-                    },
-                ),
-                ("2", lib_name.clone()),
-                ("3", format!("{}", summary.active_items)),
-                ("4", format!("{}", summary.trashed_items)),
+                ("0", lib_name.clone()),
+                ("1", summary.active_items.to_string()),
+                ("2", summary.trashed_items.to_string()),
             ],
         );
+        let mut library_context = vec![cloud_note(s, intro)];
+        if let Some(count) = cloud_active {
+            library_context.push(cloud_note(s, ctf(
+                "找到了云端图库 · {} 条",
+                &[("0", count.to_string())],
+            )));
+        }
         let merge_id = "set:conn:cloud:local-merge";
         let separate_id = "set:conn:cloud:local-separate";
         let merge_card = self
@@ -63,8 +54,8 @@ impl AppView {
                 s,
                 merge_id,
                 IconName::Download,
-                ct("合并到云端图库"),
-                ct("先下载云端图库，再把本机内容并入新的本地图库。相同条目跳过，冲突保留双方（本机版本另存为新条目）。下一步先看合并预览，不会上传。"),
+                ct("把本机内容也同步过去"),
+                ct("先预览，再把两边内容合到一份新的本机图库。相同条目跳过，冲突保留两份。合并完成后再选择何时上传。"),
                 !pending,
                 cx,
             )
@@ -82,11 +73,8 @@ impl AppView {
                 s,
                 separate_id,
                 IconName::Plus,
-                ct("不合并，另建空图库"),
-                ctf(
-                    "另选空位置，只下载云端图库；原图库「{}」完整保留，可继续使用或作为恢复副本。",
-                    &[("0", lib_name.clone())],
-                ),
+                ct("只下载云端图库"),
+                ct("另选一个空位置下载并同步云端图库。"),
                 !pending,
                 cx,
             )
@@ -101,16 +89,16 @@ impl AppView {
             }));
         let mut root = cloud_page_stack()
             .child(header)
-            .child(self.cloud_info_surface(s, vec![cloud_note(s, intro)]))
-            .child(merge_card)
-            .child(separate_card)
+            .child(self.cloud_info_surface(s, library_context))
             .child(cloud_note(
                 s,
                 ctf(
-                    "无论合并还是单独下载，原图库「{}」都完整保留，可继续使用或作为恢复副本。本机删除不会传到云端，云端已删除的条目不恢复。",
+                    "两种方式都会完整保留原图库「{}」，可以继续使用或作为恢复副本。",
                     &[("0", lib_name.clone())],
                 ),
-            ));
+            ))
+            .child(merge_card)
+            .child(separate_card);
         if self.cloud_sync.run.pending {
             root = root.child(cloud_progress_block(
                 s,
@@ -175,8 +163,7 @@ impl AppView {
             .cloud_sync
             .inspection
             .as_ref()
-            .and_then(|value| value.active_items)
-            .unwrap_or(0);
+            .and_then(|value| value.active_items);
         let cloud_trashed = self
             .cloud_sync
             .inspection
@@ -186,10 +173,16 @@ impl AppView {
         let pending = self.cloud_sync.run.pending;
         let progress = self.cloud_sync.run.progress.clone();
         let error = self.cloud_sync.run.error.clone();
-        let body = ctf(
-            "本机「{}」为空。将只读下载云端的 {} 条内容到这台电脑，之后两台电脑同步同一份图库。",
-            &[("0", lib_name.clone()), ("1", format!("{cloud_active}"))],
-        );
+        let body = match cloud_active {
+            Some(count) => ctf(
+                "本机「{}」为空。加入后，这台电脑将下载云端的 {} 条内容并同步这份图库。",
+                &[("0", lib_name), ("1", count.to_string())],
+            ),
+            None => ctf(
+                "本机「{}」为空。加入后，这台电脑将下载并同步这份云端图库。",
+                &[("0", lib_name)],
+            ),
+        };
         let detail = if cloud_trashed > 0 {
             ctf(
                 "云端回收站另有 {} 条，不会下载到这台电脑。只读下载不会覆盖云端或原图库。",
@@ -278,13 +271,9 @@ impl AppView {
             None => None,
         };
         let top_text = if is_merge {
-            if merge_name.trim().is_empty() {
-                ct("合并图库已在本机准备好")
-            } else {
-                ctf("合并图库已在本机准备好 · {}", &[("0", merge_name.clone())])
-            }
+            ctf("接下来同步「{}」", &[("0", merge_name)])
         } else {
-            ctf("已连接 · {}", &[("0", lib_name.clone())])
+            ctf("当前同步图库「{}」", &[("0", lib_name)])
         };
         let mut root = cloud_page_stack().child(
             h_flex()
@@ -300,45 +289,48 @@ impl AppView {
                         .child(top_text),
                 ),
         );
-        root = root.child(self.cloud_connection_summary(
-            s,
-            CloudConnectionSummary::from_profile(&profile),
-            if is_merge { CloudConnectionStatus::MergeReady } else { CloudConnectionStatus::Connected },
-            cx,
-        ));
         if let Some((outcome, cloud_active)) = outcome {
             let mut lines = vec![cloud_strong(
                 s,
                 ctf(
-                    "本机合并完成，新增 {} 条，跳过 {} 条完全相同的内容。原图库「{}」完整保留。",
-                    &[
-                        ("0", format!("{}", outcome.imported_items)),
-                        ("1", format!("{}", outcome.skipped_identical)),
-                        ("2", outcome.source_library_name.clone()),
-                    ],
+                    "本机合并完成。原图库「{}」完整保留。",
+                    &[("0", outcome.source_library_name.clone())],
                 ),
             )];
+            let upload_status = if outcome.imported_items > 0 {
+                ctf(
+                    "{} 条新增内容待上传，目前只在这台电脑上。已跳过 {} 条完全相同的内容。",
+                    &[
+                        ("0", outcome.imported_items.to_string()),
+                        ("1", outcome.skipped_identical.to_string()),
+                    ],
+                )
+            } else {
+                ctf(
+                    "已跳过 {} 条完全相同的内容。没有新增内容待上传。",
+                    &[("0", outcome.skipped_identical.to_string())],
+                )
+            };
+            lines.push(cloud_note(s, upload_status));
             if let Some(active) = cloud_active {
                 lines.push(cloud_note(
                     s,
                     ctf("云端原有 {} 条未修改。", &[("0", format!("{active}"))]),
                 ));
             }
-            lines.push(cloud_note(
-                s,
-                ctf(
-                    "选择自动同步会立即上传新增的 {} 条；选择手动同步，等点击「立即同步」再上传。",
-                    &[("0", format!("{}", outcome.imported_items))],
-                ),
-            ));
+            if outcome.imported_items > 0 {
+                lines.push(cloud_note(
+                    s,
+                    ctf(
+                        "选择自动同步会立即上传新增的 {} 条；选择手动同步，等点击「立即同步」再上传。",
+                        &[("0", outcome.imported_items.to_string())],
+                    ),
+                ));
+            }
             root = root.child(self.cloud_info_surface(s, lines));
         }
-        let hero = if is_merge {
-            cloud_heading(s, ct("让这台电脑自动收发更新"))
-        } else {
-            cloud_heading(s, ct("让这台电脑自动收发更新"))
-        };
-        let hero_note = cloud_note(s, ct("在另一台电脑上也开启自动同步，就不用手动刷新。"));
+        let hero = cloud_heading(s, ct("让这台电脑自动收发更新"));
+        let hero_note = cloud_note(s, ct("另一台电脑加入同一份云端图库后，也可开启自动同步。"));
         root = root.child(
             h_flex()
                 .w_full()
@@ -414,6 +406,7 @@ impl AppView {
         root.child(
             h_flex()
                 .w_full()
+                .flex_wrap()
                 .justify_end()
                 .gap(px(10.))
                 .child(
@@ -425,7 +418,6 @@ impl AppView {
                         true,
                         cx,
                     )
-                    .w(px(96.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.cloud_sync_apply_sync_mode(CloudSyncSyncMode::Manual, cx);
                     })),
@@ -439,7 +431,6 @@ impl AppView {
                         true,
                         cx,
                     )
-                    .w(px(156.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.cloud_sync_apply_sync_mode(CloudSyncSyncMode::AutoSession, cx);
                     })),
@@ -453,12 +444,17 @@ impl AppView {
                         true,
                         cx,
                     )
-                    .w(px(184.))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.cloud_sync_apply_sync_mode(CloudSyncSyncMode::AutoWithSecure, cx);
                     })),
                 ),
-        )
+        ).child(self.cloud_connection_summary(
+            s,
+            CloudConnectionSummary::from_profile(&profile),
+            if is_merge { CloudConnectionStatus::MergeReady } else { CloudConnectionStatus::Connected },
+            true,
+            cx,
+        ))
     }
 
     pub(super) fn render_cloud_disconnected(

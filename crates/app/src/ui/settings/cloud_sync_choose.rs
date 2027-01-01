@@ -1,10 +1,7 @@
-//! 设置 → 云同步：选择云端图库（加入已有 / 这台电脑新建）。
+//! 设置 → 云同步：按只读检查结果确认同步图库。
 
-use fullfold_core::{CloudSyncDirectoryState, CloudSyncProvider};
-use crate::state::cloud_sync::{
-    CloudSyncErrorCategory, cloud_library_choice_availability, directory_allows_create,
-    directory_allows_join,
-};
+use crate::state::cloud_sync::{CloudSyncErrorCategory, cloud_library_choice_availability};
+use fullfold_core::CloudSyncDirectoryState;
 
 use super::cloud_sync::*;
 use super::cloud_sync_summary::{CloudConnectionStatus, CloudConnectionSummary};
@@ -18,220 +15,151 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let p = self.palette;
         let inspection = self.cloud_sync.inspection.clone();
-        let summary = self.cloud_sync.local_summary.clone().unwrap_or_default();
-        let run_pending = self.cloud_sync.run.pending;
-        let inspect_error = self.cloud_sync.inspect_error.clone();
-        let run_error = self.cloud_sync.run.error.clone();
-        let confirm_create = self.cloud_sync.confirm_create;
-        let progress = self.cloud_sync.run.progress.clone();
-        let action = self.cloud_sync.run.action;
+        let directory = inspection.as_ref().map(|value| value.directory);
+        let available = directory.map(cloud_library_choice_availability);
+        let inspected = self.cloud_sync.inspected_target.is_some();
+        let can_join = inspected
+            && available.is_some_and(|value| value.join)
+            && inspection
+                .as_ref()
+                .and_then(|value| value.library_id.as_deref())
+                .is_some_and(|id| !id.trim().is_empty());
+        let can_create = inspected && available.is_some_and(|value| value.create);
+        let pending = self.cloud_sync.run.pending;
+        let confirm_create = can_create && self.cloud_sync.confirm_create;
         let (lib_name, _) = self.cloud_local_names();
-        let header = h_flex()
-            .w_full()
-            .items_center()
-            .gap(px(11.))
-            .child(cloud_icon_tile(
-                &p,
-                s,
-                match self.cloud_sync.provider {
-                    CloudSyncProvider::WebDav => IconName::Cloud,
-                    CloudSyncProvider::S3 => IconName::Grid2x2,
-                },
-                38.,
-            ))
-            .child(cloud_heading(s, ct("选择云端图库")));
-        let connection = self.cloud_sync.inspected_target.as_ref().map(|target| {
-            self.cloud_connection_summary(
-                s, CloudConnectionSummary::from_target(target), CloudConnectionStatus::Tested, cx,
-            )
-        });
+        let local_active = self
+            .cloud_sync
+            .local_summary
+            .as_ref()
+            .map_or(0, |summary| summary.active_items);
 
-        let directory = inspection
-            .as_ref()
-            .map(|value| value.directory)
-            .unwrap_or(CloudSyncDirectoryState::Missing);
-        let cloud_active = inspection
-            .as_ref()
-            .and_then(|value| value.active_items)
-            .unwrap_or(0);
-        let cloud_trashed = inspection
-            .as_ref()
-            .and_then(|value| value.trashed_items)
-            .unwrap_or(0);
-        let notice_lines: Vec<Div> = match directory {
-            CloudSyncDirectoryState::LibraryExists => {
-                let mut lines = vec![cloud_strong(
-                    s,
-                    ctf(
-                        "找到了云端图库 · {} 条",
-                        &[("0", format!("{cloud_active}"))],
-                    ),
-                )];
-                lines.push(cloud_note(
-                    s,
-                    if cloud_active == 0 {
-                        ct("此目录已有云端图库（当前 0 条），也是既有云库，不能覆盖新建；可加入已有云端图库（可合并或单独下载）。要新建请返回上一步更换同步目录/前缀。")
-                    } else {
-                        ct("此目录已有云端图库，不能覆盖新建；可加入已有云端图库（可合并或单独下载），原图库保留。要新建请返回上一步更换同步目录/前缀。")
-                    },
-                ));
-                if cloud_trashed > 0 {
+        let cloud_result = match directory {
+            Some(CloudSyncDirectoryState::LibraryExists) if can_join => {
+                let inspection = inspection
+                    .as_ref()
+                    .expect("directory comes from inspection");
+                let title = inspection.active_items.map_or_else(
+                    || ct("找到了云端图库"),
+                    |count| ctf("找到了云端图库 · {} 条", &[("0", count.to_string())]),
+                );
+                let mut lines = vec![cloud_strong(s, title)];
+                if let Some(count) = inspection.trashed_items.filter(|count| *count > 0) {
                     lines.push(cloud_note(
                         s,
-                        ctf(
-                            "云端回收站另有 {} 条；加入后可合并或单独下载，原图库保留。",
-                            &[("0", format!("{cloud_trashed}"))],
-                        ),
-                    ));
-                } else {
-                    lines.push(cloud_note(
-                        s,
-                        ct("第二台电脑可以直接加入，也可以合并或单独下载，原图库保留。"),
+                        ctf("云端回收站另有 {} 条。", &[("0", count.to_string())]),
                     ));
                 }
                 lines
             }
-            CloudSyncDirectoryState::Missing => vec![
+            Some(CloudSyncDirectoryState::Missing | CloudSyncDirectoryState::Empty)
+                if can_create =>
+            {
+                vec![
+                    cloud_strong(s, ct("未找到云端图库")),
+                    cloud_note(
+                        s,
+                        ct(
+                            "如果已在另一台电脑创建过，请先返回核对服务地址、账号和同步目录或对象前缀。首次使用可在当前位置新建。",
+                        ),
+                    ),
+                ]
+            }
+            Some(CloudSyncDirectoryState::Occupied) => vec![
+                cloud_strong(s, ct("云端位置已被占用")),
                 cloud_note(
                     s,
-                    ct("当前目录或对象前缀不存在。第一次使用，可以从这台电脑新建云端图库。"),
-                ),
-                cloud_note(
-                    s,
-                    ct("已在其他电脑创建过？请返回核对账号与同步目录。"),
+                    ct("这里已有其他文件或内容。请返回修改同步目录或对象前缀。"),
                 ),
             ],
-            CloudSyncDirectoryState::Empty => vec![cloud_note(
-                s,
-                ct("当前目录或对象前缀为空。第一次使用，可以从这台电脑新建云端图库。"),
-            )],
-            CloudSyncDirectoryState::Occupied => vec![cloud_danger(
-                s,
-                ct("当前目录或对象前缀被其他文件或内容占用，请返回修改同步目录/前缀；不会覆盖已有内容。"),
-            )],
-        };
-        let notice = self.cloud_info_surface(s, notice_lines);
-
-        let local_nonempty =
-            summary.active_items + summary.trashed_items > 0 || summary.has_config;
-        let join_desc = match directory {
-            CloudSyncDirectoryState::LibraryExists => {
-                if local_nonempty {
-                    ctf(
-                        "本机「{}」已有 {} 条内容{}。可合并或单独下载，原图库保留。",
-                        &[
-                            ("0", lib_name.clone()),
-                            ("1", format!("{}", summary.active_items)),
-                            (
-                                "2",
-                                if summary.trashed_items > 0 {
-                                    ctf(
-                                        "（回收站另有 {} 条留在原库）",
-                                        &[("0", format!("{}", summary.trashed_items))],
-                                    )
-                                } else {
-                                    String::new()
-                                },
-                            ),
-                        ],
-                    )
-                } else if summary.has_config {
-                    ct("本机已有图库配置（文件夹/标签等）。可合并或单独下载，原图库保留。")
-                } else {
-                    ct("本机图库为空。将下载云端图库内容，之后两台电脑同步同一份图库。")
-                }
-            }
-            _ => ct("当前目录没有可加入的云端图库；请先核对账号和同步目录，或由第一台电脑新建。"),
-        };
-        let create_desc = match directory {
-            CloudSyncDirectoryState::LibraryExists => ct("当前目录已有云端图库（即使 0 条也是既有云库），不能覆盖新建；请返回上一步更换同步目录/前缀。"),
-            CloudSyncDirectoryState::Occupied => ct("当前目录或对象前缀被其他文件占用，不能新建；请返回上一步更换同步目录/前缀。"),
-            _ if summary.active_items > 0 => ctf(
-                "用「{}」的 {} 条内容创建独立云端图库，不会覆盖已有图库。",
-                &[
-                    ("0", lib_name.clone()),
-                    ("1", format!("{}", summary.active_items)),
-                ],
-            ),
-            _ => ctf(
-                "用「{}」从空图库开始创建独立云端图库，不会覆盖已有图库。",
-                &[("0", lib_name.clone())],
-            ),
-        };
-        let options_disabled = run_pending;
-        let availability = cloud_library_choice_availability(directory);
-        let join_enabled = availability.join && !options_disabled;
-        let create_enabled = availability.create && !options_disabled;
-        let join_id = "set:conn:cloud:choose-join";
-        let create_id = "set:conn:cloud:choose-create";
-        let join_card = self
-            .cloud_option_card(
-                s,
-                join_id,
-                IconName::Download,
-                ct("加入已有云端图库"),
-                join_desc,
-                join_enabled,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if !this.cloud_sync.run.pending
-                    && this.cloud_sync.inspection.as_ref().is_some_and(|inspection| {
-                        directory_allows_join(inspection.directory)
-                    })
-                {
-                    this.cloud_sync_choose_join(cx);
-                }
-            }));
-        let create_card = self
-            .cloud_option_card(
-                s,
-                create_id,
-                IconName::Plus,
-                ct("这台电脑新建云端图库"),
-                create_desc,
-                create_enabled,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                if !this.cloud_sync.run.pending
-                    && this.cloud_sync.inspection.as_ref().is_some_and(|inspection| {
-                        directory_allows_create(inspection.directory)
-                    })
-                {
-                    this.cloud_sync_choose_create_begin(cx);
-                }
-            }));
-
-        let status: Option<Div> = if run_pending {
-            Some(cloud_progress_block(
-                s,
-                p.accent,
-                progress.as_ref(),
-                cloud_action_label(action.unwrap_or(fullfold_core::CloudSyncAction::Create)),
-            ))
-        } else if let Some(error) = run_error {
-            Some(cloud_danger(s, error))
-        } else {
-            inspect_error.map(|error| cloud_danger(s, error))
+            _ => vec![
+                cloud_strong(s, ct("无法确认云端图库")),
+                cloud_note(s, ct("请返回检查连接信息。")),
+            ],
         };
 
         let mut root = cloud_page_stack()
-            .child(cloud_stepper(&p, s, 3))
-            .child(header)
-            .children(connection)
+            .child(cloud_stepper(&self.palette, s, 2))
+            .child(cloud_heading(s, ct("确认同步图库")))
             .child(self.cloud_local_library_block(s))
-            .child(notice)
-            .child(join_card)
-            .child(create_card);
-        if let Some(status) = status {
-            root = root.child(status);
+            .child(self.cloud_info_surface(s, cloud_result));
+
+        let back = self
+            .cloud_hover_button(
+                s,
+                "set:conn:cloud:choose-back",
+                if can_join || can_create {
+                    SettingsButtonKind::Secondary
+                } else {
+                    SettingsButtonKind::Primary
+                },
+                ct("返回修改连接"),
+                !pending,
+                cx,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                if !this.cloud_sync.run.pending {
+                    this.cloud_sync_choose_back(window, cx);
+                }
+            }));
+        let mut actions = h_flex()
+            .w_full()
+            .flex_wrap()
+            .justify_end()
+            .gap(px(8.))
+            .child(back);
+        if can_join {
+            actions = actions.child(
+                self.cloud_hover_button(
+                    s,
+                    "set:conn:cloud:choose-join",
+                    SettingsButtonKind::Primary,
+                    ct("加入已有云端图库"),
+                    !pending,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    if !this.cloud_sync.run.pending {
+                        this.cloud_sync_choose_join(cx);
+                    }
+                })),
+            );
+        } else if can_create && !confirm_create {
+            actions = actions.child(
+                self.cloud_hover_button(
+                    s,
+                    "set:conn:cloud:choose-create",
+                    SettingsButtonKind::Primary,
+                    ct("新建云端图库"),
+                    !pending,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.cloud_sync_choose_create_begin(cx);
+                })),
+            );
         }
-        if confirm_create && create_enabled {
-            let cancel_id = "set:conn:cloud:create-cancel";
-            let confirm_id = "set:conn:cloud:create-confirm";
+        root = root.child(actions);
+
+        if pending {
+            let run = &self.cloud_sync.run;
+            root = root.child(cloud_progress_block(
+                s,
+                self.palette.accent,
+                run.progress.as_ref(),
+                cloud_action_label(run.action.unwrap_or(fullfold_core::CloudSyncAction::Create)),
+            ));
+        } else if let Some(error) = self
+            .cloud_sync
+            .run
+            .error
+            .as_ref()
+            .or(self.cloud_sync.inspect_error.as_ref())
+        {
+            root = root.child(cloud_danger(s, error.clone()));
+        }
+        if confirm_create {
             let interrupted = self
                 .cloud_sync
                 .profile
@@ -239,86 +167,85 @@ impl AppView {
                 .and_then(|profile| profile.last_error)
                 == Some(CloudSyncErrorCategory::CreateInterrupted);
             let body = if interrupted {
-                ct("网络中断，云端可能留有空目录。重试会复用空目录，不重复创建、不覆盖，也不会自动删除。")
-            } else if summary.active_items > 0 {
+                ct(
+                    "网络中断，云端可能留有空目录。重试会复用空目录，不重复创建、不覆盖，也不会自动删除。",
+                )
+            } else if local_active > 0 {
                 ctf(
                     "将以「{}」创建独立的云端图库。首次同步将上传本机 {} 条内容，视频原件留在本机。",
-                    &[
-                        ("0", lib_name.clone()),
-                        ("1", format!("{}", summary.active_items)),
-                    ],
+                    &[("0", lib_name), ("1", local_active.to_string())],
                 )
             } else {
                 ctf(
                     "将以「{}」创建独立的云端图库。这台电脑目前为空库，之后新增的内容可以同步。",
-                    &[("0", lib_name.clone())],
+                    &[("0", lib_name)],
                 )
             };
-            let confirm_label = if interrupted { ct("重新创建") } else { ct("确认新建") };
             root = root.child(
                 cloud_confirm_card(s)
                     .child(cloud_strong(
                         s,
-                        if interrupted { ct("创建中断，重新创建？") } else { ct("新建云端图库？") },
-                    ))
-                    .child(cloud_strong(
-                        s,
-                        ctf(
-                            "本机图库：『{}』（{} 条内容）",
-                            &[("0", lib_name.clone()), ("1", format!("{}", summary.active_items))],
-                        ),
+                        if interrupted {
+                            ct("创建中断，重新创建？")
+                        } else {
+                            ct("新建云端图库？")
+                        },
                     ))
                     .child(cloud_note(s, body))
-                    .child(cloud_note(s, ct("已有云端图库保持不变。")))
+                    .child(cloud_note(s, ct("请核对下方的云存储位置，再确认新建。")))
                     .child(
                         h_flex()
                             .w_full()
+                            .flex_wrap()
                             .justify_end()
                             .gap(px(8.))
                             .child(
                                 self.cloud_hover_button(
                                     s,
-                                    cancel_id,
-                                    SettingsButtonKind::Ghost,
+                                    "set:conn:cloud:create-cancel",
+                                    SettingsButtonKind::Secondary,
                                     ct("取消"),
-                                    true,
+                                    !pending,
                                     cx,
                                 )
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.cloud_sync_cancel_create_confirm(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _: &ClickEvent, _, cx| {
+                                        this.cloud_sync_cancel_create_confirm(cx);
+                                    },
+                                )),
                             )
                             .child(
                                 self.cloud_hover_button(
                                     s,
-                                    confirm_id,
+                                    "set:conn:cloud:create-confirm",
                                     SettingsButtonKind::Primary,
-                                    confirm_label,
-                                    !run_pending,
+                                    if interrupted {
+                                        ct("重新创建")
+                                    } else {
+                                        ct("确认新建")
+                                    },
+                                    !pending,
                                     cx,
                                 )
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.cloud_sync_confirm_create_run(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _: &ClickEvent, _, cx| {
+                                        this.cloud_sync_confirm_create_run(cx);
+                                    },
+                                )),
                             ),
                     ),
             );
         }
-        let back_id = "set:conn:cloud:choose-back";
-        root.child(
-            h_flex().w_full().justify_end().child(
-                self.cloud_hover_button(
-                    s,
-                    back_id,
-                    SettingsButtonKind::Secondary,
-                    ct("上一步"),
-                    !run_pending,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.cloud_sync_choose_back(window, cx);
-                })),
-            ),
-        )
+
+        if let Some(target) = self.cloud_sync.inspected_target.as_ref() {
+            root = root.child(self.cloud_connection_summary(
+                s,
+                CloudConnectionSummary::from_target(target),
+                CloudConnectionStatus::Tested,
+                can_join || can_create,
+                cx,
+            ));
+        }
+        root
     }
 }
