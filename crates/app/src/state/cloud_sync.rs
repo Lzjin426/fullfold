@@ -28,6 +28,15 @@ fn webdav_form_directory(raw: &str) -> Result<String, String> {
     })
 }
 
+pub(crate) fn cloud_remote_prefix(provider: CloudSyncProvider, raw: &str) -> String {
+    match provider {
+        CloudSyncProvider::WebDav => webdav_form_directory(raw),
+        CloudSyncProvider::S3 => fullfold_core::sync::s3::normalize_prefix(raw)
+            .map_err(|error| error.to_string()),
+    }
+    .unwrap_or_else(|_| raw.to_owned())
+}
+
 #[path = "cloud_sync_prefs.rs"]
 mod prefs;
 pub use prefs::*;

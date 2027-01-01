@@ -205,7 +205,8 @@ fn is_loopback_host(url: &Url) -> bool {
     }
 }
 
-fn normalize_prefix(raw: &str) -> Result<String> {
+/// Return the effective object prefix used for requests.
+pub fn normalize_prefix(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_matches('/');
     if trimmed.is_empty() {
         return Ok(DEFAULT_PREFIX.to_string());

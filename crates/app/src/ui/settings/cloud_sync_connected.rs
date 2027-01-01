@@ -356,7 +356,10 @@ impl AppView {
             }
             status_card = status_card.child(btn);
         }
-        rows.insert(1, status_card);
+        rows.splice(1..1, [
+            status_card,
+            cloud_remote_location_line(s, profile.provider, &profile.bucket, &profile.prefix),
+        ]);
         if let Some(retry) = &self.cloud_sync.run.retry {
             rows.push(cloud_note(s, ctf(
                 "已安排第 {} / {} 次自动重试",

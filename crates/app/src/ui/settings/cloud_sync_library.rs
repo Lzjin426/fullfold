@@ -196,7 +196,10 @@ impl AppView {
             .child(self.cloud_info_surface(
                 s,
                 vec![cloud_note(s, body), cloud_note(s, detail)],
-            ));
+            ))
+            .children(self.cloud_sync.inspected_target.as_ref().map(|target| {
+                cloud_remote_location_line(s, target.provider, &target.bucket, &target.prefix)
+            }));
         if pending {
             root = root.child(cloud_progress_block(
                 s,

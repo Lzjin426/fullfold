@@ -69,6 +69,23 @@ pub(super) fn provider_label(provider: CloudSyncProvider) -> String {
     }
 }
 
+pub(super) fn cloud_remote_location_line(
+    s: &SettingsStyle,
+    provider: CloudSyncProvider,
+    bucket: &str,
+    prefix: &str,
+) -> Div {
+    let prefix = crate::state::cloud_sync::cloud_remote_prefix(provider, prefix);
+    let text = match provider {
+        CloudSyncProvider::WebDav => ctf("云端目录：{}", &[("0", prefix)]),
+        CloudSyncProvider::S3 => ctf(
+            "存储桶：{} · 对象前缀：{}",
+            &[("0", bucket.to_owned()), ("1", prefix)],
+        ),
+    };
+    cloud_note(s, text)
+}
+
 pub(super) fn cloud_page_stack() -> Div {
     v_flex().w_full().min_w(px(0.)).gap(px(14.)).pt(px(2.))
 }

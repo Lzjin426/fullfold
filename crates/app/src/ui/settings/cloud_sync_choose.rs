@@ -18,7 +18,8 @@ impl AppView {
         let inspection = self.cloud_sync.inspection.clone();
         let directory = inspection.as_ref().map(|value| value.directory);
         let available = directory.map(cloud_library_choice_availability);
-        let inspected = self.cloud_sync.inspected_target.is_some();
+        let target = self.cloud_sync.inspected_target.as_ref();
+        let inspected = target.is_some();
         let can_join = inspected
             && available.is_some_and(|value| value.join)
             && inspection
@@ -83,7 +84,10 @@ impl AppView {
             .child(cloud_stepper(&self.palette, s, 2))
             .child(cloud_heading(s, ct("确认同步图库")))
             .child(self.cloud_local_library_block(s))
-            .child(self.cloud_info_surface(s, cloud_result));
+            .child(self.cloud_info_surface(s, cloud_result))
+            .children(target.map(|target| {
+                cloud_remote_location_line(s, target.provider, &target.bucket, &target.prefix)
+            }));
 
         let back = self
             .cloud_hover_button(
@@ -192,7 +196,6 @@ impl AppView {
                         },
                     ))
                     .child(cloud_note(s, body))
-                    .child(cloud_note(s, ct("请核对下方的云存储位置，再确认新建。")))
                     .child(
                         h_flex()
                             .w_full()
@@ -237,7 +240,7 @@ impl AppView {
             );
         }
 
-        if let Some(target) = self.cloud_sync.inspected_target.as_ref() {
+        if let Some(target) = target {
             root = root.child(self.cloud_connection_summary(
                 s,
                 CloudConnectionSummary::from_target(target),
