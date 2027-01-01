@@ -28,6 +28,36 @@ impl CloudConnectionStatus {
     }
 }
 
+fn sanitized_endpoint(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let (scheme, rest) = match trimmed.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme), rest),
+        None => (None, trimmed),
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let tail = &rest[authority_end..];
+    let malformed_userinfo = !authority.contains('@')
+        && rest.contains('@')
+        && authority.rsplit_once(':').is_some_and(|(_, port)| {
+            !port.is_empty() && !port.bytes().all(|byte| byte.is_ascii_digit())
+        });
+    let clean_rest = if let Some((_, host)) = authority.rsplit_once('@') {
+        format!("{host}{tail}")
+    } else if malformed_userinfo {
+        rest.rsplit_once('@')
+            .map_or_else(|| rest.to_string(), |(_, host_and_tail)| host_and_tail.to_string())
+    } else {
+        rest.to_string()
+    };
+    let clean_rest = clean_rest.split(['?', '#']).next().unwrap_or_default();
+    let endpoint = match scheme {
+        Some(scheme) => format!("{scheme}://{clean_rest}"),
+        None => clean_rest.to_string(),
+    };
+    normalize_endpoint(&endpoint)
+}
+
 pub(super) struct CloudConnectionSummary {
     provider: CloudSyncProvider,
     fields: Vec<(&'static str, String)>,
@@ -62,8 +92,7 @@ impl CloudConnectionSummary {
         prefix: &str,
     ) -> Self {
         // 已测试的地址不能含凭据。旧配置也只展示和复制去掉登录信息、查询参数及片段的地址。
-        let endpoint = endpoint.split(['?', '#']).next().unwrap_or_default();
-        let endpoint = normalize_endpoint(endpoint);
+        let endpoint = sanitized_endpoint(endpoint);
         let fields = match provider {
             CloudSyncProvider::WebDav => {
                 vec![("服务地址", endpoint), ("同步目录", prefix.to_owned())]
@@ -232,6 +261,33 @@ mod tests {
         let copied = summary.clipboard_text();
         for sensitive in ["alice", "example-password", "example-token", "fragment"] {
             assert!(!copied.contains(sensitive));
+        }
+    }
+
+    #[test]
+    fn cloud_sync_summary_strips_malformed_userinfo_and_keeps_path_at_signs() {
+        let cases = [
+            ("https://alice:pa?ss@example.test/dav", "https://example.test/dav"),
+            ("https://alice:pa/ss@example.test/dav", "https://example.test/dav"),
+            ("alice:secret@example.test/dav", "example.test/dav"),
+            (
+                "https://example.test/dav/user@example.com?email=alice@example.com",
+                "https://example.test/dav/user@example.com",
+            ),
+        ];
+        for (raw, expected) in cases {
+            let profile = CloudSyncPrefs {
+                provider: CloudSyncProvider::WebDav,
+                endpoint: raw.into(),
+                prefix: "Fullfold".into(),
+                ..Default::default()
+            };
+            let summary = CloudConnectionSummary::from_profile(&profile);
+            assert_eq!(summary.fields[0].1, expected, "raw={raw}");
+            let copied = summary.clipboard_text();
+            for sensitive in ["alice", "pa?", "pa/", "secret", "email="] {
+                assert!(!copied.contains(sensitive), "raw={raw} leaked {sensitive}");
+            }
         }
     }
 }

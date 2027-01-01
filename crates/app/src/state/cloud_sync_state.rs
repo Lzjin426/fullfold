@@ -399,6 +399,7 @@ impl CloudSyncState {
         self.inspect_request_id = self.inspect_request_id.wrapping_add(1);
         self.inspection = None;
         self.local_summary = None;
+        self.local_summary_request_id = self.local_summary_request_id.wrapping_add(1);
         self.inspect_error = None;
         self.inspected_target = None;
         self.credential_restore_attempted = false;

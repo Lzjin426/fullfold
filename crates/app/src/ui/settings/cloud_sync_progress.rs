@@ -33,7 +33,9 @@ fn batch_fraction(push: CloudSyncPushProgress) -> Option<f64> {
         CloudSyncPushPhase::PublishingCatalog(Some(progress)) => {
             (progress.written as u64, progress.total as u64)
         }
-        CloudSyncPushPhase::PublishingCatalog(None) => return None,
+        CloudSyncPushPhase::PublishingCatalog(None)
+        | CloudSyncPushPhase::PublishingBatch
+        | CloudSyncPushPhase::Archiving => return None,
         _ if push.attachment_bytes_total > 0 => {
             (push.attachment_bytes_ready, push.attachment_bytes_total)
         }
@@ -286,6 +288,10 @@ mod tests {
         push.phase = CloudSyncPushPhase::PublishingCatalog(None);
         push.attachments_total = 2;
         assert_eq!(batch_fraction(push), None);
+        push.phase = CloudSyncPushPhase::PublishingBatch;
+        assert_eq!(batch_fraction(push), None, "批次提交前不把附件就绪显示为整批 100%");
+        push.phase = CloudSyncPushPhase::Archiving;
+        assert_eq!(batch_fraction(push), None, "归档前不把附件就绪显示为整批 100%");
         push.phase = CloudSyncPushPhase::PublishingCatalog(Some(CloudSyncCatalogProgress {
             attempt: 2,
             written: 3,

@@ -856,6 +856,19 @@ fn form_invalidation_clears_test_inspect_and_confirm_and_ignores_inflight_replie
 }
 
 #[test]
+fn library_reset_invalidates_inflight_local_summary() {
+    let mut state = CloudSyncState::default();
+    state.local_summary_request_id = 4;
+    state.local_summary = Some(CloudSyncLocalSummary {
+        active_items: 3,
+        ..Default::default()
+    });
+    state.reset_for_library();
+    assert_eq!(state.local_summary_request_id, 5);
+    assert!(state.local_summary.is_none());
+}
+
+#[test]
 fn reset_and_disconnect_keep_library_state_and_never_connect_silently() {
     let target = sample_target();
     let mut prefs = CloudSyncPrefs::default();
