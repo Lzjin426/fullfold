@@ -1,6 +1,6 @@
 //! 云同步：重新连接、断开、更换连接账号。
 
-use fullfold_core::CloudSyncAction;
+use fullfold_core::{CloudSyncAction, CloudSyncProvider};
 
 use crate::state::cloud_sync::{CloudSyncPage, save_prefs_for};
 use crate::*;
@@ -18,11 +18,16 @@ impl AppView {
         self.cloud_sync.reconnect_mode = true;
         self.cloud_sync.reconnecting = false;
         self.cloud_sync.reconnect_confirm_secure = false;
+        let root_prefix = profile.prefix.trim().is_empty();
         self.cloud_sync.provider = profile.provider;
         self.cloud_sync.endpoint = profile.endpoint;
         self.cloud_sync.bucket = profile.bucket;
         self.cloud_sync.region = profile.region;
         self.cloud_sync.prefix = profile.prefix;
+        self.cloud_sync.advanced_open = true;
+        self.cloud_sync.manual_location = true;
+        self.cloud_sync.manual_exact_root =
+            profile.provider == CloudSyncProvider::WebDav && root_prefix;
         self.cloud_sync.username.clear();
         self.cloud_sync.secret.clear();
         self.cloud_sync.session_token.clear();

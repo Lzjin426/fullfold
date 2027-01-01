@@ -1416,3 +1416,221 @@ fn auto_sync_toggle_and_copy_match_real_behavior() {
         );
     }
 }
+
+#[test]
+fn cloud_picker_name_generation_and_location_target_are_safe_and_distinct() {
+    use crate::state::cloud_sync::{
+        MAX_NEW_CLOUD_NAME_BYTES, cloud_new_library_location, sanitize_cloud_library_name,
+        target_with_cloud_location,
+    };
+
+    assert_eq!(sanitize_cloud_library_name("  My / Library?  "), "My Library");
+    assert_eq!(sanitize_cloud_library_name("a\\b:c*d\"e<f>g|h"), "a b c d e f g h");
+    assert_eq!(sanitize_cloud_library_name(" .hidden. "), "hidden");
+    assert_eq!(sanitize_cloud_library_name(".."), "Fullfold");
+    assert_eq!(sanitize_cloud_library_name("\n\t"), "Fullfold");
+    let long = "图".repeat(120);
+    let cleaned = sanitize_cloud_library_name(&long);
+    assert!(cleaned.len() <= MAX_NEW_CLOUD_NAME_BYTES, "{}", cleaned.len());
+    assert!(cleaned.len() <= 96);
+    assert_eq!(cloud_new_library_location("Archive", 0), "Archive");
+    assert_eq!(cloud_new_library_location("Archive", 1), "Archive-2");
+    assert_eq!(cloud_new_library_location("  bad/name  ", 2), "bad name-3");
+    let long_with_suffix = cloud_new_library_location(&long, 20);
+    assert!(long_with_suffix.len() <= 128, "WebDAV 128 字节上限内");
+
+    let base = CloudSyncTarget {
+        provider: CloudSyncProvider::WebDav,
+        endpoint: "https://example.test/dav/".into(),
+        bucket: String::new(),
+        region: "auto".into(),
+        prefix: "Fullfold".into(),
+        path_style: None,
+        username: "alice".into(),
+        secret: "example-secret".into(),
+        session_token: Some("token".into()),
+    };
+    let picked = target_with_cloud_location(&base, "团队库");
+    assert_eq!(picked.prefix, "团队库");
+    assert_eq!(picked.endpoint, base.endpoint, "WebDAV 服务地址保持根路径，由核心拼目录");
+    assert_eq!(picked.username, base.username);
+    assert_eq!(picked.secret, base.secret);
+    assert_eq!(picked.session_token, base.session_token);
+    let root = target_with_cloud_location(&base, "");
+    assert_eq!(root.prefix, "");
+}
+
+#[test]
+fn cloud_sync_picker_and_provider_hints_contract() {
+    let ui = include_str!("../../src/ui/settings/cloud_sync.rs");
+    let onboarding = include_str!("../../src/ui/settings/cloud_sync_onboarding.rs");
+    let picker = include_str!("../../src/ui/settings/cloud_sync_picker.rs");
+    let choose = include_str!("../../src/ui/settings/cloud_sync_choose.rs");
+    let flow_picker = include_str!("../../src/app/cloud_sync_flow_picker.rs");
+    let messages = include_str!("../../src/app/cloud_sync_messages_picker.rs");
+    let messages_parent = include_str!("../../src/app/cloud_sync_messages.rs");
+
+    assert!(ui.contains("CloudSyncPage::PickLibrary => self.render_cloud_pick_library"));
+    assert!(ui.contains("云端目录：服务地址根目录"));
+    assert!(ui.contains("存储桶：{} · 根目录"));
+    assert!(picker.contains("cloud_sync_pick_library"));
+    assert!(picker.contains("cloud_sync_choose_new_library"));
+    assert!(picker.contains("library_list_pending"));
+    assert!(picker.contains("library_list_error"));
+    assert!(picker.contains("cloud_sync_retry_list"));
+    assert!(picker.contains("list.truncated"));
+    assert!(picker.contains("云端图库列表未列全"));
+    assert!(picker.contains("不直接新建"));
+    assert!(picker.contains("看不到列表不代表没有云端图库"));
+    assert!(picker.contains("只读查看服务地址或存储桶下一层"));
+    assert!(picker.contains("不会递归，也不会写入云端"));
+    assert!(picker.contains("cloud_sync_cancel_list_pending"));
+    assert!(picker.contains("set:conn:cloud:pick-lib:"));
+    assert!(picker.contains("set:conn:cloud:pick-new"));
+    assert!(choose.contains("cloud_library_location_text"));
+    assert!(choose.contains("selected_library"));
+    assert!(choose.contains("generated_location"));
+    assert!(choose.contains("cloud_sync_choose_back"));
+    assert!(flow_picker.contains("cloud_sync_verified_target"));
+    assert!(flow_picker.contains("cloud_sync_connection_base_matches"));
+    let flow_actions = include_str!("../../src/app/cloud_sync_flow_actions.rs");
+    let flow_merge = include_str!("../../src/app/cloud_sync_flow_merge.rs");
+    let download = include_str!("../../src/app/cloud_sync_download.rs");
+    assert!(flow_actions.contains("cloud_sync_start_run_expected("));
+    assert!(flow_actions.contains("pending_cloud_join_expected"));
+    assert!(flow_merge.contains("expected_library_id"));
+    assert!(download.contains("pending_cloud_join_expected"));
+    assert!(messages.contains("cloud_sync_handle_inspect_done"));
+    let shell = include_str!("../../src/ui/settings/shell.rs");
+    assert!(shell.contains("cloud_sync_picker_back(window, cx)"));
+    assert!(picker.contains("cloud_sync_cancel_list_pending"));
+    let runner = include_str!("../../src/bg/cloud_sync_runner.rs");
+    assert!(runner.contains("cloud_sync_run_expected_library"));
+    assert!(runner.contains("cloud_sync_merge_preview_expected_library"));
+    assert!(messages.contains("CloudInspectPurpose::PickExisting"));
+    assert!(messages.contains("CloudInspectPurpose::CreateGenerated"));
+    assert!(messages_parent.contains("CloudSyncLibraryListDone"));
+    assert!(messages.contains("cloud_sync_retry_create_candidate"));
+    assert!(messages.contains("云端图库已变化，请返回重新选择"));
+
+    assert!(onboarding.contains("高级 / 手动指定云端位置"));
+    assert!(onboarding.contains("cloud_provider_help_block"));
+    assert!(onboarding.contains("cloud_advanced_location_block"));
+    let hints = include_str!("../../src/ui/settings/cloud_sync_provider_hints.rs");
+    assert!(hints.contains("JIANGGUOYUN_HELP_URL"));
+    assert!(hints.contains("https://help.jianguoyun.com/?p=2064"));
+    assert!(hints.contains("https://developers.cloudflare.com/r2/get-started/s3/"));
+    assert!(hints.contains("账号与安全选项 → 第三方应用管理 → 添加应用密码"));
+    assert!(hints.contains("Object Read & Write"));
+    assert!(hints.contains("不需要 Session Token"));
+    assert!(onboarding.contains("坚果云"));
+    assert!(onboarding.contains("https://dav.jianguoyun.com/dav/"));
+    assert!(onboarding.contains("Cloudflare R2"));
+    assert!(onboarding.contains("\"auto\""));
+    assert!(
+        !onboarding.contains("r2.cloudflarestorage.com"),
+        "R2 预设只带 auto 区域，不把占位端点当真实地址"
+    );
+    for key in [
+        "「使用示例」只填区域；R2 端点留空，请从 Dashboard 复制实际 S3 API 地址；「填入占位示例」只补空白字段，不覆盖已填内容。",
+        "用 Cloudflare R2？按 Dashboard → R2 → 存储桶 → S3 API 地址 复制实际端点；再到「管理 API 令牌 → Object Read & Write」新建令牌，复制 Access Key ID 与 Secret Access Key。区域保持 auto。通用 S3 的区域按服务商提供填写；不需要 Session Token 或额外的 Fullfold ID。",
+    ] {
+        assert!(crate::i18n::has_key(key), "缺少词典：{key}");
+    }
+    let mut endpoint = "https://old.example.test".to_string();
+    let mut region = String::new();
+    crate::state::cloud_sync::apply_form_provider_preset(&mut endpoint, &mut region, "", Some("auto"));
+    assert_eq!(endpoint, "https://old.example.test", "R2 预设不覆盖端点");
+    assert_eq!(region, "auto");
+    assert!(!onboarding.contains("会话令牌（可选）"));
+
+    for key in [
+        "云端目录：服务地址根目录",
+        "存储桶：{} · 根目录",
+        "高级 / 手动指定云端位置",
+        "正在读取云端图库列表…",
+        "只读查看服务地址或存储桶下一层；不会递归，也不会写入云端。",
+        "无法读取云端图库列表",
+        "看不到列表不代表没有云端图库。请检查账号权限或连接；也可以展开高级手动指定已知位置。",
+        "云端图库列表未列全",
+        "只显示了一部分结果，可能还有未列出的云端图库。为避免重复建库，这里不直接新建；可重试，或用高级手动指定云端位置。",
+        "连接并检查指定位置",
+        "返回重新选择",
+        "已选择云端图库「{}」",
+        "正在只读确认云端位置…",
+        "用坚果云？账号填登录邮箱；应用密码在网页端「账号与安全选项 → 第三方应用管理 → 添加应用密码」生成。",
+        "查看坚果云应用密码说明",
+        "查看 R2 S3 接入说明",
+    ] {
+        assert!(crate::i18n::has_key(key), "缺少词典：{key}");
+    }
+}
+
+#[test]
+fn webdav_root_location_copy_paste_and_explicit_root_option_preserve_legacy_default() {
+    use crate::state::cloud_sync::CloudSyncLocation;
+
+    let location = CloudSyncLocation::new(
+        CloudSyncProvider::WebDav,
+        "https://example.test/dav/",
+        "",
+        "",
+        "",
+    );
+    let copied = location.encode().expect("WebDAV 根库位置必须可复制");
+    assert!(
+        copied.contains(r#"["webdav","https://example.test/dav/",""]"#),
+        "复制内容应明确保留空 directory：{copied}"
+    );
+    let decoded = CloudSyncLocation::decode(&copied).expect("显式空 directory 应可粘贴");
+    let mut state = CloudSyncState::default();
+    state.username = "old-user".into();
+    state.secret = "old-secret".into();
+    decoded.apply_to(&mut state);
+    assert_eq!(state.provider, CloudSyncProvider::WebDav);
+    assert_eq!(state.prefix, "");
+    assert!(state.manual_exact_root, "空 directory 粘贴必须进入显式根目录模式");
+    assert!(state.manual_location);
+    assert!(state.advanced_open);
+    assert!(state.username.is_empty() && state.secret.is_empty());
+    state.endpoint = "https://example.test/dav/".into();
+    state.username = "alice".into();
+    state.secret = "example-password".into();
+    assert_eq!(
+        state.build_target().unwrap().prefix,
+        "",
+        "显式根目录模式构建空前缀目标"
+    );
+    state.manual_exact_root = false;
+    assert_eq!(
+        state.build_target().unwrap().prefix,
+        "Fullfold",
+        "取消显式根目录后，旧空字段默认 Fullfold 保持不变"
+    );
+    // 普通空字段（未显式勾选/粘贴）仍是历史默认 Fullfold。
+    let mut legacy = CloudSyncState::default();
+    legacy.endpoint = "https://example.test/dav/".into();
+    legacy.username = "alice".into();
+    legacy.secret = "example-password".into();
+    legacy.prefix.clear();
+    assert_eq!(legacy.build_target().unwrap().prefix, "Fullfold");
+
+    let onboarding = include_str!("../../src/ui/settings/cloud_sync_onboarding.rs");
+    let hints = include_str!("../../src/ui/settings/cloud_sync_provider_hints.rs");
+    assert!(onboarding.contains("cloud_provider_help_block"));
+    assert!(hints.contains("https://help.jianguoyun.com/?p=2064"));
+    assert!(hints.contains("https://developers.cloudflare.com/r2/get-started/s3/"));
+    assert!(hints.contains("账号与安全选项 → 第三方应用管理 → 添加应用密码"));
+    assert!(hints.contains("Object Read & Write"));
+    assert!(hints.contains("不需要 Session Token"));
+    assert!(onboarding.contains("set:conn:cloud:advanced-root"));
+    assert!(onboarding.contains("使用服务地址根目录"));
+    assert!(onboarding.contains("cloud_sync.manual_exact_root = next"));
+    assert!(onboarding.contains("this.cloud_sync.prefix.clear()"));
+    for key in [
+        "使用服务地址根目录",
+        "服务地址本身就是一份 Fullfold 云端图库（旧版直接放在根目录）时勾选；不必填写同步目录名。",
+    ] {
+        assert!(crate::i18n::has_key(key), "缺少词典：{key}");
+    }
+}

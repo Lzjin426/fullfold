@@ -4,9 +4,9 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use fullfold_core::{
-    CloudSyncAction, CloudSyncConflict, CloudSyncLocalSummary, CloudSyncMergePreview,
-    CloudSyncMergeProgress, CloudSyncMergeResult, CloudSyncPendingList,
-    CloudSyncProvider, CloudSyncStatus, CloudSyncSummary, CloudSyncTarget,
+    CloudSyncAction, CloudSyncConflict, CloudSyncLibraryEntry, CloudSyncLibraryList,
+    CloudSyncLocalSummary, CloudSyncMergePreview, CloudSyncMergeProgress, CloudSyncMergeResult,
+    CloudSyncPendingList, CloudSyncProvider, CloudSyncStatus, CloudSyncSummary, CloudSyncTarget,
     CloudSyncTargetInspection, ItemId,
 };
 use gpui_kit::Entity;
@@ -14,9 +14,9 @@ use gpui_kit::component::input::{InputState, TextareaState};
 
 use crate::state::cloud_credentials::CredentialLink;
 use super::{
-    CloudSyncErrorCategory, CloudSyncPage, CloudSyncPrefs, CloudSyncRetryInfo, CloudSyncSyncMode,
-    CloudSyncProgressView, CloudSyncTestUi, DEFAULT_CLOUD_PREFIX, PendingCloudMergeReady, plan_sync_mode,
-    webdav_form_directory,
+    CloudInspectPurpose, CloudSyncErrorCategory, CloudSyncPage, CloudSyncPrefs,
+    CloudSyncRetryInfo, CloudSyncSyncMode, CloudSyncProgressView, CloudSyncTestUi,
+    DEFAULT_CLOUD_PREFIX, PendingCloudMergeReady, plan_sync_mode,
 };
 
 /// 输入框实体（懒创建；销毁与图库无关，凭据不落盘）。
@@ -151,6 +151,22 @@ pub struct CloudSyncState {
     pub confirm_disconnect: bool,
     pub page: CloudSyncPage,
     pub presets_open: bool,
+    /// 「高级 / 手动指定云端位置」面板是否展开。
+    pub advanced_open: bool,
+    /// 当前按精确位置连接（手填、粘贴或重连），不进入按名称选库。
+    pub manual_location: bool,
+    /// 精确位置允许空前缀指向服务地址/存储桶根目录（旧 direct-root 云库重连）。
+    pub manual_exact_root: bool,
+    /// 普通流程按名称选库的只读列表状态。
+    pub libraries: Option<CloudSyncLibraryList>,
+    pub library_list_pending: bool,
+    pub library_list_request_id: u64,
+    pub library_list_error: Option<String>,
+    pub selected_library: Option<CloudSyncLibraryEntry>,
+    pub inspect_purpose: CloudInspectPurpose,
+    pub create_base_location: String,
+    pub create_attempt: usize,
+    pub generated_create_location: Option<String>,
     pub scope_open: bool,
     pub show_secret: bool,
     pub inspect_pending: bool,
@@ -236,6 +252,18 @@ impl Default for CloudSyncState {
             confirm_disconnect: false,
             page: CloudSyncPage::Home,
             presets_open: false,
+            advanced_open: false,
+            manual_location: false,
+            manual_exact_root: false,
+            libraries: None,
+            library_list_pending: false,
+            library_list_request_id: 0,
+            library_list_error: None,
+            selected_library: None,
+            inspect_purpose: CloudInspectPurpose::Manual,
+            create_base_location: String::new(),
+            create_attempt: 0,
+            generated_create_location: None,
             scope_open: false,
             show_secret: false,
             inspect_pending: false,
@@ -386,6 +414,8 @@ impl CloudSyncState {
         self.confirm_disconnect = false;
         self.page = CloudSyncPage::Home;
         self.presets_open = false;
+        self.advanced_open = false;
+        self.reset_library_discovery();
         self.scope_open = false;
         self.show_secret = false;
         self.inspect_pending = false;
@@ -510,6 +540,8 @@ impl CloudSyncState {
         self.secret.clear();
         self.session_token.clear();
         self.page = CloudSyncPage::Home;
+        self.advanced_open = false;
+        self.reset_library_discovery();
         self.inspected_target = None;
         self.inspection = None;
         self.inspect_error = None;
@@ -574,6 +606,7 @@ impl CloudSyncState {
             ..Default::default()
         };
         self.run_target = None;
+        self.reset_library_discovery();
         self.confirm_action = None;
         self.confirm_disconnect = false;
         self.confirm_create = false;
@@ -631,6 +664,7 @@ impl CloudSyncState {
         self.inspection = None;
         self.inspect_error = None;
         self.inspected_target = None;
+        self.reset_discovery_checks();
         self.confirm_action = None;
         self.confirm_disconnect = false;
         self.confirm_create = false;
@@ -719,74 +753,5 @@ impl CloudSyncState {
         prefs
     }
 
-    pub fn build_target(&self) -> Result<CloudSyncTarget, String> {
-        let endpoint = self.endpoint.trim();
-        if endpoint.is_empty() {
-            let message = if self.provider == CloudSyncProvider::WebDav {
-                "请填写 WebDAV 服务地址"
-            } else {
-                "请填写 S3 Endpoint"
-            };
-            return Err(message.into());
-        }
-        match self.provider {
-            CloudSyncProvider::WebDav => {
-                let username = self.username.trim();
-                if username.is_empty() {
-                    return Err("请填写 WebDAV 账号".into());
-                }
-                if self.secret.is_empty() {
-                    return Err("请填写 WebDAV 密码或应用密码".into());
-                }
-                let directory = webdav_form_directory(&self.prefix)?;
-                Ok(CloudSyncTarget {
-                    provider: CloudSyncProvider::WebDav,
-                    endpoint: endpoint.to_string(),
-                    bucket: String::new(),
-                    region: "auto".to_string(),
-                    prefix: directory,
-                    path_style: None,
-                    username: username.to_string(),
-                    secret: self.secret.clone(),
-                    session_token: None,
-                })
-            }
-            CloudSyncProvider::S3 => {
-                let bucket = self.bucket.trim();
-                if bucket.is_empty() {
-                    return Err("请填写存储桶 Bucket".into());
-                }
-                let username = self.username.trim();
-                if username.is_empty() {
-                    return Err("请填写 Access Key ID".into());
-                }
-                if self.secret.is_empty() {
-                    return Err("请填写 Secret Key".into());
-                }
-                let region = self.region.trim();
-                let prefix = self.prefix.trim();
-                let prefix = if prefix.is_empty() {
-                    DEFAULT_CLOUD_PREFIX
-                } else {
-                    prefix
-                };
-                let token = self.session_token.trim();
-                Ok(CloudSyncTarget {
-                    provider: CloudSyncProvider::S3,
-                    endpoint: endpoint.to_string(),
-                    bucket: bucket.to_string(),
-                    region: if region.is_empty() {
-                        "auto".to_string()
-                    } else {
-                        region.to_string()
-                    },
-                    prefix: prefix.to_string(),
-                    path_style: None,
-                    username: username.to_string(),
-                    secret: self.secret.clone(),
-                    session_token: (!token.is_empty()).then(|| token.to_string()),
-                })
-            }
-        }
-    }
+
 }

@@ -7,7 +7,8 @@
 use std::path::PathBuf;
 
 use fullfold_core::{
-    CloudSyncLocalSummary, CloudSyncMergeResult, CloudSyncProvider, CloudSyncTarget,
+    CloudSyncLibraryList, CloudSyncLocalSummary, CloudSyncMergeResult, CloudSyncProvider,
+    CloudSyncTarget,
 };
 
 use super::cloud_credentials::CredentialFailure;
@@ -29,6 +30,9 @@ fn webdav_form_directory(raw: &str) -> Result<String, String> {
 }
 
 pub(crate) fn cloud_remote_prefix(provider: CloudSyncProvider, raw: &str) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
     match provider {
         CloudSyncProvider::WebDav => webdav_form_directory(raw),
         CloudSyncProvider::S3 => fullfold_core::sync::s3::normalize_prefix(raw)
@@ -37,12 +41,72 @@ pub(crate) fn cloud_remote_prefix(provider: CloudSyncProvider, raw: &str) -> Str
     .unwrap_or_else(|_| raw.to_owned())
 }
 
+/// 新云库位置名称的最大字节数（留出重名后缀余量，且满足 WebDAV 目录 128 字节上限）。
+pub const MAX_NEW_CLOUD_NAME_BYTES: usize = 96;
+
+/// 用当前本机图库名生成云端位置名：保留可辨认文字，过滤路径/控制/保留符号，非法时回退 Fullfold。
+pub fn sanitize_cloud_library_name(raw: &str) -> String {
+    let mut cleaned = String::new();
+    let mut last_space = false;
+    for ch in raw.chars() {
+        let replacement = ch.is_control()
+            || ch.is_whitespace()
+            || matches!(ch, '/' | '\\' | '?' | '#' | '%' | ':' | '*' | '"' | '<' | '>' | '|');
+        if replacement {
+            if !last_space && !cleaned.is_empty() {
+                cleaned.push(' ');
+                last_space = true;
+            }
+        } else {
+            cleaned.push(ch);
+            last_space = false;
+        }
+    }
+    let mut out = String::new();
+    for ch in cleaned.trim().trim_matches(|ch: char| ch == '.' || ch.is_whitespace()).chars() {
+        if out.len() + ch.len_utf8() > MAX_NEW_CLOUD_NAME_BYTES {
+            break;
+        }
+        out.push(ch);
+    }
+    let out = out
+        .trim()
+        .trim_matches(|ch: char| ch == '.' || ch.is_whitespace())
+        .to_string();
+    if out.is_empty() || out == "." || out == ".." {
+        DEFAULT_CLOUD_PREFIX.to_string()
+    } else {
+        out
+    }
+}
+
+/// 重名时为新建位置追加可读后缀；基数已限制字节长度，后缀不会超过 WebDAV 128 字节上限。
+pub fn cloud_new_library_location(base: &str, attempt: usize) -> String {
+    let base = sanitize_cloud_library_name(base);
+    if attempt == 0 {
+        base
+    } else {
+        format!("{base}-{}", attempt + 1)
+    }
+}
+
+/// 覆盖目标位置前缀（保留凭据与其余配置）；空串表示服务地址/存储桶根目录。
+pub fn target_with_cloud_location(target: &CloudSyncTarget, location: &str) -> CloudSyncTarget {
+    let mut next = target.clone();
+    next.prefix = location.to_string();
+    next
+}
+
 #[path = "cloud_sync_prefs.rs"]
 mod prefs;
 pub use prefs::*;
 
 #[path = "cloud_sync_location.rs"]
 mod location;
+#[path = "cloud_sync_target.rs"]
+mod target;
+#[path = "cloud_sync_picker_state.rs"]
+mod picker_state;
 pub(crate) use location::CloudSyncLocation;
 
 #[path = "cloud_sync_transitions.rs"]
@@ -57,6 +121,7 @@ pub(crate) use progress::CloudSyncProgressView;
 pub enum CloudSyncPage {
     Home,
     Form,
+    PickLibrary,
     ChooseLibrary,
     LocalChoice,
     JoinConfirm,
@@ -85,6 +150,18 @@ impl CloudSyncTestUi {
 }
 
 /// 连接成功后的三种同步方式选择。
+/// 当前只读目录检查的用途；决定回包落到选库、确认还是新建重试。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloudInspectPurpose {
+    /// 高级/手动精确位置或旧流程。
+    #[default]
+    Manual,
+    /// 在选库页点选了一个已有云端图库。
+    PickExisting,
+    /// 新建时核对按本机库名生成的位置。
+    CreateGenerated,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloudSyncSyncMode {
     AutoWithSecure,

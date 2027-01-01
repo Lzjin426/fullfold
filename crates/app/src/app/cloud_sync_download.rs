@@ -37,6 +37,7 @@ impl AppView {
         let Some(expected_root) = self.pending_cloud_join_root.take() else {
             return;
         };
+        let expected_library_id = self.pending_cloud_join_expected.take();
         let Some(info) = self.lib.clone().filter(|_| !self.is_fake) else {
             return;
         };
@@ -54,7 +55,12 @@ impl AppView {
         self.sync_cloud_sync_inputs(window, cx);
         self.cloud_sync.confirm_action = None;
         self.cloud_sync.confirm_disconnect = false;
-        self.cloud_sync_start_run(CloudSyncAction::Join, Some(target), cx);
+        self.cloud_sync_start_run_expected(
+            CloudSyncAction::Join,
+            Some(target),
+            expected_library_id,
+            cx,
+        );
     }
 
 }

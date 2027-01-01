@@ -7,6 +7,7 @@ use crate::api::{CoreError, Result};
 
 pub(super) struct ListPage {
     pub keys: Vec<String>,
+    pub common_prefixes: Vec<String>,
     pub next_token: Option<String>,
     pub is_truncated: bool,
 }
@@ -26,6 +27,7 @@ pub(super) fn parse_list_page(body: &[u8]) -> Result<ListPage> {
     let mut stack: Vec<String> = Vec::new();
     let mut root: Option<String> = None;
     let mut keys = Vec::new();
+    let mut common_prefixes = Vec::new();
     let mut next_token = String::new();
     let mut is_truncated = false;
     let mut text_buf = String::new();
@@ -51,8 +53,10 @@ pub(super) fn parse_list_page(body: &[u8]) -> Result<ListPage> {
                     return Err(corrupt("标签未成对闭合"));
                 }
                 let in_contents = stack.iter().any(|item| item == "Contents");
+                let in_common = stack.iter().any(|item| item == "CommonPrefixes");
                 match name.as_str() {
                     "Key" if in_contents => keys.push(text_buf.trim().to_string()),
+                    "Prefix" if in_common => common_prefixes.push(text_buf.trim().to_string()),
                     "NextContinuationToken" if stack.len() == 1 => {
                         next_token = text_buf.trim().to_string();
                     }
@@ -91,6 +95,7 @@ pub(super) fn parse_list_page(body: &[u8]) -> Result<ListPage> {
     }
     Ok(ListPage {
         keys,
+        common_prefixes,
         next_token,
         is_truncated,
     })
@@ -99,6 +104,7 @@ pub(super) fn parse_list_page(body: &[u8]) -> Result<ListPage> {
 fn is_capture_field(stack: &[String]) -> bool {
     match stack.last().map(String::as_str) {
         Some("Key") => stack.len() >= 3 && stack[stack.len() - 2] == "Contents",
+        Some("Prefix") => stack.len() >= 3 && stack[stack.len() - 2] == "CommonPrefixes",
         Some("NextContinuationToken") | Some("IsTruncated") => stack.len() == 2,
         _ => false,
     }

@@ -368,6 +368,7 @@ fn in_progress_probe_yields_to_manual_disable_disconnect_switch_and_exit() {
                     library_stamp: harness.stamp.clone(),
                     action: CloudSyncAction::SyncNow,
                     target: harness.target.clone(),
+                    expected_library_id: None,
                 }),
                 "disable" | "reconnect" => harness.dispatch(CloudJob::UpdateSession {
                     library_stamp: harness.stamp.clone(),
@@ -459,6 +460,7 @@ fn retry_after_is_shared_with_manual_sync() {
         library_stamp: harness.stamp.clone(),
         action: CloudSyncAction::SyncNow,
         target: normalized,
+        expected_library_id: None,
     });
     harness.drain_commands();
     assert!(matches!(
@@ -582,6 +584,7 @@ fn manual_preemption_does_not_discard_a_retry_after_response() {
                     library_stamp: harness.stamp.clone(),
                     action: CloudSyncAction::SyncNow,
                     target: harness.target.clone(),
+                    expected_library_id: None,
                 }))
                 .is_ok()
         );
@@ -616,6 +619,7 @@ fn disconnect_discards_the_manual_request_waiting_for_retry_after() {
         library_stamp: harness.stamp.clone(),
         action: CloudSyncAction::SyncNow,
         target: harness.target.clone(),
+        expected_library_id: None,
     });
     harness.drain_commands();
     assert!(matches!(
@@ -724,6 +728,7 @@ fn persisted_retry_floor_job_defers_runs_until_deadline() {
         library_stamp: harness.stamp.clone(),
         action: CloudSyncAction::SyncNow,
         target: harness.target.clone(),
+        expected_library_id: None,
     });
     harness.drain_commands();
     assert!(matches!(

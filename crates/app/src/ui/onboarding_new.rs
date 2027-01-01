@@ -599,6 +599,7 @@ impl AppView {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.pending_cloud_join = None;
                     this.pending_cloud_join_root = None;
+                    this.pending_cloud_join_expected = None;
                     if let Some(w) = &mut this.welcome {
                         w.mode_new = false;
                         w.error = None;

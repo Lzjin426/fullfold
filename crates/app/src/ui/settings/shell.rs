@@ -169,6 +169,7 @@ impl AppView {
         self.cloud_sync.confirm_change_account = false;
         self.cloud_sync.confirm_disable_secure = false;
         self.cloud_sync.reconnect_confirm_secure = false;
+        if self.cloud_sync.library_list_pending { self.cloud_sync_picker_back(window, cx); }
         self.window_controls.settings_ime_esc_consumed.set(false);
         self.window_controls
             .shortcut_search

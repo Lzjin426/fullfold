@@ -422,6 +422,11 @@ pub fn parse_prefs_file(text: &str) -> BTreeMap<String, CloudSyncPrefs> {
         };
         let region = value_str(value, "region");
         let prefix = value_str(value, "prefix");
+        let webdav_root = provider == CloudSyncProvider::WebDav
+            && value
+                .get("webdav_root")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
         out.insert(
             key.clone(),
             CloudSyncPrefs {
@@ -433,7 +438,7 @@ pub fn parse_prefs_file(text: &str) -> BTreeMap<String, CloudSyncPrefs> {
                 } else {
                     region.to_string()
                 },
-                prefix: if prefix.is_empty() {
+                prefix: if prefix.is_empty() && !webdav_root {
                     super::DEFAULT_CLOUD_PREFIX.to_string()
                 } else {
                     prefix.to_string()
@@ -492,6 +497,7 @@ pub fn serialize_prefs_file(libraries: &BTreeMap<String, CloudSyncPrefs>) -> Str
                 "bucket": prefs.bucket,
                 "region": prefs.region,
                 "prefix": prefs.prefix,
+                "webdav_root": prefs.provider == CloudSyncProvider::WebDav && prefs.prefix.is_empty(),
                 "auto_sync": prefs.auto_sync,
                 "secure_store": prefs.secure_store,
                 "last_success_at": prefs.last_success_at,

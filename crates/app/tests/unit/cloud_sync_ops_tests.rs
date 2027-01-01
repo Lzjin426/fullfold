@@ -271,6 +271,7 @@ fn joining_remote_library_rebinds_runtime_stamp_for_followup_requests() {
                 library_stamp: old_stamp.clone(),
                 action: CloudSyncAction::Join,
                 target: target.clone(),
+                expected_library_id: None,
             }))
             .is_ok()
     );
@@ -514,6 +515,7 @@ fn desktop_sync_regression_discard_queued_manual_run_after_disconnect() {
         library_stamp: stamp.clone(),
         action: CloudSyncAction::SyncNow,
         target: target.clone(),
+        expected_library_id: None,
     })).is_ok());
     assert!(runtime.try_handle(Job::CloudSync(CloudJob::Disconnect {
         library_stamp: stamp.clone(),
@@ -530,6 +532,7 @@ fn desktop_sync_regression_discard_queued_manual_run_after_disconnect() {
         library_stamp: stamp,
         action: CloudSyncAction::SyncNow,
         target,
+        expected_library_id: None,
     })).is_ok());
     handle_command(commands.try_recv().unwrap(), &sink, &runtime.shared, &timing, &mut schedule, Instant::now());
     assert!(wait_run_done(&replies, Duration::from_secs(1)).unwrap().3.is_ok());
@@ -863,6 +866,7 @@ fn new_empty_library_after_no_merge_reaches_join_and_non_empty_error_is_friendly
                 library_stamp: stamp,
                 action: CloudSyncAction::Join,
                 target: target.clone(),
+                expected_library_id: None,
             }))
             .is_ok()
     );
@@ -958,5 +962,120 @@ fn auto_sync_trigger_runs_immediately_and_disable_does_not_trigger() {
         no_extra_run_done(&rx, Duration::from_millis(150)),
         "关闭自动同步不得触发同步"
     );
+    runtime.wait_shutdown();
+}
+
+#[test]
+fn cancel_library_list_only_cancels_matching_list_task_and_not_running_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open_with_sync_install_id(tmp.path().join("lib"), "install-cancel-list")
+        .unwrap();
+    let backend: SharedBackend = Arc::new(lib);
+    let stamp = backend_library_stamp(&backend);
+    let (sink, rx, _wake_rx) = test_sink();
+    let runtime = CloudSyncRuntime::new(sink);
+    runtime.set_backend(Some(backend));
+
+    // 活动任务是同步任务（非列表）：取消列表不得触碰它的取消位。
+    let run_cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut state = runtime.shared.state();
+        state.active = Some(ActiveTask {
+            id: 100,
+            cancel: run_cancel.clone(),
+            auto: false,
+            probe: false,
+            listing: None,
+        });
+    }
+    assert!(runtime
+        .try_handle(Job::CloudSync(CloudJob::CancelLibraryList {
+            library_stamp: stamp.clone(),
+            request_id: 7,
+        }))
+        .is_ok());
+    assert!(
+        !run_cancel.load(Ordering::SeqCst),
+        "取消列表请求绝不能停掉正在进行的同步任务"
+    );
+    {
+        let state = runtime.shared.state();
+        assert_eq!(state.canceled_lists.get(&stamp), Some(&7));
+    }
+
+    // 图库 stamp 不匹配：不记录也不取消活动任务。
+    assert!(runtime
+        .try_handle(Job::CloudSync(CloudJob::CancelLibraryList {
+            library_stamp: "other-stamp".into(),
+            request_id: 99,
+        }))
+        .is_ok());
+    {
+        let state = runtime.shared.state();
+        assert_eq!(state.canceled_lists.get(&stamp), Some(&7));
+        assert!(!state.canceled_lists.contains_key("other-stamp"));
+        assert!(!run_cancel.load(Ordering::SeqCst));
+    }
+
+    // 匹配图库与请求号的列表任务才会被置位。
+    let list_cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut state = runtime.shared.state();
+        state.active = Some(ActiveTask {
+            id: 101,
+            cancel: list_cancel.clone(),
+            auto: false,
+            probe: false,
+            listing: Some((stamp.clone(), 8)),
+        });
+    }
+    assert!(runtime
+        .try_handle(Job::CloudSync(CloudJob::CancelLibraryList {
+            library_stamp: stamp.clone(),
+            request_id: 8,
+        }))
+        .is_ok());
+    assert!(list_cancel.load(Ordering::SeqCst));
+    {
+        let state = runtime.shared.state();
+        assert_eq!(state.canceled_lists.get(&stamp), Some(&8));
+    }
+
+    // 同图库但不同请求号的列表任务不应被误取消。
+    let mismatch_cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut state = runtime.shared.state();
+        state.active = Some(ActiveTask {
+            id: 102,
+            cancel: mismatch_cancel.clone(),
+            auto: false,
+            probe: false,
+            listing: Some((stamp.clone(), 9)),
+        });
+    }
+    assert!(runtime
+        .try_handle(Job::CloudSync(CloudJob::CancelLibraryList {
+            library_stamp: stamp.clone(),
+            request_id: 10,
+        }))
+        .is_ok());
+    assert!(!mismatch_cancel.load(Ordering::SeqCst));
+
+    // 尚未开始的列表请求已作废：ListLibraries 不应发出任务或回包。
+    assert!(runtime
+        .try_handle(Job::CloudSync(CloudJob::ListLibraries {
+            request_id: 10,
+            library_stamp: stamp.clone(),
+            target: target("http://127.0.0.1:9/"),
+            scope: String::new(),
+        }))
+        .is_ok());
+    thread::sleep(Duration::from_millis(60));
+    while let Ok(msg) = rx.try_recv() {
+        assert!(
+            !matches!(msg, Msg::CloudSyncLibraryListDone { .. }),
+            "已作废的未开始列表请求不得回包"
+        );
+    }
     runtime.wait_shutdown();
 }

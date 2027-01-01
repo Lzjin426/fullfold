@@ -65,7 +65,9 @@ impl CloudSyncLocation {
         }
         match self {
             Self::WebDav { directory, .. } => {
-                clean(directory) && webdav_directory_endpoint(endpoint, directory).is_ok()
+                directory.is_empty()
+                    || (clean(directory)
+                        && webdav_directory_endpoint(endpoint, directory).is_ok())
             }
             Self::S3 {
                 bucket,
@@ -134,16 +136,17 @@ impl CloudSyncLocation {
     /// Applying a location never carries credentials across to the new address.
     /// The connection form must still be submitted explicitly with fresh credentials.
     pub(crate) fn apply_to(self, state: &mut CloudSyncState) {
-        match self {
+        let manual_exact_root = match self {
             Self::WebDav {
                 endpoint,
                 directory,
             } => {
                 state.provider = CloudSyncProvider::WebDav;
                 state.endpoint = endpoint;
-                state.prefix = directory;
+                state.prefix = directory.clone();
                 state.bucket.clear();
                 state.region.clear();
+                directory.is_empty()
             }
             Self::S3 {
                 endpoint,
@@ -156,13 +159,17 @@ impl CloudSyncLocation {
                 state.bucket = bucket;
                 state.region = region;
                 state.prefix = prefix;
+                false
             }
-        }
+        };
         state.username.clear();
         state.secret.clear();
         state.session_token.clear();
         state.show_secret = false;
         state.presets_open = false;
+        state.manual_location = true;
+        state.manual_exact_root = manual_exact_root;
+        state.advanced_open = true;
         state.run.error = None;
         state.invalidate_form_checks();
     }

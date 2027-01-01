@@ -18,7 +18,7 @@ use quick_xml::{NsReader, Reader};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
-use crate::api::{CoreError, Result};
+use crate::api::{CloudSyncLibraryEntry, CloudSyncLibraryList, CoreError, Result};
 use crate::sync::storage::{
     BoundedAttempt, BoundedObject, BoundedRead, ConditionalPut, PROBE_HTTP_TIMEOUT,
     PROBE_OBJECT_BYTES, SyncStorage, VersionedBytes, parse_retry_after, read_bounded_http_body,
@@ -344,6 +344,190 @@ impl WebDavStorage {
             Some(true) if has_child => Ok(WebDavDirectoryState::NonEmpty),
             Some(true) => Ok(WebDavDirectoryState::Empty),
         }
+    }
+
+    fn check_discovery_cancel(&self) -> Result<()> {
+        if self
+            .probe_cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::SeqCst))
+        {
+            return Err(CoreError::Canceled);
+        }
+        Ok(())
+    }
+
+    /// 以当前集合为根构造一个只读子集合存储（共享同一凭据与取消令牌）。
+    fn discovery_child(&self, directory: &str) -> Result<Self> {
+        let endpoint = webdav_directory_endpoint(&self.base_url_text, directory)?;
+        let (base_url, base_path_decoded) = Self::parse_location(&endpoint)?;
+        let base_url_text = base_url.as_str().to_string();
+        Ok(Self {
+            base_url,
+            base_url_text,
+            base_path_decoded,
+            authorization: self.authorization.clone(),
+            secret: self.secret.clone(),
+            agent: self.agent.clone(),
+            max_retries: 0,
+            probe_cancel: self.probe_cancel.clone(),
+            ensured_collections: Mutex::new(BTreeSet::new()),
+        })
+    }
+
+    fn root_library_name(&self) -> String {
+        let path = percent_decode(self.base_url.path()).unwrap_or_default();
+        path.trim_matches('/')
+            .rsplit('/')
+            .find(|segment| !segment.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                self.base_url
+                    .host_str()
+                    .filter(|host| !host.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "/".to_string())
+    }
+
+    fn read_library_header_bounded(
+        &self,
+    ) -> Result<crate::sync::discovery::LibraryHeaderRead> {
+        use crate::sync::discovery::LibraryHeaderRead;
+        let attempt = self.get_bounded_with_usage(
+            "library.json",
+            crate::sync::discovery::MAX_LIBRARY_HEADER_BYTES,
+        );
+        match attempt.outcome {
+            Ok(BoundedObject::Found(bytes)) => Ok(match crate::sync::discovery::valid_library_id(&bytes) {
+                Some(id) => LibraryHeaderRead::Valid(id),
+                None => LibraryHeaderRead::Absent,
+            }),
+            Ok(BoundedObject::Missing | BoundedObject::TooLarge { .. }) => Ok(LibraryHeaderRead::Absent),
+            Ok(BoundedObject::Deferred { .. }) => Ok(LibraryHeaderRead::Partial),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn direct_child_listing(&self) -> Result<(Vec<String>, bool, bool)> {
+        self.check_discovery_cancel()?;
+        let request_url = Url::parse(&self.base_url_text)
+            .map_err(|error| CoreError::Corrupt(format!("PROPFIND 请求地址非法：{error}")))?;
+        let response = self.propfind(&self.base_url_text, "1")?;
+        match response.status {
+            200 | 207 => {}
+            404 => {
+                return Err(CoreError::NotFound(
+                    "WebDAV 服务地址不存在（HTTP 404）".to_string(),
+                ));
+            }
+            status => return Err(self.status_error("列举目录", status)),
+        }
+        let mut found_self = false;
+        let mut collections = Vec::new();
+        let mut truncated = false;
+        let mut root_has_library = false;
+        for entry in parse_multistatus(&response.body)? {
+            match self.href_to_relative_path(&request_url, &entry.href)? {
+                None => {
+                    if !entry.is_collection {
+                        return Err(CoreError::Corrupt(PROPFIND_NOT_COLLECTION.to_string()));
+                    }
+                    found_self = true;
+                }
+                Some(relative) => {
+                    if relative.is_empty() {
+                        continue;
+                    }
+                    if relative.contains('/') {
+                        return Err(CoreError::Corrupt(
+                            "PROPFIND 返回了超过一层的子项，已拒绝".to_string(),
+                        ));
+                    }
+                    if entry.is_collection {
+                        if validate_webdav_directory(&relative).is_err() {
+                            continue;
+                        }
+                        if collections.len() >= crate::sync::discovery::MAX_DIRECT_LIBRARY_CHILDREN {
+                            truncated = true;
+                            continue;
+                        }
+                        if !collections.iter().any(|name| name == &relative) {
+                            collections.push(relative);
+                        }
+                    } else if relative == "library.json" {
+                        root_has_library = true;
+                    }
+                }
+            }
+        }
+        if !found_self {
+            return Err(CoreError::Corrupt(PROPFIND_MISSING_TARGET.to_string()));
+        }
+        collections.sort();
+        Ok((collections, root_has_library, truncated))
+    }
+
+    /// 只读发现当前服务地址下一层的可用云端图库（不递归、不写入）。
+    pub(crate) fn discover_libraries(&self) -> Result<CloudSyncLibraryList> {
+        let started = std::time::Instant::now();
+        let (collections, root_has_library, mut truncated) = self.direct_child_listing()?;
+        let mut libraries = Vec::new();
+        let mut push_valid = |location: String, name: String, id: String| {
+            libraries.push(CloudSyncLibraryEntry {
+                name,
+                location,
+                library_id: id,
+            });
+        };
+        if root_has_library {
+            match self.read_library_header_bounded() {
+                Ok(crate::sync::discovery::LibraryHeaderRead::Valid(id)) => {
+                    push_valid(String::new(), self.root_library_name(), id);
+                }
+                Ok(crate::sync::discovery::LibraryHeaderRead::Absent) => {}
+                Ok(crate::sync::discovery::LibraryHeaderRead::Partial) => {
+                    truncated = true;
+                }
+                Err(error) if crate::sync::discovery::child_header_error_is_partial(&error) => {
+                    truncated = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        for directory in collections {
+            self.check_discovery_cancel()?;
+            if started.elapsed() >= crate::sync::discovery::MAX_LIBRARY_DISCOVERY_DURATION {
+                truncated = true;
+                break;
+            }
+            let child = self.discovery_child(&directory)?;
+            match child.read_library_header_bounded() {
+                Ok(crate::sync::discovery::LibraryHeaderRead::Valid(id)) => {
+                    let name = directory.clone();
+                    push_valid(directory, name, id);
+                }
+                Ok(crate::sync::discovery::LibraryHeaderRead::Absent) => {}
+                Ok(crate::sync::discovery::LibraryHeaderRead::Partial) => {
+                    truncated = true;
+                }
+                Err(error) if crate::sync::discovery::child_header_error_is_partial(&error) => {
+                    truncated = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        libraries.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.location.cmp(&b.location))
+        });
+        Ok(CloudSyncLibraryList {
+            libraries,
+            truncated,
+        })
     }
 
     /// 仅在确认新建后创建当前目标集合（单层同步目录）；已存在（405）返回 `Ok(false)`。

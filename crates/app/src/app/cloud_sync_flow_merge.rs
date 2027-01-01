@@ -85,9 +85,9 @@ impl AppView {
         let Some(info) = self.lib.clone().filter(|_| !self.is_fake) else {
             return;
         };
-        let Some(target) = self.cloud_sync.inspected_target.clone() else {
+        let Some(target) = self.cloud_sync_verified_target() else {
             self.cloud_sync.merge_error =
-                Some(crate::i18n::t("请先检查云端目录后再开始合并").to_string());
+                Some(crate::i18n::t("云端图库或连接信息已变化，请返回重新选择后再开始合并").to_string());
             cx.notify();
             return;
         };
@@ -128,10 +128,17 @@ impl AppView {
             library_stamp: stamp.clone(),
         }));
         self.cloud_sync.page = CloudSyncPage::MergePreview;
+        let expected_library_id = self
+            .cloud_sync
+            .inspection
+            .as_ref()
+            .and_then(|inspection| inspection.library_id.clone())
+            .filter(|id| !id.trim().is_empty());
         self.bg.send(Job::CloudSync(CloudJob::MergePreview {
             request_id,
             library_stamp: stamp,
             target,
+            expected_library_id,
             dest_root,
             dest_name,
         }));
@@ -189,16 +196,22 @@ impl AppView {
         if self.cloud_sync.merge_preview.is_none() || self.cloud_sync.merge_target.is_none() {
             return;
         }
-        if let (Some(merge_target), Some(inspected)) = (
-            self.cloud_sync.merge_target.as_ref(),
-            self.cloud_sync.inspected_target.as_ref(),
-        ) {
-            if merge_target != inspected {
-                self.cloud_sync.merge_error =
-                    Some(crate::i18n::t("连接目标已变化，请重新预览合并").to_string());
-                cx.notify();
-                return;
-            }
+        let Some(verified) = self.cloud_sync_verified_target() else {
+            self.cloud_sync.merge_error =
+                Some(crate::i18n::t("云端图库或连接信息已变化，请返回重新选择后再开始合并").to_string());
+            cx.notify();
+            return;
+        };
+        if self
+            .cloud_sync
+            .merge_target
+            .as_ref()
+            .is_some_and(|merge_target| merge_target != &verified)
+        {
+            self.cloud_sync.merge_error =
+                Some(crate::i18n::t("连接目标已变化，请重新预览合并").to_string());
+            cx.notify();
+            return;
         }
         self.cloud_sync.merge_error = None;
         self.cloud_sync.merge_progress = Some(CloudSyncMergeProgress::ReadingLocal);

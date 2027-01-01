@@ -1,6 +1,6 @@
 //! 测试用本机回环 WebDAV 模拟：强 ETag 条件写、PROPFIND、只读测试与请求记录。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,9 @@ struct Entry {
 #[derive(Default)]
 struct State {
     files: BTreeMap<String, Entry>,
+    dirs: BTreeSet<String>,
+    denied_prefixes: BTreeMap<String, u16>,
+    denied_exact: BTreeMap<String, u16>,
     version: u64,
     requests: Vec<(String, String)>,
     fault: Option<(u16, Option<u64>)>,
@@ -90,6 +93,40 @@ impl MockDav {
             .files
             .get(key)
             .map(|entry| entry.body.clone())
+    }
+
+    pub fn snapshot(&self) -> BTreeMap<String, Vec<u8>> {
+        self.state
+            .lock()
+            .unwrap()
+            .files
+            .iter()
+            .map(|(key, entry)| (key.clone(), entry.body.clone()))
+            .collect()
+    }
+
+    pub fn create_dir(&self, key: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .dirs
+            .insert(key.trim_matches('/').to_string());
+    }
+
+    pub fn deny_prefix(&self, prefix: &str, status: u16) {
+        self.state
+            .lock()
+            .unwrap()
+            .denied_prefixes
+            .insert(prefix.trim_matches('/').to_string(), status);
+    }
+
+    pub fn deny_exact(&self, key: &str, status: u16) {
+        self.state
+            .lock()
+            .unwrap()
+            .denied_exact
+            .insert(key.trim_matches('/').to_string(), status);
     }
 
     #[allow(dead_code)]
@@ -232,6 +269,22 @@ fn handle_request(request: &Request, shared: &Arc<Mutex<State>>) -> Response {
         .requests
         .push((request.method.clone(), request.path.clone()));
     let key = key_from_path(&request.path);
+    let normalized_key = key.trim_matches('/').to_string();
+    if let Some(status) = state.denied_exact.get(&normalized_key) {
+        return Response::new(*status);
+    }
+    if let Some(status) = state
+        .denied_prefixes
+        .iter()
+        .find(|(prefix, _)| {
+            prefix.is_empty()
+                || normalized_key == **prefix
+                || normalized_key.starts_with(&format!("{prefix}/"))
+        })
+        .map(|(_, status)| *status)
+    {
+        return Response::new(status);
+    }
     if request.method == "GET" && key == "library.json" {
         if let Some((arrived, resume)) = state.next_header_gate.take() {
             drop(state);
@@ -286,20 +339,75 @@ fn handle_request(request: &Request, shared: &Arc<Mutex<State>>) -> Response {
         }
         "MKCOL" => {
             state.version += 1;
+            state.dirs.insert(normalized_key);
             Response::new(201)
         }
         "PROPFIND" => {
+            let dir = normalized_key;
+            let base = if dir.is_empty() {
+                String::new()
+            } else {
+                format!("{dir}/")
+            };
+            let mut child_dirs = BTreeSet::new();
+            let mut child_files = BTreeSet::new();
+            for file_key in state.files.keys() {
+                if file_key.ends_with('/') {
+                    continue;
+                }
+                let Some(rest) = file_key.strip_prefix(&base) else {
+                    continue;
+                };
+                if rest.is_empty() {
+                    continue;
+                }
+                if let Some((first, _)) = rest.split_once('/') {
+                    if !first.is_empty() {
+                        child_dirs.insert(first.to_string());
+                    }
+                } else {
+                    child_files.insert(rest.to_string());
+                }
+            }
+            for stored in &state.dirs {
+                if stored == &dir || stored.is_empty() {
+                    continue;
+                }
+                let rest = if base.is_empty() {
+                    Some(stored.as_str())
+                } else {
+                    stored.strip_prefix(&base)
+                };
+                let Some(rest) = rest else { continue };
+                if rest.is_empty() {
+                    continue;
+                }
+                if let Some((first, _)) = rest.split_once('/') {
+                    if !first.is_empty() {
+                        child_dirs.insert(first.to_string());
+                    }
+                } else {
+                    child_dirs.insert(rest.to_string());
+                }
+            }
             let mut items = String::new();
             items.push_str(&format!(
-                "<D:response><D:href>/dav/{key}</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                "<D:response><D:href>/dav/{}</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
+                if dir.is_empty() {
+                    String::new()
+                } else {
+                    format!("{dir}/")
+                }
             ));
             if request.headers.get("depth").map(String::as_str) != Some("0") {
-                for file_key in state.files.keys().filter(|name| name.starts_with(&key)) {
-                    if file_key.ends_with('/') || file_key == &key {
-                        continue;
-                    }
+                for child in child_dirs {
                     items.push_str(&format!(
-                        "<D:response><D:href>/dav/{file_key}</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                        "<D:response><D:href>/dav/{base}{child}/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+                    ));
+                }
+                for file in child_files {
+                    items.push_str(&format!(
+                        "<D:response><D:href>/dav/{base}{file}</D:href><D:propstat><D:prop><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
                     ));
                 }
             }

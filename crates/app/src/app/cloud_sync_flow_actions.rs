@@ -3,7 +3,7 @@
 use fullfold_core::{CloudSyncAction, CloudSyncDirectoryState, CloudSyncProvider};
 
 use crate::state::cloud_sync::{
-    CloudSyncPage, DEFAULT_CLOUD_PREFIX, apply_form_provider_preset, directory_allows_create,
+    CloudInspectPurpose, CloudSyncPage, apply_form_provider_preset, directory_allows_create,
     directory_allows_join,
 };
 use crate::*;
@@ -31,6 +31,7 @@ impl AppView {
 
     /// 表单字段变化：作废在途/已完成测试与目录检查结果，并清掉确认标志。
     pub(crate) fn cloud_sync_invalidate_form_checks(&mut self) {
+        self.cloud_sync_cancel_list_pending();
         self.cloud_sync.invalidate_form_checks();
     }
 
@@ -42,12 +43,20 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let previous_endpoint = self.cloud_sync.endpoint.trim().to_string();
         apply_form_provider_preset(
             &mut self.cloud_sync.endpoint,
             &mut self.cloud_sync.region,
             endpoint,
             region,
         );
+        if self.cloud_sync.endpoint.trim() != previous_endpoint {
+            // 换到示例地址时不携带旧地址的凭据。
+            self.cloud_sync.username.clear();
+            self.cloud_sync.secret.clear();
+            self.cloud_sync.session_token.clear();
+            self.cloud_sync.show_secret = false;
+        }
         self.cloud_sync_invalidate_form_checks();
         self.sync_cloud_sync_inputs(window, cx);
         cx.notify();
@@ -63,11 +72,23 @@ impl AppView {
         self.cloud_sync.endpoint.clear();
         self.cloud_sync.bucket.clear();
         self.cloud_sync.region.clear();
-        self.cloud_sync.prefix = DEFAULT_CLOUD_PREFIX.to_string();
+        self.cloud_sync.prefix.clear();
         self.cloud_sync.username.clear();
         self.cloud_sync.secret.clear();
         self.cloud_sync.session_token.clear();
         self.cloud_sync.presets_open = false;
+        self.cloud_sync.advanced_open = false;
+        self.cloud_sync.manual_location = false;
+        self.cloud_sync.manual_exact_root = false;
+        self.cloud_sync.libraries = None;
+        self.cloud_sync.library_list_pending = false;
+        self.cloud_sync.library_list_request_id = self.cloud_sync.library_list_request_id.wrapping_add(1);
+        self.cloud_sync.library_list_error = None;
+        self.cloud_sync.selected_library = None;
+        self.cloud_sync.inspect_purpose = CloudInspectPurpose::Manual;
+        self.cloud_sync.create_base_location.clear();
+        self.cloud_sync.create_attempt = 0;
+        self.cloud_sync.generated_create_location = None;
         self.cloud_sync.page = CloudSyncPage::Form;
         self.cloud_sync.reconnect_mode = false;
         self.cloud_sync.reconnecting = false;
@@ -98,6 +119,16 @@ impl AppView {
         self.cloud_sync.merge_preview = None;
         self.cloud_sync.merge_progress = None;
         self.cloud_sync.presets_open = false;
+        self.cloud_sync.advanced_open = false;
+        self.cloud_sync.manual_location = false;
+        self.cloud_sync.manual_exact_root = false;
+        self.cloud_sync.libraries = None;
+        self.cloud_sync.library_list_error = None;
+        self.cloud_sync.selected_library = None;
+        self.cloud_sync.inspect_purpose = CloudInspectPurpose::Manual;
+        self.cloud_sync.create_base_location.clear();
+        self.cloud_sync.create_attempt = 0;
+        self.cloud_sync.generated_create_location = None;
         self.cloud_sync.reconnect_mode = false;
         self.cloud_sync.reconnecting = false;
         self.cloud_sync.page = CloudSyncPage::Home;
@@ -153,15 +184,44 @@ impl AppView {
             return;
         }
         match self.cloud_sync.test.result.clone() {
-            Some(Ok(())) => self.cloud_sync_begin_inspect(cx),
+            Some(Ok(())) => {
+                if self.cloud_sync.manual_location {
+                    self.cloud_sync_begin_inspect(cx);
+                } else {
+                    self.cloud_sync_begin_list(cx);
+                }
+            }
             _ => self.cloud_sync_test_connection(true, cx),
         }
     }
 
-    pub(crate) fn cloud_sync_begin_inspect(&mut self, cx: &mut Context<Self>) {
+    fn cloud_sync_start_inspect(
+        &mut self,
+        target: fullfold_core::CloudSyncTarget,
+        purpose: CloudInspectPurpose,
+        cx: &mut Context<Self>,
+    ) {
         let Some(stamp) = self.cloud_sync_stamp() else {
             return;
         };
+        self.cloud_sync.inspect_pending = true;
+        self.cloud_sync.inspect_request_id = self.cloud_sync.inspect_request_id.wrapping_add(1);
+        let request_id = self.cloud_sync.inspect_request_id;
+        self.cloud_sync.inspection = None;
+        self.cloud_sync.inspect_error = None;
+        self.cloud_sync.confirm_create = false;
+        self.cloud_sync.confirm_join = false;
+        self.cloud_sync.inspected_target = Some(target.clone());
+        self.cloud_sync.inspect_purpose = purpose;
+        self.bg.send(Job::CloudSync(CloudJob::Inspect {
+            request_id,
+            library_stamp: stamp,
+            target,
+        }));
+        cx.notify();
+    }
+
+    pub(crate) fn cloud_sync_begin_inspect(&mut self, cx: &mut Context<Self>) {
         if self.is_fake
             || self.cloud_sync.inspect_pending
             || self.cloud_sync.run.pending
@@ -185,20 +245,11 @@ impl AppView {
                 return;
             }
         };
-        self.cloud_sync.inspect_pending = true;
-        self.cloud_sync.inspect_request_id = self.cloud_sync.inspect_request_id.wrapping_add(1);
-        let request_id = self.cloud_sync.inspect_request_id;
-        self.cloud_sync.inspection = None;
-        self.cloud_sync.inspect_error = None;
-        self.cloud_sync.confirm_create = false;
-        self.cloud_sync.confirm_join = false;
-        self.cloud_sync.inspected_target = Some(target.clone());
-        self.bg.send(Job::CloudSync(CloudJob::Inspect {
-            request_id,
-            library_stamp: stamp,
-            target,
-        }));
-        cx.notify();
+        self.cloud_sync.selected_library = None;
+        self.cloud_sync.generated_create_location = None;
+        self.cloud_sync.create_base_location.clear();
+        self.cloud_sync.create_attempt = 0;
+        self.cloud_sync_start_inspect(target, CloudInspectPurpose::Manual, cx);
     }
 
     pub(crate) fn cloud_sync_choose_back(
@@ -206,6 +257,25 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.cloud_sync.libraries.is_some()
+            && !self.cloud_sync.manual_location
+            && self.cloud_sync.page == CloudSyncPage::ChooseLibrary
+        {
+            self.cloud_sync.inspect_pending = false;
+            self.cloud_sync.inspect_request_id =
+                self.cloud_sync.inspect_request_id.wrapping_add(1);
+            self.cloud_sync.inspection = None;
+            self.cloud_sync.inspected_target = None;
+            self.cloud_sync.selected_library = None;
+            self.cloud_sync.generated_create_location = None;
+            self.cloud_sync.inspect_error = None;
+            self.cloud_sync.confirm_create = false;
+            self.cloud_sync.confirm_join = false;
+            self.cloud_sync.inspect_purpose = CloudInspectPurpose::Manual;
+            self.cloud_sync.page = CloudSyncPage::PickLibrary;
+            cx.notify();
+            return;
+        }
         self.cloud_sync_invalidate_form_checks();
         self.cloud_sync.page = CloudSyncPage::Form;
         self.cloud_sync.run.error = None;
@@ -214,10 +284,15 @@ impl AppView {
     }
 
     fn inspected_target_or_build(&self) -> Option<fullfold_core::CloudSyncTarget> {
-        self.cloud_sync
-            .inspected_target
-            .clone()
-            .or_else(|| self.cloud_sync.build_target().ok())
+        match self.cloud_sync.inspect_purpose {
+            CloudInspectPurpose::PickExisting | CloudInspectPurpose::CreateGenerated => {
+                self.cloud_sync_verified_target()
+            }
+            CloudInspectPurpose::Manual => self
+                .cloud_sync_verified_target()
+                .or_else(|| self.cloud_sync.inspected_target.clone())
+                .or_else(|| self.cloud_sync.build_target().ok()),
+        }
     }
 
     pub(crate) fn cloud_sync_choose_join(&mut self, cx: &mut Context<Self>) {
@@ -231,6 +306,20 @@ impl AppView {
         if self.cloud_sync.inspected_target.is_none() {
             self.cloud_sync.inspect_error =
                 Some(crate::i18n::t("连接信息已变化，请返回重新检查云端目录").to_string());
+            cx.notify();
+            return;
+        }
+        if self.cloud_sync.inspect_purpose == CloudInspectPurpose::PickExisting
+            && self.cloud_sync_verified_target().is_none()
+        {
+            self.cloud_sync.confirm_join = false;
+            self.cloud_sync.confirm_create = false;
+            self.cloud_sync.inspection = None;
+            self.cloud_sync.inspected_target = None;
+            self.cloud_sync.selected_library = None;
+            self.cloud_sync.inspect_error =
+                Some(crate::i18n::t("云端图库已变化，请返回重新选择").to_string());
+            self.cloud_sync.page = CloudSyncPage::PickLibrary;
             cx.notify();
             return;
         }
@@ -323,34 +412,58 @@ impl AppView {
         if !self.cloud_sync.confirm_create {
             return;
         }
-        let target = match self.cloud_sync.build_target() {
-            Ok(target) => target,
-            Err(key) => {
+        let (target, inspection) = if self.cloud_sync.inspect_purpose
+            == CloudInspectPurpose::CreateGenerated
+        {
+            let Some(target) = self.cloud_sync_verified_target() else {
                 self.cloud_sync.confirm_create = false;
-                self.cloud_sync.run.error = Some(crate::i18n::t(&key).to_string());
-                self.cloud_sync.inspect_error = self.cloud_sync.run.error.clone();
+                self.cloud_sync.inspect_error =
+                    Some(crate::i18n::t("连接信息或新位置已变化，请返回重新选择").to_string());
+                self.cloud_sync.inspection = None;
+                self.cloud_sync.inspected_target = None;
+                self.cloud_sync.generated_create_location = None;
+                self.cloud_sync.page = CloudSyncPage::PickLibrary;
+                cx.notify();
+                return;
+            };
+            let Some(inspection) = self.cloud_sync.inspection.clone() else {
+                self.cloud_sync.confirm_create = false;
+                self.cloud_sync.page = CloudSyncPage::PickLibrary;
+                cx.notify();
+                return;
+            };
+            (target, inspection)
+        } else {
+            let target = match self.cloud_sync.build_target() {
+                Ok(target) => target,
+                Err(key) => {
+                    self.cloud_sync.confirm_create = false;
+                    self.cloud_sync.run.error = Some(crate::i18n::t(&key).to_string());
+                    self.cloud_sync.inspect_error = self.cloud_sync.run.error.clone();
+                    self.cloud_sync.page = CloudSyncPage::Form;
+                    cx.notify();
+                    return;
+                }
+            };
+            let Some(inspection) = self.cloud_sync.inspection.clone() else {
+                self.cloud_sync.confirm_create = false;
+                self.cloud_sync.inspect_error =
+                    Some(crate::i18n::t("请先检查云端目录").to_string());
+                self.cloud_sync.page = CloudSyncPage::ChooseLibrary;
+                cx.notify();
+                return;
+            };
+            let target_matches = self.cloud_sync.inspected_target.as_ref() == Some(&target);
+            if !target_matches {
+                self.cloud_sync.confirm_create = false;
+                self.cloud_sync.inspect_error =
+                    Some(crate::i18n::t("连接信息已变化，请返回修改目录后重新检查").to_string());
                 self.cloud_sync.page = CloudSyncPage::Form;
                 cx.notify();
                 return;
             }
+            (target, inspection)
         };
-        let Some(inspection) = self.cloud_sync.inspection.clone() else {
-            self.cloud_sync.confirm_create = false;
-            self.cloud_sync.inspect_error =
-                Some(crate::i18n::t("请先检查云端目录").to_string());
-            self.cloud_sync.page = CloudSyncPage::ChooseLibrary;
-            cx.notify();
-            return;
-        };
-        let target_matches = self.cloud_sync.inspected_target.as_ref() == Some(&target);
-        if !target_matches {
-            self.cloud_sync.confirm_create = false;
-            self.cloud_sync.inspect_error =
-                Some(crate::i18n::t("连接信息已变化，请返回修改目录后重新检查").to_string());
-            self.cloud_sync.page = CloudSyncPage::Form;
-            cx.notify();
-            return;
-        }
         if !directory_allows_create(inspection.directory) {
             self.cloud_sync.confirm_create = false;
             self.cloud_sync.inspect_error = Some(
@@ -382,24 +495,66 @@ impl AppView {
         if !self.cloud_sync.confirm_join {
             return;
         }
-        let target = match self.cloud_sync.build_target() {
-            Ok(target) => target,
-            Err(key) => {
+        let (target, inspection) = if self.cloud_sync.inspect_purpose
+            == CloudInspectPurpose::PickExisting
+        {
+            let Some(target) = self.cloud_sync_verified_target() else {
                 self.cloud_sync.confirm_join = false;
-                self.cloud_sync.run.error = Some(crate::i18n::t(&key).to_string());
-                self.cloud_sync.inspect_error = self.cloud_sync.run.error.clone();
-                self.cloud_sync.page = CloudSyncPage::Form;
+                self.cloud_sync.inspect_error =
+                    Some(crate::i18n::t("云端图库已变化，请返回重新选择").to_string());
+                self.cloud_sync.inspection = None;
+                self.cloud_sync.inspected_target = None;
+                self.cloud_sync.selected_library = None;
+                self.cloud_sync.page = CloudSyncPage::PickLibrary;
+                cx.notify();
+                return;
+            };
+            let Some(inspection) = self.cloud_sync.inspection.clone() else {
+                self.cloud_sync.confirm_join = false;
+                self.cloud_sync.page = CloudSyncPage::PickLibrary;
+                cx.notify();
+                return;
+            };
+            (target, inspection)
+        } else {
+            let target = match self.cloud_sync.build_target() {
+                Ok(target) => target,
+                Err(key) => {
+                    self.cloud_sync.confirm_join = false;
+                    self.cloud_sync.run.error = Some(crate::i18n::t(&key).to_string());
+                    self.cloud_sync.inspect_error = self.cloud_sync.run.error.clone();
+                    self.cloud_sync.page = CloudSyncPage::Form;
+                    cx.notify();
+                    return;
+                }
+            };
+            let Some(inspection) = self.cloud_sync.inspection.clone() else {
+                self.cloud_sync.confirm_join = false;
+                self.cloud_sync.inspect_error =
+                    Some(crate::i18n::t("请先检查云端目录").to_string());
+                self.cloud_sync.page = CloudSyncPage::ChooseLibrary;
+                cx.notify();
+                return;
+            };
+            let valid_library = inspection
+                .library_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .is_some();
+            if self.cloud_sync.inspected_target.as_ref() != Some(&target)
+                || !directory_allows_join(inspection.directory)
+                || !valid_library
+            {
+                self.cloud_sync.confirm_join = false;
+                self.cloud_sync.inspect_error = Some(
+                    crate::i18n::t("未确认到有效云端图库或连接信息已变化，请返回重新检查；不会创建目录").to_string(),
+                );
+                self.cloud_sync.page = CloudSyncPage::ChooseLibrary;
                 cx.notify();
                 return;
             }
-        };
-        let Some(inspection) = self.cloud_sync.inspection.clone() else {
-            self.cloud_sync.confirm_join = false;
-            self.cloud_sync.inspect_error =
-                Some(crate::i18n::t("请先检查云端目录").to_string());
-            self.cloud_sync.page = CloudSyncPage::ChooseLibrary;
-            cx.notify();
-            return;
+            (target, inspection)
         };
         let valid_library = inspection
             .library_id
@@ -407,10 +562,7 @@ impl AppView {
             .map(str::trim)
             .filter(|id| !id.is_empty())
             .is_some();
-        if self.cloud_sync.inspected_target.as_ref() != Some(&target)
-            || !directory_allows_join(inspection.directory)
-            || !valid_library
-        {
+        if !directory_allows_join(inspection.directory) || !valid_library {
             self.cloud_sync.confirm_join = false;
             self.cloud_sync.inspect_error = Some(
                 crate::i18n::t("未确认到有效云端图库或连接信息已变化，请返回重新检查；不会创建目录").to_string(),
@@ -433,7 +585,16 @@ impl AppView {
         self.cloud_sync.confirm_join = false;
         self.cloud_sync.run.error = None;
         self.cloud_sync.inspect_error = None;
-        self.cloud_sync_start_run(CloudSyncAction::Join, Some(target), cx);
+        let expected_library_id = inspection
+            .library_id
+            .clone()
+            .filter(|id| !id.trim().is_empty());
+        self.cloud_sync_start_run_expected(
+            CloudSyncAction::Join,
+            Some(target),
+            expected_library_id,
+            cx,
+        );
     }
 
     pub(crate) fn cloud_sync_choose_no_merge(
@@ -453,8 +614,13 @@ impl AppView {
         let Some(target) = self.inspected_target_or_build() else {
             return;
         };
+        let expected_library_id = inspection
+            .library_id
+            .clone()
+            .filter(|id| !id.trim().is_empty());
         self.pending_cloud_join = Some(target);
         self.pending_cloud_join_root = None;
+        self.pending_cloud_join_expected = expected_library_id;
         self.open_cloud_download_welcome(cx);
         let _ = window;
         cx.notify();
@@ -465,3 +631,5 @@ impl AppView {
 mod merge;
 #[path = "cloud_sync_flow_connection.rs"]
 mod connection;
+#[path = "cloud_sync_flow_picker.rs"]
+mod picker;

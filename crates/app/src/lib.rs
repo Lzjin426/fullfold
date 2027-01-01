@@ -193,6 +193,8 @@ pub(crate) struct AppView {
     /// 非空库选择加入时，等待在既有新建入口选定新位置后下载的云端目标与目标根（仅本次会话内存）。
     pub pending_cloud_join: Option<fullfold_core::CloudSyncTarget>,
     pub pending_cloud_join_root: Option<std::path::PathBuf>,
+    /// 确认加入的云端图库 ID；执行空库加入/只下载时传给核心复核远端库头。
+    pub pending_cloud_join_expected: Option<String>,
     /// 云同步凭据存储入口（生产=系统安全存储；测试/devtools=隔离替身）。
     pub cloud_credentials: state::cloud_credentials::CredentialVault,
     /// 正文配图加入图库的跨文章流程状态（库代次隔离 / 待定位条目）。
@@ -379,6 +381,7 @@ impl AppView {
             msg @ (Msg::CloudSyncStatusDone { .. }
             | Msg::CloudSyncTestDone { .. }
             | Msg::CloudSyncInspectDone { .. }
+            | Msg::CloudSyncLibraryListDone { .. }
             | Msg::CloudSyncLocalSummaryDone { .. }
             | Msg::CloudSyncPendingDone { .. }
             | Msg::CloudSyncMergeProgress { .. }

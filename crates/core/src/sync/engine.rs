@@ -224,6 +224,16 @@ impl Fullfold {
     ///
     /// 非空图库、远端库头协议/身份非法时明确拒绝；已启用图库再次加入同一远端按幂等重连返回原状态。
     pub fn sync_join(&self, storage: &dyn SyncStorage) -> Result<SyncStatus> {
+        self.sync_join_expected(storage, None)
+    }
+
+    /// 与 [`Fullfold::sync_join`] 相同；传入 `expected_library_id` 时在读取远端库头后、
+    /// 采用远端身份或准备本机同步状态前校验，确认后被换库会明确拒绝。
+    pub(crate) fn sync_join_expected(
+        &self,
+        storage: &dyn SyncStorage,
+        expected_library_id: Option<&str>,
+    ) -> Result<SyncStatus> {
         let verify_local_empty = || -> Result<String> {
             let scanned = crate::index::scan(self.root());
             if scanned.failed > 0 {
@@ -288,6 +298,15 @@ impl Fullfold {
             )));
         }
         crate::sync::protocol::validate_library_id(&header.library_id)?;
+        if let Some(expected) = expected_library_id {
+            crate::sync::protocol::validate_library_id(expected)?;
+            if header.library_id != expected {
+                return Err(CoreError::Unsupported(format!(
+                    "云端图库已变化：确认的图库 ID 为 {expected}，远端实际为 {}，已拒绝继续",
+                    header.library_id
+                )));
+            }
+        }
 
         // 安装标识解析/创建失败时不得改写本地图库 ID。
         let install_id = resolve_install_id(self, true)?;

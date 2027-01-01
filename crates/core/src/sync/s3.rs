@@ -20,7 +20,7 @@ use std::time::Duration;
 use chrono::Utc;
 use url::{Host, Url};
 
-use crate::api::{CoreError, Result};
+use crate::api::{CloudSyncLibraryEntry, CloudSyncLibraryList, CloudSyncTarget, CoreError, Result};
 use crate::net;
 use crate::sync::storage::{
     BoundedAttempt, BoundedObject, BoundedRead, ConditionalPut, PROBE_HTTP_TIMEOUT,
@@ -177,7 +177,11 @@ impl Endpoint {
     }
 
     fn object_path(&self, relative_key: &str) -> String {
-        let full_key = format!("{}/{}", self.prefix, relative_key);
+        let full_key = if self.prefix.is_empty() {
+            relative_key.to_string()
+        } else {
+            format!("{}/{}", self.prefix, relative_key)
+        };
         let mut path = self.base_path.clone();
         path.push('/');
         if self.path_style {
@@ -371,6 +375,30 @@ fn normalize_config(mut config: S3Config) -> Result<(S3Config, Endpoint)> {
     validate_secret_key(&config.secret_key)?;
     config.session_token = validate_session_token(config.session_token)?;
     let endpoint = normalize_location_endpoint(&mut config)?;
+    Ok((config, endpoint))
+}
+
+/// 按显式前缀构造存储；空前缀表示存储桶/范围根目录（仅用于发现结果中的 direct-root 与高级范围）。
+fn normalize_config_with_prefix(
+    mut config: S3Config,
+    explicit_prefix: Option<&str>,
+) -> Result<(S3Config, Endpoint)> {
+    normalize_location_fields(&mut config)?;
+    config.access_key_id = config.access_key_id.trim().to_string();
+    validate_access_key(&config.access_key_id)?;
+    validate_secret_key(&config.secret_key)?;
+    config.session_token = validate_session_token(config.session_token)?;
+    config.prefix = match explicit_prefix {
+        Some(raw) => {
+            if raw.is_empty() {
+                String::new()
+            } else {
+                normalize_prefix(raw)?
+            }
+        }
+        None => normalize_prefix(&config.prefix)?,
+    };
+    let endpoint = resolve_endpoint(&config)?;
     Ok((config, endpoint))
 }
 
@@ -641,10 +669,14 @@ impl S3Storage {
     /// 先用 `max-keys=1` 检查 `<prefix>/` 下是否有子对象，再单独检查恰好占用前缀名
     /// （无尾斜杠）的对象；同名前缀兄弟目录（如 `fullfolder/`）不算占用。
     pub(crate) fn inspect_prefix(&self) -> Result<S3DirectoryState> {
-        let full_prefix = format!("{}/", self.endpoint.prefix);
+        let full_prefix = if self.endpoint.prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", self.endpoint.prefix)
+        };
         let page = self.list_objects_page("", None, Some(1))?;
         for key in &page.keys {
-            if key == &self.endpoint.prefix {
+            if !self.endpoint.prefix.is_empty() && key == &self.endpoint.prefix {
                 return Ok(S3DirectoryState::NonEmpty);
             }
             if !key.starts_with(&full_prefix) {
@@ -656,9 +688,10 @@ impl S3Storage {
         if !page.keys.is_empty() {
             return Ok(S3DirectoryState::NonEmpty);
         }
+        let prefix_param = self.endpoint.prefix.as_str();
         let params: Vec<(&str, &str)> = vec![
             ("list-type", "2"),
-            ("prefix", self.endpoint.prefix.as_str()),
+            ("prefix", prefix_param),
             ("max-keys", "1"),
         ];
         let response = self.execute(&RequestSpec {
@@ -687,10 +720,11 @@ impl S3Storage {
             return Err(classify_response(&response).into_core());
         }
         let page = xml::parse_list_page(&response.body)?;
-        if page
-            .keys
-            .iter()
-            .any(|key| key == &self.endpoint.prefix)
+        if !self.endpoint.prefix.is_empty()
+            && page
+                .keys
+                .iter()
+                .any(|key| key == &self.endpoint.prefix)
         {
             return Ok(S3DirectoryState::NonEmpty);
         }
@@ -699,6 +733,185 @@ impl S3Storage {
             return Ok(S3DirectoryState::NonEmpty);
         }
         Ok(S3DirectoryState::Empty)
+    }
+
+    fn scoped_prefix_storage(&self, prefix: &str) -> Self {
+        let mut config = self.config.clone();
+        config.prefix = prefix.to_string();
+        let mut endpoint = self.endpoint.clone();
+        endpoint.prefix = prefix.to_string();
+        Self {
+            config,
+            endpoint,
+            agent: self.agent.clone(),
+            probe_cancel: self.probe_cancel.clone(),
+        }
+    }
+
+    fn check_discovery_cancel(&self) -> Result<()> {
+        if self
+            .probe_cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::SeqCst))
+        {
+            return Err(CoreError::Canceled);
+        }
+        Ok(())
+    }
+
+    fn read_library_header_bounded(
+        &self,
+    ) -> Result<crate::sync::discovery::LibraryHeaderRead> {
+        use crate::sync::discovery::LibraryHeaderRead;
+        let attempt = SyncStorage::get_bounded_with_usage(
+            self,
+            "library.json",
+            crate::sync::discovery::MAX_LIBRARY_HEADER_BYTES,
+        );
+        match attempt.outcome {
+            Ok(BoundedObject::Found(bytes)) => Ok(match crate::sync::discovery::valid_library_id(&bytes) {
+                Some(id) => LibraryHeaderRead::Valid(id),
+                None => LibraryHeaderRead::Absent,
+            }),
+            Ok(BoundedObject::Missing | BoundedObject::TooLarge { .. }) => Ok(LibraryHeaderRead::Absent),
+            Ok(BoundedObject::Deferred { .. }) => Ok(LibraryHeaderRead::Partial),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// 只读发现当前配置根下一层的可用云端图库（不递归、不写对象）。
+    pub(crate) fn discover_libraries(&self) -> Result<CloudSyncLibraryList> {
+        let started = std::time::Instant::now();
+        let scope = self.endpoint.prefix.clone();
+        let query_prefix = self.query_prefix("");
+        let mut truncated = false;
+        let mut libraries = Vec::new();
+        // S3 空前缀既有语义是默认 fullfold，不把桶根库当作可绑定目标；仅非空明确范围可检查范围自身库头。
+        if !scope.is_empty() {
+            let root_name = scope
+                .rsplit('/')
+                .next()
+                .unwrap_or(scope.as_str())
+                .to_string();
+            match self.read_library_header_bounded() {
+                Ok(crate::sync::discovery::LibraryHeaderRead::Valid(id)) => {
+                    libraries.push(CloudSyncLibraryEntry {
+                        name: root_name,
+                        location: scope.clone(),
+                        library_id: id,
+                    });
+                }
+                Ok(crate::sync::discovery::LibraryHeaderRead::Absent) => {}
+                Ok(crate::sync::discovery::LibraryHeaderRead::Partial) => {
+                    truncated = true;
+                }
+                Err(error) if crate::sync::discovery::child_header_error_is_partial(&error) => {
+                    truncated = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let mut prefixes: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut previous_token: Option<String> = None;
+        let mut pages = 0usize;
+        loop {
+            if pages >= crate::sync::discovery::MAX_LIBRARY_LIST_PAGES {
+                truncated = true;
+                break;
+            }
+            self.check_discovery_cancel()?;
+            if started.elapsed() >= crate::sync::discovery::MAX_LIBRARY_DISCOVERY_DURATION {
+                truncated = true;
+                break;
+            }
+            pages += 1;
+            let page = self.list_objects_page_with_delimiter("", token.as_deref(), None, Some("/"))?;
+            for raw_prefix in page.common_prefixes {
+                if !raw_prefix.starts_with(&query_prefix) || !raw_prefix.ends_with('/') {
+                    return Err(CoreError::Corrupt(
+                        "S3 列举返回了范围之外的目录前缀".to_string(),
+                    ));
+                }
+                let relative = &raw_prefix[query_prefix.len()..];
+                let Some(segment) = crate::sync::discovery::valid_scope_segment(relative) else {
+                    truncated = true;
+                    continue;
+                };
+                let full = if scope.is_empty() {
+                    segment.to_string()
+                } else {
+                    format!("{scope}/{segment}")
+                };
+                if normalize_prefix(&full).ok().as_deref() != Some(full.as_str()) {
+                    truncated = true;
+                    continue;
+                }
+                if !prefixes.contains(&full) {
+                    if prefixes.len() >= crate::sync::discovery::MAX_DIRECT_LIBRARY_CHILDREN {
+                        truncated = true;
+                        continue;
+                    }
+                    prefixes.push(full);
+                }
+            }
+            if prefixes.len() >= crate::sync::discovery::MAX_DIRECT_LIBRARY_CHILDREN
+                && page.is_truncated
+            {
+                truncated = true;
+            }
+            if !page.is_truncated {
+                break;
+            }
+            let Some(next) = page.next_token.filter(|value| !value.is_empty()) else {
+                return Err(CoreError::Corrupt("S3 列举响应缺少续页令牌".to_string()));
+            };
+            if previous_token.as_deref() == Some(next.as_str()) {
+                return Err(CoreError::Corrupt("S3 列举续页令牌重复".to_string()));
+            }
+            previous_token = Some(next.clone());
+            token = Some(next);
+        }
+        prefixes.sort();
+        for location in prefixes {
+            self.check_discovery_cancel()?;
+            if started.elapsed() >= crate::sync::discovery::MAX_LIBRARY_DISCOVERY_DURATION {
+                truncated = true;
+                break;
+            }
+            let Some(name) = location.rsplit('/').next().map(str::to_string) else {
+                continue;
+            };
+            let child = self.scoped_prefix_storage(&location);
+            match child.read_library_header_bounded() {
+                Ok(crate::sync::discovery::LibraryHeaderRead::Valid(id)) => {
+                    libraries.push(CloudSyncLibraryEntry {
+                        name,
+                        location,
+                        library_id: id,
+                    });
+                }
+                Ok(crate::sync::discovery::LibraryHeaderRead::Absent) => {}
+                Ok(crate::sync::discovery::LibraryHeaderRead::Partial) => {
+                    truncated = true;
+                }
+                Err(error) if crate::sync::discovery::child_header_error_is_partial(&error) => {
+                    truncated = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        libraries.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.location.cmp(&b.location))
+        });
+        Ok(CloudSyncLibraryList {
+            libraries,
+            truncated,
+        })
     }
 
     /// 校验配置并构造后端。
@@ -717,6 +930,37 @@ impl S3Storage {
             endpoint,
             agent,
             probe_cancel: None,
+        })
+    }
+
+    /// 构造只读发现用的探测存储，绑定取消令牌与探测超时。
+    pub(crate) fn for_discovery(
+        target: &CloudSyncTarget,
+        scope: &str,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Self> {
+        let region = target.region.trim();
+        let config = S3Config {
+            endpoint: target.endpoint.clone(),
+            bucket: target.bucket.clone(),
+            region: if region.is_empty() { "auto" } else { region }.to_string(),
+            prefix: String::new(),
+            access_key_id: target.username.clone(),
+            secret_key: target.secret.clone(),
+            session_token: target.session_token.clone(),
+            path_style: target.path_style,
+        };
+        let (config, endpoint) = normalize_config_with_prefix(config, Some(scope))?;
+        let agent = if endpoint.loopback {
+            net::direct_agent_with_timeouts(PROBE_HTTP_TIMEOUT, PROBE_HTTP_TIMEOUT, 0)
+        } else {
+            net::agent_with_timeouts(PROBE_HTTP_TIMEOUT, PROBE_HTTP_TIMEOUT, 0)
+        };
+        Ok(Self {
+            config,
+            endpoint,
+            agent,
+            probe_cancel: Some(cancel),
         })
     }
 
@@ -1164,16 +1408,37 @@ impl S3Storage {
         Ok(ConditionalPut::Written { version })
     }
 
+    fn query_prefix(&self, relative_prefix: &str) -> String {
+        if self.endpoint.prefix.is_empty() {
+            relative_prefix.to_string()
+        } else {
+            format!("{}/{}", self.endpoint.prefix, relative_prefix)
+        }
+    }
+
     fn list_objects_page(
         &self,
         relative_prefix: &str,
         token: Option<&str>,
         max_keys: Option<u32>,
     ) -> Result<xml::ListPage> {
-        let full_prefix = format!("{}/{}", self.endpoint.prefix, relative_prefix);
+        self.list_objects_page_with_delimiter(relative_prefix, token, max_keys, None)
+    }
+
+    fn list_objects_page_with_delimiter(
+        &self,
+        relative_prefix: &str,
+        token: Option<&str>,
+        max_keys: Option<u32>,
+        delimiter: Option<&str>,
+    ) -> Result<xml::ListPage> {
+        let full_prefix = self.query_prefix(relative_prefix);
         let max_str = max_keys.map(|value| value.to_string());
         let mut params: Vec<(&str, &str)> =
             vec![("list-type", "2"), ("prefix", full_prefix.as_str())];
+        if let Some(delimiter) = delimiter {
+            params.push(("delimiter", delimiter));
+        }
         if let Some(token) = token {
             params.push(("continuation-token", token));
         }
@@ -1211,8 +1476,16 @@ impl S3Storage {
 
     fn list_prefix(&self, prefix: &str) -> Result<Vec<String>> {
         validate_list_prefix(prefix)?;
-        let base = format!("{}/", self.endpoint.prefix);
-        let base_marker = base.trim_end_matches('/');
+        let base = if self.endpoint.prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", self.endpoint.prefix)
+        };
+        let base_marker = if self.endpoint.prefix.is_empty() {
+            ""
+        } else {
+            self.endpoint.prefix.as_str()
+        };
         let mut keys = Vec::new();
         let mut token: Option<String> = None;
         let mut previous_token: Option<String> = None;
@@ -1220,7 +1493,7 @@ impl S3Storage {
         loop {
             let page = self.list_objects_page(prefix, token.as_deref(), None)?;
             for raw_key in page.keys {
-                if raw_key == base_marker || raw_key.ends_with('/') {
+                if (!base_marker.is_empty() && raw_key == base_marker) || raw_key.ends_with('/') {
                     continue;
                 }
                 let Some(relative) = raw_key.strip_prefix(&base) else {

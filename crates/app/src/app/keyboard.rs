@@ -366,6 +366,7 @@ impl AppView {
                 if back_to_switch {
                     self.pending_cloud_join = None;
                     self.pending_cloud_join_root = None;
+                    self.pending_cloud_join_expected = None;
                 }
                 if !back_to_switch {
                     self.close_welcome();

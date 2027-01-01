@@ -1091,3 +1091,98 @@ fn merge_switch_failure_clears_pending_merge_keeps_original_connection_and_retur
     assert!(state.merge_result.is_none());
     assert!(state.pending_merge_ready.is_none());
 }
+
+#[test]
+fn webdav_root_profile_roundtrip_preserves_empty_prefix_but_legacy_empty_defaults_fullfold() {
+    let mut root = CloudSyncPrefs::default();
+    root.provider = CloudSyncProvider::WebDav;
+    root.prefix.clear();
+    root.endpoint = "https://example.test/dav".into();
+    root.region = "auto".into();
+    let mut map = BTreeMap::new();
+    map.insert("lib_root|/tmp/root".to_string(), root.clone());
+    let encoded = serialize_prefs_file(&map);
+    let parsed = parse_prefs_file(&encoded);
+    let restored = parsed.get("lib_root|/tmp/root").expect("应解析根库偏好");
+    assert_eq!(restored.prefix, "", "WebDAV 根库空前缀必须原样保留");
+    assert_eq!(restored, &root);
+
+    let legacy = serde_json::json!({
+        "libraries": {
+            "lib_old|/tmp/old": {
+                "provider": "webdav",
+                "endpoint": "https://example.test/dav",
+                "bucket": "",
+                "region": "",
+                "prefix": "",
+                "auto_sync": false,
+                "secure_store": false
+            }
+        }
+    })
+    .to_string();
+    let legacy_map = parse_prefs_file(&legacy);
+    assert_eq!(
+        legacy_map.get("lib_old|/tmp/old").unwrap().prefix,
+        "Fullfold",
+        "旧偏好空前缀仍按历史默认 Fullfold"
+    );
+}
+
+#[test]
+fn picker_state_reset_clears_list_and_selection_but_preserves_manual_flag_on_form_edit() {
+    let mut state = CloudSyncState::default();
+    state.manual_location = true;
+    state.manual_exact_root = true;
+    state.advanced_open = true;
+    state.libraries = Some(fullfold_core::CloudSyncLibraryList::default());
+    state.library_list_pending = true;
+    state.selected_library = Some(fullfold_core::CloudSyncLibraryEntry {
+        name: "Beta".into(),
+        location: "Beta".into(),
+        library_id: "lib_b".into(),
+    });
+    state.inspect_purpose = crate::state::cloud_sync::CloudInspectPurpose::PickExisting;
+    state.create_base_location = "Base".into();
+    state.create_attempt = 2;
+    state.generated_create_location = Some("Base-3".into());
+    let request_id = state.library_list_request_id;
+    state.invalidate_form_checks();
+    assert!(state.libraries.is_none());
+    assert!(!state.library_list_pending);
+    assert_ne!(state.library_list_request_id, request_id);
+    assert!(state.selected_library.is_none());
+    assert_eq!(
+        state.inspect_purpose,
+        crate::state::cloud_sync::CloudInspectPurpose::Manual
+    );
+    assert!(state.create_base_location.is_empty());
+    assert_eq!(state.create_attempt, 0);
+    assert!(state.generated_create_location.is_none());
+    assert!(state.manual_location && state.manual_exact_root, "表单编辑保留手动位置开关");
+
+    state.reset_library_discovery();
+    assert!(!state.manual_location && !state.manual_exact_root);
+}
+
+#[test]
+fn webdav_explicit_root_target_builds_empty_prefix_only_when_marked_exact_root() {
+    let mut state = CloudSyncState::default();
+    state.provider = CloudSyncProvider::WebDav;
+    state.endpoint = "https://example.test/dav/".into();
+    state.username = "alice".into();
+    state.secret = "example-secret".into();
+    state.prefix.clear();
+    state.manual_exact_root = true;
+    assert_eq!(state.build_target().unwrap().prefix, "");
+    state.manual_exact_root = false;
+    assert_eq!(state.build_target().unwrap().prefix, "Fullfold");
+
+    state.provider = CloudSyncProvider::S3;
+    state.bucket = "bucket".into();
+    state.username = "alice".into();
+    state.secret = "example-secret".into();
+    state.prefix.clear();
+    state.manual_exact_root = true;
+    assert_eq!(state.build_target().unwrap().prefix, "Fullfold", "S3 空前缀保持旧默认");
+}

@@ -12,6 +12,7 @@
 mod catalog;
 mod catalog_read;
 mod catalog_write;
+mod discovery;
 mod engine;
 mod hooks;
 pub(crate) mod install;

@@ -294,6 +294,16 @@ impl AppView {
         existing_target: Option<CloudSyncTarget>,
         cx: &mut Context<Self>,
     ) {
+        self.cloud_sync_start_run_expected(action, existing_target, None, cx);
+    }
+
+    pub(crate) fn cloud_sync_start_run_expected(
+        &mut self,
+        action: CloudSyncAction,
+        existing_target: Option<CloudSyncTarget>,
+        expected_library_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(stamp) = self.cloud_sync_stamp() else {
             return;
         };
@@ -361,6 +371,7 @@ impl AppView {
             library_stamp: stamp,
             action,
             target,
+            expected_library_id,
         }));
         cx.notify();
     }

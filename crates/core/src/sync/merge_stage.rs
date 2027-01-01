@@ -65,6 +65,7 @@ pub(crate) fn merge_preview(
     storage: &dyn SyncStorage,
     dest_root: &Path,
     dest_name: &str,
+    expected_library_id: Option<&str>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(CloudSyncMergeProgress),
 ) -> Result<CloudSyncMergePreview> {
@@ -107,8 +108,8 @@ pub(crate) fn merge_preview(
     };
     let result = (|| -> Result<CloudSyncMergePreview> {
         let dest = Fullfold::open_named(dest_root, Some(&dest_name))?;
-        // 只读加入云端图库：干净空库 adopt 云端身份并建立本设备同步状态，不写云端。
-        dest.sync_join(&guarded)?;
+        // 只读加入云端图库：先按确认的图库 ID 校验远端库头，再 adopt 身份并建立同步状态。
+        dest.sync_join_expected(&guarded, expected_library_id)?;
         progress(CloudSyncMergeProgress::DownloadingCloud {
             batches: 0,
             changes: 0,

@@ -2199,6 +2199,26 @@ pub enum CloudSyncDirectoryState {
     Occupied,
 }
 
+/// 云同步位置下一层读到的一个可用云端图库（只读发现）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudSyncLibraryEntry {
+    /// 人可读名称：目录名/前缀末段；旧根目录库使用路径名。
+    pub name: String,
+    /// 精确云端位置：WebDAV 同步目录名（根目录为空串）或 S3 对象前缀（根目录为空串）。
+    pub location: String,
+    /// 云端库头里的图库 ID。
+    pub library_id: String,
+}
+
+/// 一层范围内的只读云端图库发现结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloudSyncLibraryList {
+    /// 读到有效图库库头且协议可用的图库，按名称与位置排序。
+    pub libraries: Vec<CloudSyncLibraryEntry>,
+    /// 受请求/条目上限、分页或子目录权限限制未完全列举；不得当作空结果。
+    pub truncated: bool,
+}
+
 /// 只读检查远端目标目录的结果（不写远端）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloudSyncTargetInspection {
@@ -3369,6 +3389,20 @@ pub trait Backend {
         Err(CoreError::Unsupported("当前后端不支持云同步".to_string()))
     }
 
+    /// 与 [`Backend::cloud_sync_run`] 相同，但在加入云端图库（含空库加入/只下载）前
+    /// 可按已确认的图库 ID 校验远端库头；`None` 保持旧调用不额外校验的语义。
+    fn cloud_sync_run_expected_library(
+        &self,
+        target: &CloudSyncTarget,
+        action: CloudSyncAction,
+        expected_library_id: Option<&str>,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(CloudSyncProgress),
+    ) -> Result<CloudSyncSummary> {
+        let _ = expected_library_id;
+        self.cloud_sync_run(target, action, cancel, progress)
+    }
+
     /// 读取本地冲突原稿列表（只读，不连网）；只读/演示/wasm 安全返回空。
     fn cloud_sync_conflicts(&self) -> Result<Vec<CloudSyncConflict>> {
         Ok(Vec::new())
@@ -3382,6 +3416,19 @@ pub trait Backend {
     /// 只读检查远端目标目录与库头（不创建目录、不写远端）。
     fn cloud_sync_inspect(&self, _target: &CloudSyncTarget) -> Result<CloudSyncTargetInspection> {
         Err(CoreError::Unsupported("当前后端不支持检查云端图库".to_string()))
+    }
+
+    /// 只读列出服务地址/所选存储桶（或明确范围 `scope`）下一层的可用云端图库。
+    /// 不递归、不写远端；结果受请求数与分页上限约束，`truncated` 表示未列全。
+    fn cloud_sync_list_libraries(
+        &self,
+        _target: &CloudSyncTarget,
+        _scope: &str,
+        _cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<CloudSyncLibraryList> {
+        Err(CoreError::Unsupported(
+            "当前后端不支持列出云端图库".to_string(),
+        ))
     }
 
     /// 读取当前本机图库的条目与配置摘要（只读）。
@@ -3405,6 +3452,21 @@ pub trait Backend {
         _progress: &mut dyn FnMut(CloudSyncMergeProgress),
     ) -> Result<CloudSyncMergePreview> {
         Err(CoreError::Unsupported("当前后端不支持合并到云端图库".to_string()))
+    }
+
+    /// 与 [`Backend::cloud_sync_merge_preview`] 相同，但在读取云端库头后、暂存库采用
+    /// 远端身份与下载前校验已确认的图库 ID；`None` 保持旧调用语义。
+    fn cloud_sync_merge_preview_expected_library(
+        &self,
+        target: &CloudSyncTarget,
+        dest_root: &std::path::Path,
+        dest_name: &str,
+        expected_library_id: Option<&str>,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &mut dyn FnMut(CloudSyncMergeProgress),
+    ) -> Result<CloudSyncMergePreview> {
+        let _ = expected_library_id;
+        self.cloud_sync_merge_preview(target, dest_root, dest_name, cancel, progress)
     }
 
     /// 非空库合并第二步：把本机原库内容安全导入已下载云端的合并库；

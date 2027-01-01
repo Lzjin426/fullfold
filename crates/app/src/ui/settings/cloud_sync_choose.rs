@@ -16,6 +16,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let inspection = self.cloud_sync.inspection.clone();
+        let inspect_pending = self.cloud_sync.inspect_pending;
+        let selected_library = self.cloud_sync.selected_library.clone();
+        let generated_location = self.cloud_sync.generated_create_location.clone();
+        let picker_flow = self.cloud_sync.libraries.is_some() && !self.cloud_sync.manual_location;
         let directory = inspection.as_ref().map(|value| value.directory);
         let available = directory.map(cloud_library_choice_availability);
         let target = self.cloud_sync.inspected_target.as_ref();
@@ -35,6 +39,63 @@ impl AppView {
             .local_summary
             .as_ref()
             .map_or(0, |summary| summary.active_items);
+
+        if inspect_pending {
+            let mut lines = vec![cloud_strong(s, ct("正在只读确认云端位置…"))];
+            if let Some(entry) = &selected_library {
+                lines.push(cloud_note(
+                    s,
+                    ctf("已选择云端图库「{}」。", &[("0", entry.name.clone())]),
+                ));
+                lines.push(cloud_note(
+                    s,
+                    cloud_library_location_text(
+                        target.map(|value| value.provider).unwrap_or(self.cloud_sync.provider),
+                        target.map(|value| value.bucket.as_str()).unwrap_or(""),
+                        &entry.location,
+                    ),
+                ));
+            } else if let Some(location) = &generated_location {
+                lines.push(cloud_note(
+                    s,
+                    cloud_library_location_text(
+                        target.map(|value| value.provider).unwrap_or(self.cloud_sync.provider),
+                        target.map(|value| value.bucket.as_str()).unwrap_or(""),
+                        location,
+                    ),
+                ));
+            }
+            lines.push(cloud_note(
+                s,
+                ct("只读检查云端库头与位置；不会写入或创建任何内容。"),
+            ));
+            let back_id = "set:conn:cloud:choose-back";
+            let back_label = if picker_flow {
+                ct("取消并返回")
+            } else {
+                ct("返回修改连接")
+            };
+            return cloud_page_stack()
+                .child(cloud_stepper(&self.palette, s, 3))
+                .child(cloud_heading(s, ct("确认同步图库")))
+                .child(self.cloud_local_library_block(s))
+                .child(self.cloud_info_surface(s, lines))
+                .child(
+                    h_flex().w_full().justify_end().child(
+                        self.cloud_hover_button(
+                            s,
+                            back_id,
+                            SettingsButtonKind::Secondary,
+                            back_label,
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.cloud_sync_choose_back(window, cx);
+                        })),
+                    ),
+                );
+        }
 
         let cloud_result = match directory {
             Some(CloudSyncDirectoryState::LibraryExists) if can_join => {
@@ -80,11 +141,21 @@ impl AppView {
             ],
         };
 
+        let mut result_lines = cloud_result;
+        if let Some(entry) = &selected_library {
+            result_lines.insert(
+                0,
+                cloud_strong(
+                    s,
+                    ctf("已选择云端图库「{}」", &[("0", entry.name.clone())]),
+                ),
+            );
+        }
         let mut root = cloud_page_stack()
-            .child(cloud_stepper(&self.palette, s, 2))
+            .child(cloud_stepper(&self.palette, s, 3))
             .child(cloud_heading(s, ct("确认同步图库")))
             .child(self.cloud_local_library_block(s))
-            .child(self.cloud_info_surface(s, cloud_result))
+            .child(self.cloud_info_surface(s, result_lines))
             .children(target.map(|target| {
                 cloud_remote_location_line(s, target.provider, &target.bucket, &target.prefix)
             }));
@@ -98,7 +169,11 @@ impl AppView {
                 } else {
                     SettingsButtonKind::Primary
                 },
-                ct("返回修改连接"),
+                if picker_flow {
+                    ct("返回重新选择")
+                } else {
+                    ct("返回修改连接")
+                },
                 !pending,
                 cx,
             )

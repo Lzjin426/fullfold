@@ -39,6 +39,12 @@ pub(super) enum CloudSyncCommand {
         library_stamp: String,
         target: CloudSyncTarget,
     },
+    ListLibraries {
+        request_id: u64,
+        library_stamp: String,
+        target: CloudSyncTarget,
+        scope: String,
+    },
     LocalSummary {
         request_id: u64,
         library_stamp: String,
@@ -52,6 +58,7 @@ pub(super) enum CloudSyncCommand {
         request_id: u64,
         library_stamp: String,
         target: CloudSyncTarget,
+        expected_library_id: Option<String>,
         dest_root: std::path::PathBuf,
         dest_name: String,
     },
@@ -233,6 +240,59 @@ pub(super) fn handle_command(
                 result,
             });
         }
+        CloudSyncCommand::ListLibraries {
+            request_id,
+            library_stamp,
+            target,
+            scope,
+        } => {
+            let Some(backend) = shared.snapshot_backend(&library_stamp) else {
+                if shared.state().stamp == library_stamp {
+                    let _ = tx.send(Msg::CloudSyncLibraryListDone {
+                        request_id,
+                        library_stamp,
+                        result: Err("当前图库尚未就绪，请稍后重试".to_string()),
+                    });
+                }
+                return;
+            };
+            let (task_id, cancel) = {
+                let mut state = shared.state();
+                if state.stamp != library_stamp
+                    || state
+                        .canceled_lists
+                        .get(&library_stamp)
+                        .is_some_and(|canceled| *canceled >= request_id)
+                {
+                    return;
+                }
+                if state.active.is_some() {
+                    drop(state);
+                    let _ = tx.send(Msg::CloudSyncLibraryListDone {
+                        request_id,
+                        library_stamp,
+                        result: Err("当前有其他同步任务进行中，请稍后重试".to_string()),
+                    });
+                    return;
+                }
+                let Some((task_id, cancel)) = shared.begin_task(&mut state, false, false) else {
+                    return;
+                };
+                if let Some(task) = state.active.as_mut() {
+                    task.listing = Some((library_stamp.clone(), request_id));
+                }
+                (task_id, cancel)
+            };
+            let result = backend
+                .cloud_sync_list_libraries(&target, &scope, &cancel)
+                .map_err(|error| error.to_string());
+            shared.finish_task(task_id);
+            let _ = tx.send(Msg::CloudSyncLibraryListDone {
+                request_id,
+                library_stamp,
+                result,
+            });
+        }
         CloudSyncCommand::LocalSummary {
             request_id,
             library_stamp,
@@ -284,6 +344,7 @@ pub(super) fn handle_command(
             request_id,
             library_stamp,
             target,
+            expected_library_id,
             dest_root,
             dest_name,
         } => {
@@ -313,7 +374,14 @@ pub(super) fn handle_command(
                 });
             };
             let result = backend
-                .cloud_sync_merge_preview(&target, &dest_root, &dest_name, &cancel, &mut on_progress)
+                .cloud_sync_merge_preview_expected_library(
+                    &target,
+                    &dest_root,
+                    &dest_name,
+                    expected_library_id.as_deref(),
+                    &cancel,
+                    &mut on_progress,
+                )
                 .map_err(|error| error.to_string());
             shared.finish_task(task_id);
             let _ = tx.send(Msg::CloudSyncMergePreviewDone {
@@ -479,7 +547,14 @@ pub(super) fn run_manual(
             return;
         }
     }
-    let ManualRun { request_id, library_stamp, epoch, action, target } = run;
+    let ManualRun {
+        request_id,
+        library_stamp,
+        epoch,
+        action,
+        target,
+        expected_library_id,
+    } = run;
     let (backend, task_id, cancel) = {
         let mut state = shared.state();
         if state.stamp != library_stamp || state.epoch != epoch {
@@ -508,7 +583,13 @@ pub(super) fn run_manual(
             at,
         });
     };
-    let result = backend.cloud_sync_run(&target, action, &cancel, &mut on_progress);
+    let result = backend.cloud_sync_run_expected_library(
+        &target,
+        action,
+        expected_library_id.as_deref(),
+        &cancel,
+        &mut on_progress,
+    );
     if let Err(error) = &result {
         schedule.record_retry_after(&target, Instant::now().max(now), error);
     }

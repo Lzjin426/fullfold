@@ -561,6 +561,7 @@ impl AppView {
     pub fn close_welcome(&mut self) {
         self.pending_cloud_join = None;
         self.pending_cloud_join_root = None;
+        self.pending_cloud_join_expected = None;
         if let Some(w) = &mut self.welcome {
             if crate::ui::onboarding::onboarding_can_dismiss(w.can_cancel) {
                 // 尚未发出的延后切库随“返回”撤销；已发出的请求仍由 Opened/代次守门。

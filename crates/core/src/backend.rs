@@ -13,7 +13,7 @@ use url::Url;
 
 use crate::api::{
     CacheUsage, CloudSyncAction, CloudSyncConflict, CloudSyncConflictKind, CloudSyncDirectoryState,
-    CloudSyncLocalSummary, CloudSyncMergePreview, CloudSyncMergeProgress, CloudSyncMergeResult,
+    CloudSyncLibraryList, CloudSyncLocalSummary, CloudSyncMergePreview, CloudSyncMergeProgress, CloudSyncMergeResult,
     CloudSyncPendingItem, CloudSyncPendingKind, CloudSyncPendingList, CloudSyncPendingState,
     CloudSyncProgress, CloudSyncProvider, CloudSyncStatus, CloudSyncSummary, CloudSyncTarget,
     CloudSyncTargetInspection, DiskSpaceReport, SafeCleanOutcome, VideoReleaseOutcome,
@@ -3085,6 +3085,29 @@ impl Backend for Fullfold {
         inspect_cloud_target(&storage)
     }
 
+    fn cloud_sync_list_libraries(
+        &self,
+        target: &CloudSyncTarget,
+        scope: &str,
+        cancel: &std::sync::Arc<AtomicBool>,
+    ) -> Result<CloudSyncLibraryList> {
+        if self.read_only {
+            return Err(CoreError::Unsupported(
+                "只读资料库不能检查云端图库".to_string(),
+            ));
+        }
+        match target.provider {
+            CloudSyncProvider::WebDav => {
+                let storage = build_webdav_base_storage(target)?.for_probe(cancel.clone());
+                storage.discover_libraries()
+            }
+            CloudSyncProvider::S3 => {
+                let storage = S3Storage::for_discovery(target, scope, cancel.clone())?;
+                storage.discover_libraries()
+            }
+        }
+    }
+
     fn cloud_sync_local_summary(&self) -> Result<CloudSyncLocalSummary> {
         if self.read_only {
             return Ok(CloudSyncLocalSummary::default());
@@ -3142,6 +3165,17 @@ impl Backend for Fullfold {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(CloudSyncProgress),
     ) -> Result<CloudSyncSummary> {
+        self.cloud_sync_run_expected_library(target, action, None, cancel, progress)
+    }
+
+    fn cloud_sync_run_expected_library(
+        &self,
+        target: &CloudSyncTarget,
+        action: CloudSyncAction,
+        expected_library_id: Option<&str>,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(CloudSyncProgress),
+    ) -> Result<CloudSyncSummary> {
         if self.read_only {
             return Err(CoreError::Unsupported(
                 "只读资料库不能启用或执行云同步".to_string(),
@@ -3156,7 +3190,13 @@ impl Backend for Fullfold {
             inner: &storage,
             cancel,
         };
-        self.cloud_sync_run_with_storage(&guarded, action, cancel, progress)
+        self.cloud_sync_run_with_storage_expected(
+            &guarded,
+            action,
+            expected_library_id,
+            cancel,
+            progress,
+        )
     }
 
     fn cloud_sync_conflicts(&self) -> Result<Vec<CloudSyncConflict>> {
@@ -3201,13 +3241,34 @@ impl Backend for Fullfold {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(CloudSyncMergeProgress),
     ) -> Result<CloudSyncMergePreview> {
+        self.cloud_sync_merge_preview_expected_library(
+            target, dest_root, dest_name, None, cancel, progress,
+        )
+    }
+
+    fn cloud_sync_merge_preview_expected_library(
+        &self,
+        target: &CloudSyncTarget,
+        dest_root: &std::path::Path,
+        dest_name: &str,
+        expected_library_id: Option<&str>,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(CloudSyncMergeProgress),
+    ) -> Result<CloudSyncMergePreview> {
         if self.read_only {
             return Err(CoreError::Unsupported(
                 "只读资料库不能合并到云端图库".to_string(),
             ));
         }
         let storage = build_cloud_sync_storage(target)?;
-        self.cloud_sync_merge_preview_with_storage(&storage, dest_root, dest_name, cancel, progress)
+        self.cloud_sync_merge_preview_with_storage_expected(
+            &storage,
+            dest_root,
+            dest_name,
+            expected_library_id,
+            cancel,
+            progress,
+        )
     }
 
     fn cloud_sync_merge_apply(
@@ -4331,12 +4392,35 @@ impl Fullfold {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(CloudSyncMergeProgress),
     ) -> Result<CloudSyncMergePreview> {
+        self.cloud_sync_merge_preview_with_storage_expected(
+            storage, dest_root, dest_name, None, cancel, progress,
+        )
+    }
+
+    /// 合并预览（可带已确认的云端图库 ID 校验）；`None` 保持旧调用语义。
+    pub fn cloud_sync_merge_preview_with_storage_expected(
+        &self,
+        storage: &dyn SyncStorage,
+        dest_root: &std::path::Path,
+        dest_name: &str,
+        expected_library_id: Option<&str>,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(CloudSyncMergeProgress),
+    ) -> Result<CloudSyncMergePreview> {
         if self.read_only {
             return Err(CoreError::Unsupported(
                 "只读资料库不能合并到云端图库".to_string(),
             ));
         }
-        crate::sync::merge_join::merge_preview(self, storage, dest_root, dest_name, cancel, progress)
+        crate::sync::merge_join::merge_preview(
+            self,
+            storage,
+            dest_root,
+            dest_name,
+            expected_library_id,
+            cancel,
+            progress,
+        )
     }
 
     /// 合并准备：保存目标库的文件夹/标签配置（合并后的并集结果）并生成待发图库变更。
@@ -4372,6 +4456,18 @@ impl Fullfold {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(CloudSyncProgress),
     ) -> Result<CloudSyncSummary> {
+        self.cloud_sync_run_with_storage_expected(storage, action, None, cancel, progress)
+    }
+
+    /// 云同步共享生产路径（可带已确认的云端图库 ID 校验）；`None` 保持旧调用语义。
+    pub fn cloud_sync_run_with_storage_expected(
+        &self,
+        storage: &dyn SyncStorage,
+        action: CloudSyncAction,
+        expected_library_id: Option<&str>,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(CloudSyncProgress),
+    ) -> Result<CloudSyncSummary> {
         if self.read_only {
             return Err(CoreError::Unsupported(
                 "只读资料库不能启用或执行云同步".to_string(),
@@ -4391,7 +4487,7 @@ impl Fullfold {
                 self.sync_enable_with_remote(storage, &library_id)?;
             }
             CloudSyncAction::Join => {
-                let _ = self.sync_join(storage)?;
+                let _ = self.sync_join_expected(storage, expected_library_id)?;
             }
             CloudSyncAction::SyncNow => {
                 if !self.cloud_sync_status()?.enabled {

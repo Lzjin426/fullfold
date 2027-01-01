@@ -23,6 +23,15 @@ pub enum CloudJob {
         library_stamp: String,
         target: CloudSyncTarget,
     },
+    /// 只读列出服务地址/所选存储桶（或明确范围）下一层的可用云端图库。
+    ListLibraries {
+        request_id: u64,
+        library_stamp: String,
+        target: CloudSyncTarget,
+        scope: String,
+    },
+    /// 取消指定图库与请求号的只读列表（用于编辑表单、返回或切换连接）。
+    CancelLibraryList { library_stamp: String, request_id: u64 },
     /// 只读扫描当前本机图库的云同步摘要（不联网）。
     LocalSummary {
         request_id: u64,
@@ -39,6 +48,7 @@ pub enum CloudJob {
         request_id: u64,
         library_stamp: String,
         target: CloudSyncTarget,
+        expected_library_id: Option<String>,
         dest_root: PathBuf,
         dest_name: String,
     },
@@ -58,6 +68,7 @@ pub enum CloudJob {
         library_stamp: String,
         action: CloudSyncAction,
         target: CloudSyncTarget,
+        expected_library_id: Option<String>,
     },
     /// 读取本地冲突原稿列表。
     Conflicts {

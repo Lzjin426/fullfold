@@ -3,6 +3,7 @@
 use fullfold_core::CloudSyncProvider;
 use gpui_kit::component::input::{Input, InputState};
 
+use crate::bg::Job;
 use crate::palette::mix;
 
 use super::cloud_sync::*;
@@ -18,76 +19,22 @@ const WEBDAV_PRESETS: [(&str, &str); 4] = [
 ];
 
 const S3_PRESETS: [(&str, &str, &str); 2] = [
-    (
-        "Cloudflare R2",
-        "https://example-account.r2.cloudflarestorage.com",
-        "auto",
-    ),
+    ("Cloudflare R2", "", "auto"),
     ("MinIO", "https://storage.example.com:9000", "us-east-1"),
 ];
 
 const CLOUD_FORM_VIEWPORT_H: f32 = 460.0;
 
 impl AppView {
-    fn cloud_service_card(
+    /// 首页服务商卡片点击后进入连接表单；清空本轮密钥显示状态。
+    pub(super) fn cloud_start_provider(
         &mut self,
-        p: &crate::palette::Palette,
-        s: &SettingsStyle,
-        id: &'static str,
         provider: CloudSyncProvider,
-        icon: IconName,
-        title: String,
-        desc: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let hover = self.hover_value(id);
-        let bg = mix(s.group_bg, s.control_bg, hover);
-        let card = h_flex()
-            .id(id)
-            .flex_1()
-            .min_w(px(0.))
-            .min_h(px(78.))
-            .items_center()
-            .gap(px(12.))
-            .p(px(15.))
-            .rounded(px(crate::palette::RADIUS_CARD))
-            .bg(bg)
-            .cursor_pointer()
-            .hover(move |d| d.bg(mix(s.group_bg, s.control_bg, 1.0)))
-            .child(cloud_icon_tile(p, s, icon, 38.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(s.text_strong)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w(px(0.))
-                            .whitespace_normal()
-                            .text_size(px(11.5))
-                            .line_height(relative(1.4))
-                            .text_color(s.text2)
-                            .child(desc),
-                    ),
-            )
-            .child(icon_el(IconName::ChevronRight, 15., s.text3));
-        cloud_keyboard_control(card, p.accent, true)
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                this.set_hover_target(id, if *hovered { 1. } else { 0. });
-                cx.notify();
-            }))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.cloud_sync.show_secret = false;
-                this.cloud_sync_start_provider(provider, window, cx);
-            }))
+    ) {
+        self.cloud_sync.show_secret = false;
+        self.cloud_sync_start_provider(provider, window, cx);
     }
 
     pub(super) fn render_cloud_home(
@@ -145,63 +92,6 @@ impl AppView {
             .child(self.cloud_scope_block(s, cx))
     }
 
-    fn cloud_form_field(
-        &self,
-        s: &SettingsStyle,
-        label: String,
-        control: impl IntoElement,
-    ) -> Div {
-        v_flex()
-            .flex_1()
-            .min_w(px(0.))
-            .gap(px(4.))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(s.text)
-                    .child(label),
-            )
-            .child(control)
-    }
-
-    fn cloud_secret_field(
-        &mut self,
-        s: &SettingsStyle,
-        label: String,
-        input: &gpui_kit::Entity<InputState>,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let visible = self.cloud_sync.show_secret;
-        let eye_id = "set:conn:cloud:secret-eye";
-        let eye_label = if visible { ct("隐藏") } else { ct("显示") };
-        let eye = self
-            .cloud_hover_button(
-                s,
-                eye_id,
-                SettingsButtonKind::Ghost,
-                eye_label,
-                !disabled,
-                cx,
-            )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.cloud_toggle_secret_visibility(window, cx);
-            }));
-        let shell = input_shell(s, ControlWidth::Auto)
-            .w_full()
-            .gap(px(4.))
-            .child(
-                div().flex_1().min_w(px(0.)).child(
-                    Input::new(input)
-                        .appearance(false)
-                        .disabled(disabled),
-                ),
-            )
-            .child(eye);
-        self.cloud_form_field(s, label, shell)
-    }
-
     fn cloud_fill_example(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let provider = self.cloud_sync.provider;
         apply_form_example(
@@ -242,7 +132,7 @@ impl AppView {
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(s.text_strong)
-                    .child(if allow_fill { ct("连接示例与高级检查") } else { ct("常见服务填法") }),
+                    .child(ct("常见服务填法")),
             )
             .child(icon_el(
                 if open {
@@ -270,9 +160,9 @@ impl AppView {
             .child(header);
         if open {
             let desc = if provider == CloudSyncProvider::S3 {
-                ct("下列常见服务点「使用示例」只填端点和区域；「填入占位示例」只补空白字段，不覆盖已填内容。请按实际服务修改。")
+                ct("「使用示例」只填区域；R2 端点留空，请从 Dashboard 复制实际 S3 API 地址；「填入占位示例」只补空白字段，不覆盖已填内容。")
             } else {
-                ct("下列常见服务点「使用示例」只填地址；「填入占位示例」只补空白字段，不覆盖已填内容。账号和应用密码请按实际服务修改。")
+                ct("「使用示例」只填服务地址；「填入占位示例」只补空白字段，不覆盖已填内容。账号和应用密码请按实际服务修改。")
             };
             let mut body = v_flex()
                 .w_full()
@@ -436,6 +326,149 @@ impl AppView {
         surface
     }
 
+    fn cloud_advanced_location_block(
+        &mut self,
+        s: &SettingsStyle,
+        provider: CloudSyncProvider,
+        input: &gpui_kit::Entity<InputState>,
+        busy: bool,
+        reconnect: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let open = self.cloud_sync.advanced_open || reconnect;
+        let id = "set:conn:cloud:advanced-toggle";
+        let hover = self.hover_value(id);
+        let bg = mix(s.group_bg, s.control_bg, hover);
+        let summary = h_flex()
+            .id(id)
+            .w_full()
+            .items_center()
+            .gap(px(9.))
+            .py(px(10.))
+            .cursor_pointer()
+            .child(icon_el(IconName::Wrench, 14., s.text2))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(s.text_strong)
+                    .child(ct("高级 / 手动指定云端位置")),
+            )
+            .child(icon_el(
+                if open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                },
+                13.,
+                s.text3,
+            ));
+        let summary = cloud_keyboard_control(summary, self.palette.accent, true)
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.set_hover_target(id, if *hovered { 1. } else { 0. });
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.cloud_sync.advanced_open = !this.cloud_sync.advanced_open;
+                cx.notify();
+            }));
+        let mut surface = v_flex()
+            .w_full()
+            .min_w(px(0.))
+            .rounded(px(crate::palette::RADIUS_CARD))
+            .bg(bg)
+            .px(px(14.))
+            .child(summary);
+        if open {
+            let label = match provider {
+                CloudSyncProvider::WebDav => ct("同步目录"),
+                CloudSyncProvider::S3 => ct("对象前缀 · Prefix"),
+            };
+            let note = match provider {
+                CloudSyncProvider::WebDav => ct("这里的同步目录是云端存这个图库的文件夹名，不是本机图库名，不要求和图库同名；只在需要精确目录或权限范围较窄时填写。同一账号多个图库请填不同目录；已连接后修改它不会搬家。"),
+                CloudSyncProvider::S3 => ct("这里的对象前缀是云端存这个图库的路径，不是本机图库名，不要求和图库同名；只在需要精确前缀或权限范围较窄时填写。同一账号多个图库请填不同前缀；已连接后修改它不会搬家。"),
+            };
+            let input_el = cloud_input_element(s, input, busy);
+            let mut panel = v_flex()
+                .w_full()
+                .min_w(px(0.))
+                .gap(px(5.))
+                .py(px(10.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(s.text)
+                        .child(label),
+                )
+                .child(input_el)
+                .child(cloud_note(s, note));
+            if provider == CloudSyncProvider::WebDav {
+                let checked = self.cloud_sync.manual_exact_root;
+                let root_id = "set:conn:cloud:advanced-root";
+                let hover = self.hover_value(root_id);
+                let row = h_flex()
+                    .id(root_id)
+                    .w_full()
+                    .min_w(px(0.))
+                    .items_start()
+                    .gap(px(9.))
+                    .py(px(8.))
+                    .px(px(8.))
+                    .rounded(px(8.))
+                    .bg(mix(s.group_bg, s.control_bg, hover))
+                    .cursor_pointer()
+                    .child(crate::ui::widgets::checkbox_visual(checked, &self.palette))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(s.text)
+                                    .child(ct("使用服务地址根目录")),
+                            )
+                            .child(cloud_note(
+                                s,
+                                ct("服务地址本身就是一份 Fullfold 云端图库（旧版直接放在根目录）时勾选；不必填写同步目录名。"),
+                            )),
+                    );
+                let row = cloud_keyboard_control(row, self.palette.accent, !busy)
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.set_hover_target(root_id, if *hovered { 1. } else { 0. });
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        if this.cloud_sync.test.pending
+                            || this.cloud_sync.inspect_pending
+                            || this.cloud_sync.run.pending
+                        {
+                            return;
+                        }
+                        let next = !this.cloud_sync.manual_exact_root;
+                        this.cloud_sync.manual_exact_root = next;
+                        if next {
+                            this.cloud_sync.manual_location = true;
+                            this.cloud_sync.prefix.clear();
+                        } else {
+                            this.cloud_sync.manual_location = this.cloud_sync.reconnect_mode;
+                        }
+                        this.cloud_sync_invalidate_form_checks();
+                        this.sync_cloud_sync_inputs(window, cx);
+                        cx.notify();
+                    }));
+                panel = panel.child(row);
+            }
+            surface = surface.child(cloud_divider(s)).child(panel);
+        }
+        surface
+    }
+
     pub(super) fn render_cloud_form(
         &mut self,
         s: &SettingsStyle,
@@ -513,22 +546,9 @@ impl AppView {
                     busy,
                     cx,
                 );
-                let prefix = self.cloud_form_field(
-                    s,
-                    ct("同步目录"),
-                    cloud_input_element(s, &inputs.prefix, busy),
-                )
-                .child(cloud_note(
-                    s,
-                    ctf(
-                        "这是云端存这个图库的文件夹名，不是本机图库名，不要求和图库同名；留空默认 {}。同一账号多个图库请填不同目录；已连接后修改它不会搬家。",
-                        &[("0", DEFAULT_CLOUD_PREFIX.to_string())],
-                    ),
-                ));
                 fields = fields
                     .child(endpoint)
-                    .child(h_flex().w_full().items_start().gap(px(12.)).child(username).child(secret))
-                    .child(prefix);
+                    .child(h_flex().w_full().items_start().gap(px(12.)).child(username).child(secret));
             }
             CloudSyncProvider::S3 => {
                 let endpoint = self.cloud_form_field(
@@ -558,32 +578,31 @@ impl AppView {
                     busy,
                     cx,
                 );
-                let prefix = self.cloud_form_field(
-                    s,
-                    ct("对象前缀 · Prefix"),
-                    cloud_input_element(s, &inputs.prefix, busy),
-                )
-                .child(cloud_note(
-                    s,
-                    ctf(
-                        "这是云端存这个图库的路径前缀，不是本机图库名，不要求和图库同名；留空默认 {}。同一账号多个图库请填不同前缀；已连接后修改它不会搬家。",
-                        &[("0", DEFAULT_CLOUD_PREFIX.to_string())],
-                    ),
-                ));
                 fields = fields
                     .child(endpoint)
                     .child(h_flex().w_full().items_start().gap(px(12.)).child(bucket).child(region))
-                    .child(h_flex().w_full().items_start().gap(px(12.)).child(key).child(secret))
-                    .child(prefix);
+                    .child(h_flex().w_full().items_start().gap(px(12.)).child(key).child(secret));
             }
         }
 
+        let provider_help = self.cloud_provider_help_block(s, provider, cx);
+        let advanced = self.cloud_advanced_location_block(
+            s,
+            provider,
+            &inputs.prefix,
+            busy,
+            reconnect,
+            window,
+            cx,
+        );
         let mut content = v_flex()
             .w_full()
             .gap(px(10.))
             .child(header)
             .children((!reconnect).then(|| self.cloud_paste_connection_button(s, !busy, cx)))
             .child(fields)
+            .child(provider_help)
+            .child(advanced)
             .child(self.cloud_presets_block(s, !reconnect, cx));
         if reconnect_confirm {
             let cancel_id = "set:conn:cloud:reconnect-secure-cancel";
@@ -680,6 +699,8 @@ impl AppView {
             }
         } else if busy {
             ct("正在检查…")
+        } else if self.cloud_sync.manual_location {
+            ct("连接并检查指定位置")
         } else {
             ct("连接并继续")
         };

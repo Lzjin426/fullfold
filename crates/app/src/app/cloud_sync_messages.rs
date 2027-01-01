@@ -2,9 +2,10 @@
 
 use super::{cloud_sync_now_ms, cloud_sync_sanitize_error};
 use crate::state::cloud_sync::{
-    CloudSyncErrorCategory, CloudSyncMergeOutcome, CloudSyncPage, CloudSyncPrefs,
-    directory_allows_create, directory_allows_join, join_nonempty_library_guidance,
-    join_nonempty_library_page, library_pref_key, save_prefs_for, sanitize_error_message,
+    CloudInspectPurpose, CloudSyncErrorCategory, CloudSyncMergeOutcome, CloudSyncPage,
+    CloudSyncPrefs, directory_allows_create, directory_allows_join,
+    join_nonempty_library_guidance, join_nonempty_library_page, library_pref_key,
+    save_prefs_for, sanitize_error_message,
 };
 use crate::ui::settings_modal::SettingsTab;
 use crate::*;
@@ -136,7 +137,11 @@ impl AppView {
                     && self.cloud_sync.page == CloudSyncPage::Form
                     && !self.cloud_sync.reconnect_mode
                 {
-                    self.cloud_sync_begin_inspect(cx);
+                    if self.cloud_sync.manual_location {
+                        self.cloud_sync_begin_inspect(cx);
+                    } else {
+                        self.cloud_sync_begin_list(cx);
+                    }
                 }
             }
             Msg::CloudSyncInspectDone {
@@ -144,30 +149,26 @@ impl AppView {
                 library_stamp,
                 result,
             } => {
-                if library_stamp != current_stamp
-                    || request_id != self.cloud_sync.inspect_request_id
-                {
-                    return;
-                }
-                self.cloud_sync.inspect_pending = false;
-                match result {
-                    Ok((inspection, local)) => {
-                        self.cloud_sync.inspection = Some(inspection);
-                        self.cloud_sync.local_summary = Some(local);
-                        self.cloud_sync.inspect_error = None;
-                        self.cloud_sync.confirm_create = false;
-                        self.cloud_sync.confirm_join = false;
-                        self.cloud_sync.page = CloudSyncPage::ChooseLibrary;
-                    }
-                    Err(error) => {
-                        self.cloud_sync.inspection = None;
-                        self.cloud_sync.inspected_target = None;
-                        self.cloud_sync.confirm_create = false;
-                        self.cloud_sync.confirm_join = false;
-                        self.cloud_sync.inspect_error = Some(sanitize_error_message(&error));
-                        self.cloud_sync.page = CloudSyncPage::Form;
-                    }
-                }
+                self.cloud_sync_handle_inspect_done(
+                    request_id,
+                    library_stamp,
+                    result,
+                    &current_stamp,
+                    cx,
+                );
+            }
+            Msg::CloudSyncLibraryListDone {
+                request_id,
+                library_stamp,
+                result,
+            } => {
+                self.cloud_sync_handle_library_list_done(
+                    request_id,
+                    library_stamp,
+                    result,
+                    &current_stamp,
+                    cx,
+                );
             }
             Msg::CloudSyncLocalSummaryDone {
                 request_id,
@@ -751,3 +752,6 @@ impl AppView {
         cx.notify();
     }
 }
+
+#[path = "cloud_sync_messages_picker.rs"]
+mod picker;

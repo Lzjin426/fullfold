@@ -69,21 +69,40 @@ pub(super) fn provider_label(provider: CloudSyncProvider) -> String {
     }
 }
 
+pub(super) fn cloud_library_location_text(
+    provider: CloudSyncProvider,
+    bucket: &str,
+    prefix: &str,
+) -> String {
+    let prefix = crate::state::cloud_sync::cloud_remote_prefix(provider, prefix);
+    match provider {
+        CloudSyncProvider::WebDav => {
+            if prefix.is_empty() {
+                ct("云端目录：服务地址根目录")
+            } else {
+                ctf("云端目录：{}", &[("0", prefix)])
+            }
+        }
+        CloudSyncProvider::S3 => {
+            if prefix.is_empty() {
+                ctf("存储桶：{} · 根目录", &[("0", bucket.to_owned())])
+            } else {
+                ctf(
+                    "存储桶：{} · 对象前缀：{}",
+                    &[("0", bucket.to_owned()), ("1", prefix)],
+                )
+            }
+        }
+    }
+}
+
 pub(super) fn cloud_remote_location_line(
     s: &SettingsStyle,
     provider: CloudSyncProvider,
     bucket: &str,
     prefix: &str,
 ) -> Div {
-    let prefix = crate::state::cloud_sync::cloud_remote_prefix(provider, prefix);
-    let text = match provider {
-        CloudSyncProvider::WebDav => ctf("云端目录：{}", &[("0", prefix)]),
-        CloudSyncProvider::S3 => ctf(
-            "存储桶：{} · 对象前缀：{}",
-            &[("0", bucket.to_owned()), ("1", prefix)],
-        ),
-    };
-    cloud_note(s, text)
+    cloud_note(s, cloud_library_location_text(provider, bucket, prefix))
 }
 
 pub(super) fn cloud_page_stack() -> Div {
@@ -91,7 +110,7 @@ pub(super) fn cloud_page_stack() -> Div {
 }
 
 pub(super) fn cloud_stepper(p: &Palette, s: &SettingsStyle, current: u8) -> Div {
-    let steps = ["连接云存储", "确认同步图库"];
+    let steps = ["连接云存储", "选择云端图库", "确认同步图库"];
     let mut row = h_flex().items_center().gap(px(6.));
     for (index, label) in steps.into_iter().enumerate() {
         if index > 0 {
@@ -212,7 +231,7 @@ pub(super) fn cloud_confirm_card(s: &SettingsStyle) -> Div {
         .gap(px(6.))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum CloudField {
     Endpoint,
     Bucket,
@@ -351,7 +370,21 @@ impl AppView {
                 let value = input.read(cx).value().to_string();
                 let slot = cloud_field_mut(&mut this.cloud_sync, field);
                 if *slot != value {
+                    let trimmed = value.trim().to_string();
                     *slot = value;
+                    if field == CloudField::Prefix {
+                        if !trimmed.is_empty() {
+                            this.cloud_sync.manual_location = true;
+                            this.cloud_sync.manual_exact_root = false;
+                        } else if !this.cloud_sync.reconnect_mode {
+                            this.cloud_sync.manual_location =
+                                this.cloud_sync.manual_exact_root;
+                        } else {
+                            this.cloud_sync.manual_location = true;
+                            this.cloud_sync.manual_exact_root = false;
+                        }
+                        this.cloud_sync.advanced_open = true;
+                    }
                     this.cloud_sync_invalidate_form_checks();
                     cx.notify();
                 }
@@ -601,7 +634,7 @@ impl AppView {
         surface
     }
 
-    pub(super) fn cloud_local_names(&self) -> (String, String) {
+    pub(crate) fn cloud_local_names(&self) -> (String, String) {
         match self.lib.as_ref() {
             Some(info) => (info.name.clone(), info.id.clone()),
             None => (ct("当前图库"), String::new()),
@@ -660,6 +693,7 @@ impl AppView {
         match page {
             CloudSyncPage::Home => self.render_cloud_home(&s, window, cx),
             CloudSyncPage::Form => self.render_cloud_form(&s, window, cx),
+            CloudSyncPage::PickLibrary => self.render_cloud_pick_library(&s, window, cx),
             CloudSyncPage::ChooseLibrary => self.render_cloud_choose_library(&s, window, cx),
             CloudSyncPage::LocalChoice => self.render_cloud_local_choice(&s, window, cx),
             CloudSyncPage::JoinConfirm => self.render_cloud_join_confirm(&s, cx),

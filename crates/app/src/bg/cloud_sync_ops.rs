@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -35,6 +36,7 @@ struct SharedState {
     auto_change_version: u64,
     active: Option<ActiveTask>,
     merge_cancel_pending: bool,
+    canceled_lists: HashMap<String, u64>,
 }
 
 impl SharedState {
@@ -72,6 +74,7 @@ struct ActiveTask {
     cancel: Arc<AtomicBool>,
     auto: bool,
     probe: bool,
+    listing: Option<(String, u64)>,
 }
 
 struct CloudSyncShared {
@@ -93,6 +96,7 @@ impl CloudSyncShared {
                 auto_change_version: 0,
                 active: None,
                 merge_cancel_pending: false,
+                canceled_lists: HashMap::new(),
             }),
             task_seq: AtomicU64::new(1),
             shutdown: AtomicBool::new(false),
@@ -118,7 +122,13 @@ impl CloudSyncShared {
         let id = self.task_seq.fetch_add(1, Ordering::SeqCst);
         let cancel = Arc::new(AtomicBool::new(false));
         state.cancel_active(false);
-        state.active = Some(ActiveTask { id, cancel: cancel.clone(), auto, probe });
+        state.active = Some(ActiveTask {
+            id,
+            cancel: cancel.clone(),
+            auto,
+            probe,
+            listing: None,
+        });
         Some((id, cancel))
     }
 
@@ -136,6 +146,7 @@ pub(super) struct ManualRun {
     epoch: u64,
     action: CloudSyncAction,
     pub(super) target: CloudSyncTarget,
+    expected_library_id: Option<String>,
 }
 
 impl ManualRun {
@@ -212,6 +223,7 @@ impl CloudSyncRuntime {
                         library_stamp,
                         action,
                         target,
+                        expected_library_id,
                     } => {
                         let epoch = {
                             let mut state = self.shared.state();
@@ -230,6 +242,7 @@ impl CloudSyncRuntime {
                             epoch,
                             action,
                             target,
+                            expected_library_id,
                         }));
                     }
                     CloudJob::Inspect {
@@ -242,6 +255,68 @@ impl CloudSyncRuntime {
                             library_stamp,
                             target,
                         });
+                    }
+                    CloudJob::ListLibraries {
+                        request_id,
+                        library_stamp,
+                        target,
+                        scope,
+                    } => {
+                        {
+                            let mut state = self.shared.state();
+                            if state.stamp != library_stamp {
+                                return Ok(());
+                            }
+                            if state
+                                .canceled_lists
+                                .get(&library_stamp)
+                                .is_some_and(|canceled| *canceled >= request_id)
+                            {
+                                return Ok(());
+                            }
+                            // 仅取消同一图库尚未结束的列表任务；正在写入的同步任务绝不受影响。
+                            if let Some(task) = state.active.as_ref()
+                                && task
+                                    .listing
+                                    .as_ref()
+                                    .is_some_and(|(stamp, _)| stamp == &library_stamp)
+                            {
+                                task.cancel.store(true, Ordering::SeqCst);
+                            }
+                        }
+                        self.send(CloudSyncCommand::ListLibraries {
+                            request_id,
+                            library_stamp,
+                            target,
+                            scope,
+                        });
+                    }
+                    CloudJob::CancelLibraryList {
+                        library_stamp,
+                        request_id,
+                    } => {
+                        let mut state = self.shared.state();
+                        if state.stamp != library_stamp {
+                            return Ok(());
+                        }
+                        // 尚未开始的列表请求也据此作废；进入工作线程前会再次检查该标记。
+                        state
+                            .canceled_lists
+                            .entry(library_stamp.clone())
+                            .and_modify(|canceled| {
+                                if request_id > *canceled {
+                                    *canceled = request_id;
+                                }
+                            })
+                            .or_insert(request_id);
+                        // 列表网络请求可能正阻塞在工作线程内：仅匹配图库 + 请求号时置位取消令牌。
+                        if let Some(task) = state.active.as_ref()
+                            && task.listing.as_ref().is_some_and(|(stamp, id)| {
+                                stamp == &library_stamp && *id == request_id
+                            })
+                        {
+                            task.cancel.store(true, Ordering::SeqCst);
+                        }
                     }
                     CloudJob::LocalSummary {
                         request_id,
@@ -267,6 +342,7 @@ impl CloudSyncRuntime {
                         request_id,
                         library_stamp,
                         target,
+                        expected_library_id,
                         dest_root,
                         dest_name,
                     } => {
@@ -274,6 +350,7 @@ impl CloudSyncRuntime {
                             request_id,
                             library_stamp,
                             target,
+                            expected_library_id,
                             dest_root,
                             dest_name,
                         });
