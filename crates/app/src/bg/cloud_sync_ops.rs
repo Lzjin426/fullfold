@@ -12,7 +12,7 @@ use fullfold_core::{CloudSyncAction, CloudSyncProgress, CloudSyncTarget};
 use super::*;
 use crate::state::cloud_sync::CloudSyncRetryInfo;
 
-use super::cloud_sync_helpers::{AutoSchedule, AutoWork, CloudSyncTiming};
+use super::cloud_sync_helpers::{AutoSchedule, AutoWork, CloudSyncTiming, ProgressThrottle};
 pub(super) use super::cloud_sync_triggers::job_marks_local_change;
 
 #[path = "cloud_sync_auto.rs"]

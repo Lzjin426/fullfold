@@ -29,6 +29,7 @@ mod purged;
 pub mod s3;
 mod state;
 mod storage;
+mod push_progress;
 pub mod webdav;
 
 pub use catalog::{
@@ -51,6 +52,10 @@ pub use storage::{
     VersionedBytes,
 };
 pub use webdav::WebDavStorage;
+pub use crate::api::{
+    CloudSyncCatalogProgress, CloudSyncProgress, CloudSyncPushPhase, CloudSyncPushProgress,
+};
+pub(crate) use push_progress::PushObserver;
 
 // 供 crate 内其他模块使用（核心写入口记录钩子与脏 ID 恢复）。
 pub(crate) use hooks::{

@@ -1,6 +1,6 @@
 //! 设置 → 云同步：页面路由、共享块（同步范围、步骤条、时间/大小格式）、输入框与状态文案。
 
-use fullfold_core::{CloudSyncAction, CloudSyncProgress, CloudSyncProvider};
+use fullfold_core::{CloudSyncAction, CloudSyncProvider};
 use gpui_kit::component::input::{Input, InputState};
 
 use crate::palette::{Palette, mix};
@@ -8,6 +8,7 @@ use crate::state::cloud_sync::{CloudSyncPage, CloudSyncState};
 
 use super::rows::*;
 use super::*;
+pub(super) use super::cloud_sync_progress::cloud_progress_block;
 use crate::state::cloud_sync::{CloudSyncInputs, DEFAULT_CLOUD_PREFIX};
 
 /// 动态中文辅助：新文案不新增静态词典 key。
@@ -49,18 +50,6 @@ pub(super) fn format_cloud_bytes(bytes: u64) -> String {
         format!("{:.1} KB", value / KB)
     } else {
         format!("{bytes} 字节")
-    }
-}
-
-pub(super) fn cloud_progress_text(progress: &CloudSyncProgress) -> String {
-    match progress {
-        CloudSyncProgress::Connecting => ct("正在验证连接并准备同步…"),
-        CloudSyncProgress::Pulling => ct("正在拉取云端变更…"),
-        CloudSyncProgress::Pushing { batch } => ctf(
-            "正在上传本地变更（第 {} 批）…",
-            &[("0", format!("{}", batch + 1))],
-        ),
-        CloudSyncProgress::RetryingBlocked => ct("正在重试被隔离的超限条目…"),
     }
 }
 
@@ -630,6 +619,7 @@ impl AppView {
         if let Some(reason) = disabled {
             return cloud_page_stack().child(cloud_note(&s, reason));
         }
+        self.cloud_sync_refresh_progress_clock(cx);
         let page = self.cloud_sync.page;
         match page {
             CloudSyncPage::Home => self.render_cloud_home(&s, window, cx),

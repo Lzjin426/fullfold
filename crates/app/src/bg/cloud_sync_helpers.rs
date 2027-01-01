@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
-use fullfold_core::{CloudSyncTarget, CoreError};
+use fullfold_core::{CloudSyncProgress, CloudSyncPushPhase, CloudSyncTarget, CoreError};
 
 use super::cloud_sync_ops::ManualRun;
 use crate::state::cloud_credentials::CredentialService;
@@ -12,6 +12,34 @@ use crate::state::cloud_credentials::CredentialService;
 pub(super) const DEFAULT_MAX_AUTO_RETRIES: u32 = 3;
 pub(super) const BACKGROUND_RECEIVE_INTERVAL: Duration = Duration::from_secs(120);
 const MAX_FIRST_STAGGER_MS: u64 = 8_000;
+
+/// 保留阶段切换和首末计数，合并快速连续的中间通知以免撑大 UI 消息队列。
+#[derive(Default)]
+pub(super) struct ProgressThrottle(Option<Instant>);
+
+impl ProgressThrottle {
+    pub(super) fn should_send(&mut self, progress: CloudSyncProgress, now: Instant) -> bool {
+        let intermediate = match progress {
+            CloudSyncProgress::Pushing(push) => match push.phase {
+                CloudSyncPushPhase::Attachments => {
+                    push.attachments_ready > 0 && push.attachments_ready < push.attachments_total
+                }
+                CloudSyncPushPhase::PublishingCatalog(Some(catalog)) => {
+                    catalog.written > 0 && catalog.written < catalog.total
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if intermediate && self.0.is_some_and(|last| {
+            now.saturating_duration_since(last) < Duration::from_millis(120)
+        }) {
+            return false;
+        }
+        self.0 = Some(now);
+        true
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AutoWork {

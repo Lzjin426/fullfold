@@ -262,50 +262,30 @@ impl AppView {
                 request_id,
                 auto,
                 progress,
+                at,
             } => {
                 if library_stamp != current_stamp {
                     return;
                 }
-                if auto {
-                    if self.cloud_sync.awaiting_sync_choice
-                        || !self
-                            .cloud_sync
-                            .profile
-                            .as_ref()
-                            .is_some_and(|profile| profile.auto_sync)
-                    {
-                        return;
-                    }
-                    if self.cloud_sync.run.pending && !self.cloud_sync.run.auto {
-                        return;
-                    }
-                    let fresh_auto_run = !(self.cloud_sync.run.pending && self.cloud_sync.run.auto);
-                    if fresh_auto_run {
-                        let now = cloud_sync_now_ms();
-                        if let Some(profile) = self.cloud_sync.profile.as_mut() {
-                            profile.record_attempt(now);
-                        }
-                        if let (Some(info), Some(profile)) = (
-                            self.lib.clone().filter(|_| !self.is_fake),
-                            self.cloud_sync.profile.as_ref(),
-                        ) {
-                            save_prefs_for(&info, Some(profile));
-                        }
-                    }
-                    self.cloud_sync.run.pending = true;
-                    self.cloud_sync.run.auto = true;
-                    self.cloud_sync.run.action = Some(CloudSyncAction::SyncNow);
-                    self.cloud_sync.run.progress = Some(progress);
-                    self.cloud_sync.run.retry = None;
-                    self.cloud_sync.run.error = None;
-                } else if request_id == Some(self.cloud_sync.run.request_id)
-                    && !self.cloud_sync.run.auto
+                if auto && (self.cloud_sync.awaiting_sync_choice
+                    || !self.cloud_sync.profile.as_ref().is_some_and(|profile| profile.auto_sync))
                 {
-                    self.cloud_sync.run.pending = true;
-                    self.cloud_sync.run.progress = Some(progress);
-                    self.cloud_sync.run.retry = None;
-                } else {
                     return;
+                }
+                let Some(fresh_auto_run) = self.cloud_sync.run.receive_progress(request_id, auto, progress, at) else {
+                    return;
+                };
+                if fresh_auto_run {
+                    let now = cloud_sync_now_ms();
+                    if let Some(profile) = self.cloud_sync.profile.as_mut() {
+                        profile.record_attempt(now);
+                    }
+                    if let (Some(info), Some(profile)) = (
+                        self.lib.clone().filter(|_| !self.is_fake),
+                        self.cloud_sync.profile.as_ref(),
+                    ) {
+                        save_prefs_for(&info, Some(profile));
+                    }
                 }
             }
             Msg::CloudSyncRunDone {
@@ -462,6 +442,7 @@ impl AppView {
         self.cloud_sync.run.auto = auto;
         self.cloud_sync.run.action = Some(action);
         self.cloud_sync.run.progress = None;
+        self.cloud_sync.run.clock_scheduled = false;
         self.cloud_sync.run.retry = retry.clone();
         self.cloud_sync.reconnect_confirm_secure = false;
         let run_target = self.cloud_sync.run_target.take();

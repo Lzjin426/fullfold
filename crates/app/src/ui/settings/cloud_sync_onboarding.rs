@@ -629,14 +629,6 @@ impl AppView {
             Some((ct("正在只读测试连接…"), s.text2))
         } else if inspect_pending {
             Some((ct("正在检查云端位置…"), s.text2))
-        } else if run_pending && reconnect {
-            Some((
-                progress
-                    .as_ref()
-                    .map(cloud_progress_text)
-                    .unwrap_or_else(|| ct("正在重新连接…")),
-                s.text2,
-            ))
         } else if let Some(error) = test_result.clone().and_then(|result| result.err()) {
             Some((error, s.danger))
         } else if let Some(error) = inspect_error {
@@ -701,6 +693,10 @@ impl AppView {
             .flex_shrink_0()
             .gap(px(8.))
             .child(cloud_divider(s))
+            .children((run_pending && reconnect).then(|| {
+                cloud_progress_block(s, p.accent, progress.as_ref(), ct("正在重新连接…"))
+                    .flex_shrink_0()
+            }))
             .child(
                 h_flex()
                     .w_full()

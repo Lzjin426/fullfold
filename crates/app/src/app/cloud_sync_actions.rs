@@ -334,7 +334,11 @@ impl AppView {
             request_id,
             auto: false,
             action: Some(action),
-            progress: Some(CloudSyncProgress::Connecting),
+            progress: Some(crate::state::cloud_sync::CloudSyncProgressView::new(
+                CloudSyncProgress::Connecting,
+                web_time::Instant::now(),
+            )),
+            clock_scheduled: false,
             error: None,
             retry: None,
             last_summary: self.cloud_sync.run.last_summary.clone(),

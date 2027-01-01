@@ -466,7 +466,15 @@ pub(super) fn run_manual(
         if !run.matches(&state.stamp, state.epoch) || shared.shutdown.load(Ordering::SeqCst) {
             return;
         }
-        if !schedule.retry_wait(&run.target, now).is_zero() {
+        let delay = schedule.retry_wait(&run.target, now);
+        if !delay.is_zero() {
+            let _ = tx.send(Msg::CloudSyncProgress {
+                library_stamp: run.library_stamp.clone(),
+                request_id: Some(run.request_id),
+                auto: false,
+                progress: CloudSyncProgress::WaitingForRateLimit { delay },
+                at: now,
+            });
             schedule.defer_manual(run);
             return;
         }
@@ -486,12 +494,18 @@ pub(super) fn run_manual(
         (backend, task_id, cancel)
     };
     schedule.manual_started(&target, now);
+    let mut throttle = ProgressThrottle::default();
     let mut on_progress = |progress: CloudSyncProgress| {
+        let at = Instant::now();
+        if !throttle.should_send(progress, at) {
+            return;
+        }
         let _ = tx.send(Msg::CloudSyncProgress {
             library_stamp: library_stamp.clone(),
             request_id: Some(request_id),
             auto: false,
             progress,
+            at,
         });
     };
     let result = backend.cloud_sync_run(&target, action, &cancel, &mut on_progress);

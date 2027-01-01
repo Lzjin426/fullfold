@@ -692,7 +692,13 @@ pub enum Msg {
     /// 合并本机准备完成（仍未上传云端）。
     CloudSyncMergeApplyDone { request_id: u64, library_stamp: String, dest_root: PathBuf, result: std::result::Result<fullfold_core::CloudSyncMergeResult, String> },
     /// 云同步阶段进度（自动同步的 `request_id` 为 `None`）。
-    CloudSyncProgress { library_stamp: String, request_id: Option<u64>, auto: bool, progress: fullfold_core::CloudSyncProgress },
+    CloudSyncProgress {
+        library_stamp: String,
+        request_id: Option<u64>,
+        auto: bool,
+        progress: fullfold_core::CloudSyncProgress,
+        at: web_time::Instant,
+    },
     /// 云同步一次运行完成（含自动有界重试提示）。
     CloudSyncRunDone {
         request_id: Option<u64>,

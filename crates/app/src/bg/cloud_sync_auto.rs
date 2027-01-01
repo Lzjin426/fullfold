@@ -75,7 +75,12 @@ pub(super) fn run_auto_once(
         }
 
         retry_work = AutoWork::Sync;
+        let mut throttle = ProgressThrottle::default();
         let mut on_progress = |progress: CloudSyncProgress| {
+            let at = Instant::now();
+            if !throttle.should_send(progress, at) {
+                return;
+            }
             let state = shared.state();
             if state.auto_epoch == epoch
                 && state.auto_ready(&stamp)
@@ -87,6 +92,7 @@ pub(super) fn run_auto_once(
                     request_id: None,
                     auto: true,
                     progress,
+                    at,
                 });
             }
         };

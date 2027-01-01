@@ -299,11 +299,21 @@ fn backend_create_join_roundtrip_conflict_origins_and_app_flows_are_bounded() {
     assert!(created.pushed_changes >= 1);
     assert!(progress.contains(&fullfold_core::CloudSyncProgress::Connecting));
     assert!(progress.contains(&fullfold_core::CloudSyncProgress::Pulling));
-    assert!(
-        progress
-            .iter()
-            .any(|step| matches!(step, fullfold_core::CloudSyncProgress::Pushing { .. }))
-    );
+    use fullfold_core::{CloudSyncProgress, CloudSyncPushPhase};
+    assert!(progress.contains(&CloudSyncProgress::PreparingPush { batch: 1 }));
+    assert!(progress.iter().any(|step| matches!(
+        step,
+        CloudSyncProgress::Pushing(push)
+            if push.phase == CloudSyncPushPhase::Attachments
+                && push.attachments_ready == 1
+                && push.attachment_bytes_uploaded == png_bytes().len() as u64
+    )));
+    assert!(progress.iter().any(|step| matches!(
+        step,
+        CloudSyncProgress::Pushing(push)
+            if push.phase == CloudSyncPushPhase::Complete && push.run_items_committed == 1
+    )));
+    assert_eq!(progress.last(), Some(&CloudSyncProgress::CheckingStatus));
     let header: serde_json::Value =
         serde_json::from_slice(&server.get_raw("library.json").unwrap()).unwrap();
     assert_eq!(header["library_id"], lib_a.info().id);

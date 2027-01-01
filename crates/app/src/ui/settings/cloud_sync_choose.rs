@@ -183,12 +183,11 @@ impl AppView {
             }));
 
         let status: Option<Div> = if run_pending {
-            Some(cloud_note(
+            Some(cloud_progress_block(
                 s,
-                progress
-                    .as_ref()
-                    .map(cloud_progress_text)
-                    .unwrap_or_else(|| cloud_action_label(action.unwrap_or(fullfold_core::CloudSyncAction::Create))),
+                p.accent,
+                progress.as_ref(),
+                cloud_action_label(action.unwrap_or(fullfold_core::CloudSyncAction::Create)),
             ))
         } else if let Some(error) = run_error {
             Some(cloud_danger(s, error))

@@ -1,6 +1,6 @@
 //! 写端轻量目录：首次/重建全量生成，后续批次只增量重写受影响页与提交清单。
 
-use crate::api::{Backend, CoreError, ItemKind, Result};
+use crate::api::{Backend, CloudSyncCatalogProgress, CoreError, ItemKind, Result};
 use crate::model::{ItemJson, read_item_json};
 use crate::sync::catalog::{
     CATALOG_MANIFEST_KEY, CATALOG_PAGE_SIZE, CATALOG_PAGES_PREFIX, CATALOG_PREVIEWS_PREFIX,
@@ -441,9 +441,45 @@ fn serialize_member(member: &CatalogMember) -> Result<Vec<u8>> {
         .map_err(|error| CoreError::Corrupt(format!("轻量目录成员序列化失败：{error}")))
 }
 
-fn put_previews(storage: &dyn SyncStorage, previews: &BTreeMap<String, Vec<u8>>) -> Result<()> {
-    for (key, bytes) in previews {
+struct CatalogWrites<'a> {
+    notify: &'a mut dyn FnMut(CloudSyncCatalogProgress),
+    progress: CloudSyncCatalogProgress,
+}
+
+impl<'a> CatalogWrites<'a> {
+    fn new(notify: &'a mut dyn FnMut(CloudSyncCatalogProgress)) -> Self {
+        Self {
+            notify,
+            progress: CloudSyncCatalogProgress { attempt: 0, written: 0, total: 0 },
+        }
+    }
+
+    fn begin(&mut self, objects_before_manifest: usize) {
+        self.progress.attempt += 1;
+        self.progress.written = 0;
+        self.progress.total = objects_before_manifest + 1;
+        (self.notify)(self.progress);
+    }
+
+    fn written(&mut self) {
+        self.progress.written += 1;
+        (self.notify)(self.progress);
+    }
+
+    fn put(&mut self, storage: &dyn SyncStorage, key: &str, bytes: &[u8]) -> Result<()> {
         storage.put(key, bytes)?;
+        self.written();
+        Ok(())
+    }
+}
+
+fn put_previews(
+    storage: &dyn SyncStorage,
+    previews: &BTreeMap<String, Vec<u8>>,
+    writes: &mut CatalogWrites<'_>,
+) -> Result<()> {
+    for (key, bytes) in previews {
+        writes.put(storage, key, bytes)?;
     }
     Ok(())
 }
@@ -459,10 +495,11 @@ struct PreparedCatalog {
 }
 
 impl PreparedCatalog {
-    fn write_objects(&self, storage: &dyn SyncStorage) -> Result<()> {
-        put_previews(storage, &self.previews)?;
+    fn write_objects(&self, storage: &dyn SyncStorage, writes: &mut CatalogWrites<'_>) -> Result<()> {
+        writes.begin(self.previews.len() + self.pages.len() + self.members.len());
+        put_previews(storage, &self.previews, writes)?;
         for (key, bytes) in &self.pages {
-            storage.put(key, bytes)?;
+            writes.put(storage, key, bytes)?;
         }
         for (item_id, page_id) in &self.members {
             let member = CatalogMember {
@@ -472,7 +509,7 @@ impl PreparedCatalog {
                 epoch: self.epoch.clone(),
                 page_id: page_id.clone(),
             };
-            storage.put(&member_key(item_id), &serialize_member(&member)?)?;
+            writes.put(storage, &member_key(item_id), &serialize_member(&member)?)?;
         }
         Ok(())
     }
@@ -778,10 +815,11 @@ fn prepare_rebuild_from_snapshot(
     })
 }
 
-pub(crate) fn rebuild_full_catalog(
+fn rebuild_full_catalog(
     ff: &crate::backend::Fullfold,
     storage: &dyn SyncStorage,
     batch_versions: Option<&BTreeMap<String, String>>,
+    writes: &mut CatalogWrites<'_>,
 ) -> Result<CatalogRebuildReport> {
     let snapshot = capture_full_snapshot(ff)?;
     let library_id = snapshot.library_id.clone();
@@ -799,10 +837,13 @@ pub(crate) fn rebuild_full_catalog(
             existing_manifest.as_ref(),
             batch_versions,
         )?;
-        prepared.write_objects(storage)?;
+        prepared.write_objects(storage, writes)?;
         let expected = current.as_ref().map(|versioned| versioned.version.as_str());
         match storage.put_if_version(CATALOG_MANIFEST_KEY, &prepared.manifest_bytes, expected)? {
-            ConditionalPut::Written { .. } => return Ok(prepared.report),
+            ConditionalPut::Written { .. } => {
+                writes.written();
+                return Ok(prepared.report);
+            }
             ConditionalPut::Conflict => {
                 attempts += 1;
                 if attempts >= MAX_CATALOG_COMMIT_ATTEMPTS {
@@ -819,6 +860,7 @@ pub(crate) fn publish_catalog_after_batch(
     ff: &crate::backend::Fullfold,
     storage: &dyn SyncStorage,
     batch: &crate::sync::RemoteBatch,
+    progress: &mut dyn FnMut(CloudSyncCatalogProgress),
 ) -> Result<()> {
     let snapshot = capture_batch_snapshot(ff, batch)?;
     if snapshot.changes.is_empty() && snapshot.purged.is_empty() {
@@ -830,10 +872,11 @@ pub(crate) fn publish_catalog_after_batch(
         .map(|(id, (version, _))| (id.clone(), version.clone()))
         .collect();
     let mut attempts = 0usize;
+    let mut writes = CatalogWrites::new(progress);
     loop {
         let current = storage.get_with_version(CATALOG_MANIFEST_KEY)?;
         let Some(versioned) = current else {
-            rebuild_full_catalog(ff, storage, Some(&versions))?;
+            rebuild_full_catalog(ff, storage, Some(&versions), &mut writes)?;
             return Ok(());
         };
         let manifest = parse_manifest(&versioned.bytes, &snapshot.library_id)?;
@@ -845,6 +888,7 @@ pub(crate) fn publish_catalog_after_batch(
             &snapshot.changes,
             &snapshot.purged,
             &snapshot.built,
+            &mut writes,
         )? {
             CommitResult::Written => return Ok(()),
             CommitResult::Conflict => {
@@ -867,6 +911,7 @@ fn incremental_update(
     changes: &BTreeMap<String, (String, bool)>,
     purged: &BTreeSet<String>,
     prepared: &BTreeMap<String, BuiltEntry>,
+    writes: &mut CatalogWrites<'_>,
 ) -> Result<CommitResult> {
     let library_id = manifest.library_id.clone();
     let mut slots: Vec<PageSlot> = manifest
@@ -978,9 +1023,10 @@ fn incremental_update(
         slot.meta.bytes = bytes.len() as u64;
         page_puts.insert(key, bytes);
     }
-    put_previews(storage, &new_previews)?;
+    writes.begin(new_previews.len() + page_puts.len() + member_updates.len());
+    put_previews(storage, &new_previews, writes)?;
     for (key, bytes) in &page_puts {
-        storage.put(key, bytes)?;
+        writes.put(storage, key, bytes)?;
     }
     for (item_id, page_id) in &member_updates {
         let member = CatalogMember {
@@ -990,7 +1036,7 @@ fn incremental_update(
             epoch: manifest.epoch.clone(),
             page_id: page_id.clone(),
         };
-        storage.put(&member_key(item_id), &serialize_member(&member)?)?;
+        writes.put(storage, &member_key(item_id), &serialize_member(&member)?)?;
     }
     let next_manifest = CatalogManifest {
         protocol: manifest.protocol,
@@ -1010,7 +1056,10 @@ fn incremental_update(
         &manifest_bytes,
         Some(expected_version),
     )? {
-        ConditionalPut::Written { .. } => Ok(CommitResult::Written),
+        ConditionalPut::Written { .. } => {
+            writes.written();
+            Ok(CommitResult::Written)
+        }
         ConditionalPut::Conflict => Ok(CommitResult::Conflict),
     }
 }
@@ -1118,6 +1167,6 @@ impl crate::backend::Fullfold {
                 "同步未显式启用：无法重建共享目录".to_string(),
             ));
         }
-        rebuild_full_catalog(self, storage, None)
+        rebuild_full_catalog(self, storage, None, &mut CatalogWrites::new(&mut |_| {}))
     }
 }

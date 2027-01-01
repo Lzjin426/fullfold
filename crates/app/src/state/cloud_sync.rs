@@ -33,6 +33,10 @@ pub use prefs::*;
 #[path = "cloud_sync_transitions.rs"]
 mod transitions;
 
+#[path = "cloud_sync_progress.rs"]
+mod progress;
+pub(crate) use progress::CloudSyncProgressView;
+
 /// 云同步页面当前阶段（已连接主面板/断开页由独立 page 表示）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloudSyncPage {

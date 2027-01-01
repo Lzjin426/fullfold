@@ -23,6 +23,25 @@ pub(crate) const ROW_MIN_H: f32 = 41.0;
 /// 设置页分组之间纵向间距（18px）。
 pub(crate) const SECTION_GAP: f32 = 18.0;
 
+/// 只绘制已知的完成比例；调用方决定无总量时的状态文案。
+pub(super) fn settings_progress_bar(track: Hsla, fill: Hsla, fraction: f32) -> Div {
+    const HEIGHT: f32 = 3.;
+    const RADIUS: f32 = 2.;
+    h_flex()
+        .w_full()
+        .h(px(HEIGHT))
+        .rounded(px(RADIUS))
+        .bg(track)
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(fraction.clamp(0., 1.)))
+                .rounded(px(RADIUS))
+                .bg(fill),
+        )
+}
+
 /// 设置页控件宽度分档（单一真相源，杜绝各子页手写散落宽度）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ControlWidth {

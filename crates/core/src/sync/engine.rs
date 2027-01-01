@@ -7,7 +7,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use crate::api::{Backend, CoreError, Result};
+use crate::api::{Backend, CloudSyncPushPhase, CoreError, Result};
 use crate::backend::{Fullfold, Located, WriteTxn};
 use crate::model::{
     ItemJson, MAX_ITEM_SCHEMA_VERSION, canonical_dir, read_item_json, write_item_json,
@@ -17,6 +17,7 @@ use crate::sync::hooks::recover_dirty;
 use crate::sync::install::{open_existing_store, resolve_install_id};
 use crate::sync::merge::merge_synced_conflict;
 use crate::sync::purged;
+use crate::sync::push_progress::PushObserver;
 use crate::sync::protocol::{
     AttachmentBudget, AttachmentBudgetAcc, AttachmentRef, ChangeBase, ChangeBody, ChangeFields,
     DeviceProgress, FieldChange, LIBRARY_ITEM_ID, LibraryConfig, MAX_CHANGES_PER_BATCH,
@@ -345,7 +346,28 @@ impl Fullfold {
     /// 返回的 [`PushReport::has_more_pending`] 表示是否还有待发变更需要继续调用本方法。
     /// 中断后重开会先续传同一序号批次。没有待发变更时返回默认值且不写远端。
     pub fn sync_push(&self, storage: &dyn SyncStorage) -> Result<PushReport> {
-        self.push_with_budget(storage, MAX_CHANGES_PER_BATCH, AttachmentBudget::protocol())
+        self.push_impl(
+            storage,
+            MAX_CHANGES_PER_BATCH,
+            AttachmentBudget::protocol(),
+            false,
+            None,
+        )
+    }
+
+    pub(crate) fn sync_push_observed(
+        &self,
+        storage: &dyn SyncStorage,
+        retry_blocked: bool,
+        progress: &mut PushObserver<'_>,
+    ) -> Result<PushReport> {
+        self.push_impl(
+            storage,
+            MAX_CHANGES_PER_BATCH,
+            AttachmentBudget::protocol(),
+            retry_blocked,
+            Some(progress),
+        )
     }
 
     /// 显式重试被隔离的超预算条目；单条仍超预算时保持隔离并返回明确错误。
@@ -355,6 +377,7 @@ impl Fullfold {
             MAX_CHANGES_PER_BATCH,
             AttachmentBudget::protocol(),
             true,
+            None,
         )
     }
 
@@ -363,13 +386,14 @@ impl Fullfold {
         self.push_with_budget(storage, max_changes, AttachmentBudget::protocol())
     }
 
+    #[cfg(test)]
     fn push_with_budget(
         &self,
         storage: &dyn SyncStorage,
         max_changes: usize,
         budget: AttachmentBudget,
     ) -> Result<PushReport> {
-        self.push_impl(storage, max_changes, budget, false)
+        self.push_impl(storage, max_changes, budget, false, None)
     }
 
     #[cfg(test)]
@@ -378,7 +402,7 @@ impl Fullfold {
         storage: &dyn SyncStorage,
         budget: AttachmentBudget,
     ) -> Result<PushReport> {
-        self.push_impl(storage, MAX_CHANGES_PER_BATCH, budget, true)
+        self.push_impl(storage, MAX_CHANGES_PER_BATCH, budget, true, None)
     }
 
     /// 发送任何清空批次前，按持久队列与本地文件/索引对账：
@@ -558,7 +582,11 @@ impl Fullfold {
         max_changes: usize,
         budget: AttachmentBudget,
         retry_blocked: bool,
+        mut observer: Option<&mut PushObserver<'_>>,
     ) -> Result<PushReport> {
+        if let Some(observer) = observer.as_deref_mut() {
+            observer.preparing();
+        }
         let limit = max_changes.clamp(1, MAX_CHANGES_PER_BATCH);
         let _sync = crate::sync::lock::acquire_library_sync(self, "推送")?;
 
@@ -765,40 +793,39 @@ impl Fullfold {
         let prepared = prepared_slot.expect("已准备批次");
         let seq = prepared.seq;
         let batch = prepared.batch.clone();
+        let mut progress = observer
+            .as_ref()
+            .map(|observer| observer.start(&prepared.batch, &prepared.attachments));
+        if let Some((observer, progress)) = observer.as_deref_mut().zip(progress.as_ref()) {
+            observer.publish(progress, CloudSyncPushPhase::Attachments);
+        }
 
         // 4) 上传阶段：全部网络调用不持图库写锁；本地进度只做短事务。
         let mut uploaded_this_call = 0usize;
         for attachment in &prepared.attachments {
             let key = format!("{ATTACHMENTS_PREFIX}{}", attachment.sha256);
-            if let Some(existing) = storage.get(&key)?
-                && attachment_matches(&existing, attachment)
-            {
-                record_inflight_upload(
-                    self,
-                    &prepared.library_id,
-                    seq,
-                    &prepared.batch,
-                    &attachment.sha256,
-                )?;
-                continue;
+            let needs_upload = !storage
+                .get(&key)?
+                .is_some_and(|existing| attachment_matches(&existing, attachment));
+            if needs_upload {
+                let bytes = match prepared.attachment_bytes.get(&attachment.sha256) {
+                    Some(Some(bytes)) => bytes,
+                    _ => {
+                        let (_, rel_path) = find_attachment_source(&batch, &attachment.sha256)
+                            .ok_or_else(|| {
+                                CoreError::Corrupt(format!(
+                                    "批次引用的附件缺少来源：{}",
+                                    attachment.sha256
+                                ))
+                            })?;
+                        return Err(CoreError::Corrupt(format!(
+                            "进行中批次的附件快照不可用，远端也没有匹配的字节：{rel_path}（已保留原批次与本机编辑）"
+                        )));
+                    }
+                };
+                storage.put(&key, bytes)?;
+                uploaded_this_call += 1;
             }
-            let bytes = match prepared.attachment_bytes.get(&attachment.sha256) {
-                Some(Some(bytes)) => bytes,
-                _ => {
-                    let (_, rel_path) = find_attachment_source(&batch, &attachment.sha256)
-                        .ok_or_else(|| {
-                            CoreError::Corrupt(format!(
-                                "批次引用的附件缺少来源：{}",
-                                attachment.sha256
-                            ))
-                        })?;
-                    return Err(CoreError::Corrupt(format!(
-                        "进行中批次的附件快照不可用，远端也没有匹配的字节：{rel_path}（已保留原批次与本机编辑）"
-                    )));
-                }
-            };
-            storage.put(&key, bytes)?;
-            uploaded_this_call += 1;
             record_inflight_upload(
                 self,
                 &prepared.library_id,
@@ -806,8 +833,15 @@ impl Fullfold {
                 &prepared.batch,
                 &attachment.sha256,
             )?;
+            if let Some((observer, progress)) = observer.as_deref_mut().zip(progress.as_mut()) {
+                progress.confirm_attachment(attachment, needs_upload);
+                observer.publish(progress, CloudSyncPushPhase::Attachments);
+            }
         }
 
+        if let Some((observer, progress)) = observer.as_deref_mut().zip(progress.as_ref()) {
+            observer.publish(progress, CloudSyncPushPhase::PublishingBatch);
+        }
         let batch_key = batch_key(&prepared.device_id, seq);
         let batch_bytes = serde_json::to_vec_pretty(&batch)
             .map_err(|error| CoreError::Corrupt(format!("批次序列化失败：{error}")))?;
@@ -830,9 +864,24 @@ impl Fullfold {
         )?;
         // 批次与进度已提交后再增量更新共享轻量目录；目录内部按一致快照读取本地，
         // 网络写入阶段不持图库写锁，且跳过未提交草稿。
-        crate::sync::catalog_write::publish_catalog_after_batch(self, storage, &batch)?;
+        if let Some((observer, progress)) = observer.as_deref_mut().zip(progress.as_ref()) {
+            observer.publish(progress, CloudSyncPushPhase::PublishingCatalog(None));
+        }
+        crate::sync::catalog_write::publish_catalog_after_batch(
+            self,
+            storage,
+            &batch,
+            &mut |catalog| {
+                if let Some((observer, progress)) = observer.as_deref_mut().zip(progress.as_ref()) {
+                    observer.publish(progress, CloudSyncPushPhase::PublishingCatalog(Some(catalog)));
+                }
+            },
+        )?;
 
         // 5) 远端成功后重新拿写锁：重读库身份/待发/基线，原子归档并保留传输期间的本地编辑。
+        if let Some((observer, progress)) = observer.as_deref_mut().zip(progress.as_ref()) {
+            observer.publish(progress, CloudSyncPushPhase::Archiving);
+        }
         let guard = self.write_guard()?;
         let store = self.open_matching_inflight(&guard, &batch)?;
 
@@ -922,7 +971,7 @@ impl Fullfold {
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
         store.finish_push(seq, &baselines, &pending_updates, &meta_refs)?;
-        Ok(PushReport {
+        let report = PushReport {
             seq: Some(seq),
             changes: batch.changes.len(),
             attachments_total: prepared.attachments.len(),
@@ -930,7 +979,13 @@ impl Fullfold {
             resumed: prepared.resumed,
             has_more_pending: store.unblocked_pending_count()? > 0,
             blocked_changes: store.blocked_count()?,
-        })
+        };
+        drop(store);
+        drop(guard);
+        if let Some((observer, progress)) = observer.zip(progress.as_ref()) {
+            observer.publish(progress, CloudSyncPushPhase::Complete);
+        }
+        Ok(report)
     }
 
     fn open_matching_inflight(&self, _guard: &WriteTxn<'_>, batch: &RemoteBatch) -> Result<SyncStore> {

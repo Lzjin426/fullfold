@@ -197,24 +197,17 @@ impl AppView {
             }
             CloudStatusRoute::Active => {}
         }
+        if self.cloud_sync.run.pending {
+            return CloudStatusView {
+                tone: CloudStatusTone::Busy,
+                title: if self.cloud_sync.run.auto { ct("正在自动同步") } else { ct("正在同步") },
+                desc: ct("正在收发图库更新…"),
+                button: None,
+            };
+        }
         let blocked_changes = self.cloud_sync.status.blocked_changes;
         if blocked_changes > 0 || profile.last_error == Some(CloudSyncErrorCategory::Blocked) {
             return blocked_status(blocked_changes, self.cloud_sync.run.pending);
-        }
-        if self.cloud_sync.run.pending {
-            let desc = self
-                .cloud_sync
-                .run
-                .progress
-                .as_ref()
-                .map(cloud_progress_text)
-                .unwrap_or_else(|| ct("正在收发图库更新…"));
-            return CloudStatusView {
-                tone: CloudStatusTone::Busy,
-                title: ct("正在同步"),
-                desc,
-                button: None,
-            };
         }
         if let Some(category) = profile.last_error {
             match category {

@@ -1019,3 +1019,37 @@ fn restart_needs_creds_route_has_priority_for_every_persisted_error_without_acti
     assert!(status.contains("CloudStatusRoute::RestartNeedsCreds =>"));
     assert!(status.contains("match cloud_status_route("));
 }
+
+#[test]
+fn cloud_progress_is_wired_into_manual_auto_and_all_pending_pages() {
+    let choose = include_str!("../../src/ui/settings/cloud_sync_choose.rs");
+    let connected = include_str!("../../src/ui/settings/cloud_sync_connected.rs");
+    let library = include_str!("../../src/ui/settings/cloud_sync_library.rs");
+    let onboarding = include_str!("../../src/ui/settings/cloud_sync_onboarding.rs");
+    let progress = include_str!("../../src/ui/settings/cloud_sync_progress.rs");
+    let messages = include_str!("../../src/app/cloud_sync_messages.rs");
+    let runner = include_str!("../../src/bg/cloud_sync_runner.rs");
+    let auto = include_str!("../../src/bg/cloud_sync_auto.rs");
+
+    for (name, source) in [
+        ("choose", choose),
+        ("connected", connected),
+        ("library", library),
+        ("onboarding", onboarding),
+    ] {
+        assert!(
+            source.contains("cloud_progress_block("),
+            "进度块必须显示在 {name} 页"
+        );
+    }
+    assert!(progress.contains("settings_progress_bar("));
+    assert!(progress.contains("format_speed("));
+    assert!(progress.contains("已用 {}"));
+    assert!(progress.contains("预计剩余 {}"));
+    assert!(messages.contains("receive_progress(request_id, auto, progress, at)"));
+    assert_eq!(runner.matches("Msg::CloudSyncProgress").count(), 2);
+    assert!(runner.contains("auto: false"));
+    assert!(runner.contains("WaitingForRateLimit { delay }"));
+    assert!(auto.contains("auto: true"));
+    assert!(auto.contains("ProgressThrottle"));
+}

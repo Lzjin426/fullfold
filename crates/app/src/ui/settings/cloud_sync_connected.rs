@@ -289,7 +289,14 @@ impl AppView {
                             .text_color(tone_color)
                             .child(status.title.clone()),
                     )
-                    .child(
+                    .child(if self.cloud_sync.run.pending && status.tone == CloudStatusTone::Busy {
+                        cloud_progress_block(
+                            s,
+                            p.accent,
+                            self.cloud_sync.run.progress.as_ref(),
+                            status.desc.clone(),
+                        )
+                    } else {
                         div()
                             .w_full()
                             .min_w(px(0.))
@@ -301,8 +308,8 @@ impl AppView {
                             } else {
                                 tone_color
                             })
-                            .child(status.desc.clone()),
-                    ),
+                            .child(status.desc.clone())
+                    }),
             );
         if let Some(button) = &status.button {
             let label = button.label.clone();
@@ -349,6 +356,12 @@ impl AppView {
             status_card = status_card.child(btn);
         }
         rows.push(status_card);
+        if let Some(retry) = &self.cloud_sync.run.retry {
+            rows.push(cloud_note(s, ctf(
+                "已安排第 {} / {} 次自动重试",
+                &[("0", retry.attempt.to_string()), ("1", retry.max_attempts.to_string())],
+            )));
+        }
 
         let time_text = match (profile.last_success_at, profile.last_attempt_at) {
             (Some(success), Some(attempt)) if success != attempt => ctf(

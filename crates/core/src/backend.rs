@@ -26,7 +26,7 @@ use crate::api::{
     QuietVersion, Result, ScopeFilter, SearchGroups, Sort, TagCount,
     normalize_folder_color, normalize_tag_color, normalize_tag_name,
 };
-use crate::sync::{RemoteLibrary, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST, SyncStorage};
+use crate::sync::{PushObserver, RemoteLibrary, SYNC_PROTOCOL, SYNC_PROTOCOL_LATEST, SyncStorage};
 use crate::sync::s3::{S3Config, S3Storage};
 use crate::sync::webdav::WebDavStorage;
 use crate::icon_style::{IconSpec, normalize_icon_spec, sanitize_icon_spec};
@@ -4378,7 +4378,8 @@ impl Fullfold {
             ));
         }
         check_cloud_sync_cancel(cancel)?;
-        progress(CloudSyncProgress::Connecting);
+        let mut progress = PushObserver::new(progress);
+        progress.phase(CloudSyncProgress::Connecting);
         let mut summary = CloudSyncSummary::default();
         match action {
             CloudSyncAction::Create => {
@@ -4409,8 +4410,8 @@ impl Fullfold {
                     // 合并库重试被隔离项前也先核对远端同 ID 碰撞，避免盲推覆盖云端新内容。
                     let _ = crate::sync::merge_join::guard_merge_upload_collisions(self, storage)?;
                 }
-                progress(CloudSyncProgress::RetryingBlocked);
-                let report = self.sync_retry_blocked(storage)?;
+                progress.phase(CloudSyncProgress::RetryingBlocked);
+                let report = self.sync_push_observed(storage, true, &mut progress)?;
                 accumulate_push_report(&mut summary, &report);
             }
         }
@@ -4420,7 +4421,7 @@ impl Fullfold {
             // 先处理云端新批次与本机合并导入条目的同 ID 碰撞，再拉取收敛。
             let _ = crate::sync::merge_join::guard_merge_upload_collisions(self, storage)?;
         }
-        progress(CloudSyncProgress::Pulling);
+        progress.phase(CloudSyncProgress::Pulling);
         let pull = self.sync_pull(storage)?;
         summary.pulled_batches = pull.batches;
         summary.pulled_changes = pull.changes;
@@ -4441,6 +4442,7 @@ impl Fullfold {
             if merge_mode && crate::sync::merge_join::guard_merge_upload_collisions(self, storage)? {
                 // 每批上传前核对云端新增批次；有变化先拉取/按同 ID 规则重编号再继续。
                 check_cloud_sync_cancel(cancel)?;
+                progress.phase(CloudSyncProgress::Pulling);
                 let extra = self.sync_pull(storage)?;
                 summary.pulled_batches += extra.batches;
                 summary.pulled_changes += extra.changes;
@@ -4450,8 +4452,7 @@ impl Fullfold {
                 summary.remaining_batches = extra.remaining_batches;
                 summary.remaining_recovery = extra.remaining_recovery;
             }
-            progress(CloudSyncProgress::Pushing { batch });
-            match self.sync_push(storage) {
+            match self.sync_push_observed(storage, false, &mut progress) {
                 Ok(report) => {
                     accumulate_push_report(&mut summary, &report);
                     batch = batch.saturating_add(1);
@@ -4475,6 +4476,7 @@ impl Fullfold {
                 }
             }
         }
+        progress.phase(CloudSyncProgress::CheckingStatus);
         let status = self.cloud_sync_status()?;
         summary.blocked_changes = status.blocked_changes;
         summary.status = status;

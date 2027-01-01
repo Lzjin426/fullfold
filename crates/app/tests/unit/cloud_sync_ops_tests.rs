@@ -711,3 +711,98 @@ fn capture_completion_regression_bridge_video_dispatch_does_not_sync() {
 
 #[path = "cloud_sync_poll_tests.rs"]
 mod poll;
+
+#[test]
+fn auto_sync_emits_real_progress_events_through_the_ui_channel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Fullfold::open_with_sync_install_id(tmp.path().join("lib"), "install-progress")
+        .unwrap();
+    let backend: SharedBackend = Arc::new(lib);
+    let stamp = backend_library_stamp(&backend);
+    let server = mock::MockDav::start();
+    let target = target(&server.base_url());
+    let cancel = AtomicBool::new(false);
+    backend
+        .cloud_sync_run(&target, CloudSyncAction::Create, &cancel, &mut |_| {})
+        .unwrap();
+    backend
+        .import(
+            vec![fullfold_core::ImportSource::Bytes {
+                bytes: png_bytes(),
+                filename: "photo.png".to_string(),
+            }],
+            &mut |_| {},
+        )
+        .unwrap();
+
+    let (sink, rx, _wake_rx) = test_sink();
+    let timing = CloudSyncTiming {
+        debounce: Duration::from_millis(10),
+        retry_base: Duration::from_millis(20),
+        retry_max: Duration::from_millis(40),
+        max_auto_retries: 2,
+    };
+    let runtime = CloudSyncRuntime::new_with_timing(sink, timing);
+    runtime.set_backend(Some(backend));
+    assert!(
+        runtime
+            .try_handle(Job::CloudSync(CloudJob::UpdateSession {
+                library_stamp: stamp,
+                target: Some(target),
+                auto_sync: true,
+                trigger: true,
+            }))
+            .is_ok()
+    );
+
+    let started = Instant::now();
+    let mut progress = Vec::new();
+    let mut done = None;
+    while started.elapsed() < Duration::from_secs(5) {
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                Msg::CloudSyncProgress {
+                    auto,
+                    request_id,
+                    progress: step,
+                    ..
+                } => {
+                    assert!(auto, "自动同步进度必须标记 auto");
+                    assert_eq!(request_id, None);
+                    progress.push(step);
+                }
+                Msg::CloudSyncRunDone { auto, result, .. } => {
+                    assert!(auto);
+                    done = Some(result);
+                }
+                _ => {}
+            }
+        }
+        if done.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    runtime.wait_shutdown();
+    let result = done.expect("自动同步应完成");
+    assert!(result.is_ok(), "自动同步失败：{result:?}");
+    assert!(progress.contains(&fullfold_core::CloudSyncProgress::PreparingPush { batch: 1 }));
+    assert!(progress.iter().any(|step| matches!(
+        step,
+        fullfold_core::CloudSyncProgress::Pushing(push)
+            if push.phase == fullfold_core::CloudSyncPushPhase::Attachments
+                && push.attachments_ready == 1
+                && push.attachments_total == 1
+                && push.attachment_bytes_uploaded == png_bytes().len() as u64
+    )));
+    assert!(progress.iter().any(|step| matches!(
+        step,
+        fullfold_core::CloudSyncProgress::Pushing(push)
+            if push.phase == fullfold_core::CloudSyncPushPhase::Complete
+                && push.run_items_committed == 1
+    )));
+    assert_eq!(
+        progress.last(),
+        Some(&fullfold_core::CloudSyncProgress::CheckingStatus)
+    );
+}

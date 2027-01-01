@@ -111,7 +111,14 @@ impl AppView {
                     &[("0", lib_name.clone())],
                 ),
             ));
-        if pending {
+        if self.cloud_sync.run.pending {
+            root = root.child(cloud_progress_block(
+                s,
+                self.palette.accent,
+                self.cloud_sync.run.progress.as_ref(),
+                ct("正在收发图库更新…"),
+            ));
+        } else if pending {
             let text = progress
                 .as_ref()
                 .map(|value| merge_progress_text(value))
@@ -198,12 +205,11 @@ impl AppView {
                 vec![cloud_note(s, body), cloud_note(s, detail)],
             ));
         if pending {
-            root = root.child(cloud_note(
+            root = root.child(cloud_progress_block(
                 s,
-                progress
-                    .as_ref()
-                    .map(cloud_progress_text)
-                    .unwrap_or_else(|| ct("正在从云端只读下载…")),
+                self.palette.accent,
+                progress.as_ref(),
+                ct("正在从云端只读下载…"),
             ));
         }
         if let Some(error) = error {
@@ -394,6 +400,14 @@ impl AppView {
                 s,
                 ct("仅本次自动同步和手动模式均不保存凭据，重启需重输。手动模式需点击「立即同步」。"),
             ));
+        if self.cloud_sync.run.pending {
+            root = root.child(cloud_progress_block(
+                s,
+                p.accent,
+                self.cloud_sync.run.progress.as_ref(),
+                ct("正在收发图库更新…"),
+            ));
+        }
         let manual_id = "set:conn:cloud:mode-manual";
         let session_id = "set:conn:cloud:mode-session";
         let secure_id = "set:conn:cloud:mode-secure";

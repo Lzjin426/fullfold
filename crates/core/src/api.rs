@@ -2026,20 +2026,82 @@ pub enum CloudSyncAction {
     RetryBlocked,
 }
 
-/// 云同步后台阶段（UI 进度展示用）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 云同步后台阶段。上传计数由已准备的实际批次产生。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudSyncProgress {
     /// 正在验证连接并准备同步。
     Connecting,
     /// 正在拉取远端变更。
     Pulling,
-    /// 正在上传本地变更批次（`batch` 从 0 开始）。
-    Pushing {
-        /// 当前批次序号（展示用）。
+    /// 正在检查本地待发变更并准备附件快照，批次总量尚未确定。
+    PreparingPush {
+        /// 本轮批次序号（从 1 开始，不是远端设备批次序号）。
         batch: usize,
     },
+    /// 本批上传及收尾进度。
+    Pushing(CloudSyncPushProgress),
     /// 正在重试超预算条目。
     RetryingBlocked,
+    /// 任务已排队，调度器正在遵守云服务的限流等待时间。
+    WaitingForRateLimit {
+        /// 调度器安排的剩余等待时间。
+        delay: std::time::Duration,
+    },
+    /// 正在读取同步完成后的本地状态。
+    CheckingStatus,
+}
+
+/// 本批上传及提交的阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudSyncPushPhase {
+    /// 逐个确认远端附件，上传缺失或内容不匹配的对象。
+    Attachments,
+    /// 写入并验证批次，发布设备进度。
+    PublishingBatch,
+    /// 正在准备或发布轻量目录。总量在发布方案准备好后才可知。
+    PublishingCatalog(Option<CloudSyncCatalogProgress>),
+    /// 正在归档本地基线和待发队列。
+    Archiving,
+    /// 远端发布和本地归档均已成功。
+    Complete,
+}
+
+/// 当前目录发布尝试已确认写入的对象数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloudSyncCatalogProgress {
+    /// 从 1 开始。清单遇到并发冲突时，下一次发布使用新的尝试号。
+    pub attempt: usize,
+    /// 本次尝试已写入的预览、页、成员指针和清单数。
+    pub written: usize,
+    /// 本次尝试计划写入的对象数，含最后条件提交的清单。
+    pub total: usize,
+}
+
+/// 准确到当前批次。后续批次取决于附件预算、并发本地编辑和拉取结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloudSyncPushProgress {
+    /// 本轮批次序号，从 1 开始。
+    pub batch: usize,
+    /// 当前阶段。
+    pub phase: CloudSyncPushPhase,
+    /// 本批条目数，不含图库配置与清空命令。
+    pub items_total: usize,
+    /// 本批附件均已确认的条目数。纯元数据条目在批次提交完成后计入。
+    pub items_ready: usize,
+    /// 本轮已发布并归档的条目数。
+    pub run_items_committed: usize,
+    /// 本批引用的去重附件数。
+    pub attachments_total: usize,
+    /// 本批已确认在云端且已记录本地进度的附件数。
+    pub attachments_ready: usize,
+    /// 本批去重附件总字节数。
+    pub attachment_bytes_total: u64,
+    /// 本批已就绪的附件字节数，包含复用的远端附件。
+    pub attachment_bytes_ready: u64,
+    /// 本批在本轮实际成功写入且已记录进度的附件字节数。
+    pub attachment_bytes_uploaded: u64,
+    /// 本轮跨批累计实际上传的附件字节数，用于计算上传速度。
+    pub run_attachment_bytes_uploaded: u64,
 }
 
 /// 云同步本地状态快照。

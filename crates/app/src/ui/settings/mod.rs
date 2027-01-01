@@ -232,6 +232,7 @@ mod cloud_sync_connected;
 mod cloud_sync_library;
 mod cloud_sync_merge;
 mod cloud_sync_onboarding;
+mod cloud_sync_progress;
 pub(crate) mod cloud_sync_status;
 mod cloud_sync_summary;
 mod connections;

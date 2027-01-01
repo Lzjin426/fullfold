@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use fullfold_core::{
     CloudSyncAction, CloudSyncConflict, CloudSyncLocalSummary, CloudSyncMergePreview,
-    CloudSyncMergeProgress, CloudSyncMergeResult, CloudSyncPendingList, CloudSyncProgress,
+    CloudSyncMergeProgress, CloudSyncMergeResult, CloudSyncPendingList,
     CloudSyncProvider, CloudSyncStatus, CloudSyncSummary, CloudSyncTarget,
     CloudSyncTargetInspection, ItemId,
 };
@@ -15,7 +15,8 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use crate::state::cloud_credentials::CredentialLink;
 use super::{
     CloudSyncErrorCategory, CloudSyncPage, CloudSyncPrefs, CloudSyncRetryInfo, CloudSyncSyncMode,
-    DEFAULT_CLOUD_PREFIX, PendingCloudMergeReady, plan_sync_mode, webdav_form_directory,
+    CloudSyncProgressView, DEFAULT_CLOUD_PREFIX, PendingCloudMergeReady, plan_sync_mode,
+    webdav_form_directory,
 };
 
 /// 输入框实体（懒创建；销毁与图库无关，凭据不落盘）。
@@ -43,7 +44,8 @@ pub struct CloudSyncRunUi {
     pub request_id: u64,
     pub auto: bool,
     pub action: Option<CloudSyncAction>,
-    pub progress: Option<CloudSyncProgress>,
+    pub(crate) progress: Option<CloudSyncProgressView>,
+    pub(crate) clock_scheduled: bool,
     pub error: Option<String>,
     pub retry: Option<CloudSyncRetryInfo>,
     pub last_summary: Option<CloudSyncSummary>,

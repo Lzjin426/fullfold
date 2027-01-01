@@ -24,22 +24,9 @@ fn status_dot(color: Hsla) -> Div {
 }
 
 fn progress_bar(s: &SettingsStyle, fraction: Option<f32>) -> Div {
-    let fill = fraction.map(|f| f.clamp(0.0, 1.0)).unwrap_or(0.0);
-    h_flex()
+    settings_progress_bar(s.divider, ok_text(s), fraction.unwrap_or(0.0))
         .mt(px(5.))
-        .w_full()
         .max_w(px(220.))
-        .h(px(3.))
-        .rounded(px(2.))
-        .bg(s.divider)
-        .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .w(relative(fill))
-                .rounded(px(2.))
-                .bg(ok_text(s)),
-        )
 }
 
 fn brand_header(s: &SettingsStyle, version: &str, is_dark: bool) -> Div {

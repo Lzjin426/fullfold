@@ -461,6 +461,15 @@ fn retry_after_is_shared_with_manual_sync() {
         target: normalized,
     });
     harness.drain_commands();
+    assert!(matches!(
+        harness.replies.try_recv(),
+        Ok(Msg::CloudSyncProgress {
+            request_id: Some(41),
+            auto: false,
+            progress: fullfold_core::CloudSyncProgress::WaitingForRateLimit { .. },
+            ..
+        })
+    ));
     harness.tick(deadline - Duration::from_millis(1));
     assert_eq!(server.requests().len(), count);
     assert!(harness.replies.try_recv().is_err());
@@ -587,6 +596,15 @@ fn manual_preemption_does_not_discard_a_retry_after_response() {
             .retry_wait(&harness.target, Instant::now())
             .is_zero()
     );
+    assert!(matches!(
+        harness.replies.try_recv(),
+        Ok(Msg::CloudSyncProgress {
+            request_id: Some(42),
+            auto: false,
+            progress: fullfold_core::CloudSyncProgress::WaitingForRateLimit { .. },
+            ..
+        })
+    ));
     assert!(harness.replies.try_recv().is_err());
 }
 
@@ -600,6 +618,15 @@ fn disconnect_discards_the_manual_request_waiting_for_retry_after() {
         target: harness.target.clone(),
     });
     harness.drain_commands();
+    assert!(matches!(
+        harness.replies.try_recv(),
+        Ok(Msg::CloudSyncProgress {
+            request_id: Some(43),
+            auto: false,
+            progress: fullfold_core::CloudSyncProgress::WaitingForRateLimit { .. },
+            ..
+        })
+    ));
     assert!(harness.schedule.wait(completed).is_some());
     harness.dispatch(CloudJob::Disconnect {
         library_stamp: harness.stamp.clone(),
@@ -699,6 +726,15 @@ fn persisted_retry_floor_job_defers_runs_until_deadline() {
         target: harness.target.clone(),
     });
     harness.drain_commands();
+    assert!(matches!(
+        harness.replies.try_recv(),
+        Ok(Msg::CloudSyncProgress {
+            request_id: Some(71),
+            auto: false,
+            progress: fullfold_core::CloudSyncProgress::WaitingForRateLimit { .. },
+            ..
+        })
+    ));
     harness.tick(Instant::now());
     assert_eq!(server.requests().len(), before, "截止前不得发起同步");
     assert!(harness.replies.try_recv().is_err());
