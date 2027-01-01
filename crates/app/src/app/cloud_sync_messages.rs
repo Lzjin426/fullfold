@@ -650,8 +650,9 @@ impl AppView {
             .or(self.cloud_sync.active_target.as_ref())
             .or(self.cloud_sync.inspected_target.as_ref());
         let sanitized_error = cloud_sync_sanitize_error(&error, sanitize_target);
+        // 先按未清洗的固定安全限制原文精确识别，再做脱敏，避免用户名/密钥恰与文案子串重合时丢失引导。
         let join_guidance = (action == CloudSyncAction::Join)
-            .then(|| join_nonempty_library_guidance(&sanitized_error))
+            .then(|| join_nonempty_library_guidance(&error))
             .flatten();
         let mapped_error = join_guidance
             .map(crate::i18n::t)

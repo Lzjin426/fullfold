@@ -1191,7 +1191,8 @@ fn join_nonempty_library_error_maps_to_friendly_choice_without_masking_real_erro
     assert_eq!(join_nonempty_library_page(false), CloudSyncPage::Form);
 
     let messages = include_str!("../../src/app/cloud_sync_messages.rs");
-    assert!(messages.contains("join_nonempty_library_guidance(&sanitized_error)"));
+    assert!(messages.contains("join_nonempty_library_guidance(&error)"));
+    assert!(!messages.contains("join_nonempty_library_guidance(&sanitized_error)"));
     assert!(messages.contains("join_nonempty_library_page(join_context_ok)"));
     assert!(messages.contains("self.cloud_sync.merge_error = Some(message.clone());"));
     assert!(messages.contains("self.cloud_sync_request_local_summary(cx);"));
@@ -1286,8 +1287,16 @@ fn placeholder_example_fills_only_empty_fields_without_seed_or_library_writes() 
         .expect("常见服务填法")
         .1;
     assert!(presets.contains("ct(\"填入占位示例\")"));
+    assert!(presets.contains("if allow_fill {"));
+    assert!(onboarding.contains("self.cloud_presets_block(s, !reconnect, cx)"));
     assert!(crate::i18n::has_key("填入占位示例"));
     assert!(!crate::i18n::has_key("填入示例"));
+    for key in [
+        "下列常见服务点「使用示例」只填端点和区域；「填入占位示例」只补空白字段，不覆盖已填内容。请按实际服务修改。",
+        "下列常见服务点「使用示例」只填地址；「填入占位示例」只补空白字段，不覆盖已填内容。账号和应用密码请按实际服务修改。",
+    ] {
+        assert!(crate::i18n::has_key(key), "缺少词典：{key}");
+    }
 }
 
 #[test]

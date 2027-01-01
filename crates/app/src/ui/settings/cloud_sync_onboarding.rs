@@ -217,7 +217,12 @@ impl AppView {
         cx.notify();
     }
 
-    fn cloud_presets_block(&mut self, s: &SettingsStyle, cx: &mut Context<Self>) -> Div {
+    fn cloud_presets_block(
+        &mut self,
+        s: &SettingsStyle,
+        allow_fill: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let open = self.cloud_sync.presets_open;
         let provider = self.cloud_sync.provider;
         let id = "set:conn:cloud:presets";
@@ -263,40 +268,42 @@ impl AppView {
             .child(header);
         if open {
             let desc = if provider == CloudSyncProvider::S3 {
-                ct("只填入示例端点和区域。请按实际服务修改，前缀保持不变。")
+                ct("下列常见服务点「使用示例」只填端点和区域；「填入占位示例」只补空白字段，不覆盖已填内容。请按实际服务修改。")
             } else {
-                ct("只填入示例地址。账号和应用密码请以网盘设置为准，同步目录保持不变。")
+                ct("下列常见服务点「使用示例」只填地址；「填入占位示例」只补空白字段，不覆盖已填内容。账号和应用密码请按实际服务修改。")
             };
             let mut body = v_flex()
                 .w_full()
                 .gap(px(4.))
                 .pb(px(10.))
                 .child(cloud_note(s, desc));
-            let fill_id = "set:conn:cloud:fill-example";
-            let fill_enabled = !self.cloud_sync.test.pending
-                && !self.cloud_sync.run.pending
-                && !self.cloud_sync.inspect_pending;
-            body = body.child(
-                h_flex().w_full().justify_end().child(
-                    self.cloud_hover_button(
-                        s,
-                        fill_id,
-                        SettingsButtonKind::Ghost,
-                        ct("填入占位示例"),
-                        fill_enabled,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        if this.cloud_sync.test.pending
-                            || this.cloud_sync.run.pending
-                            || this.cloud_sync.inspect_pending
-                        {
-                            return;
-                        }
-                        this.cloud_fill_example(window, cx);
-                    })),
-                ),
-            );
+            if allow_fill {
+                let fill_id = "set:conn:cloud:fill-example";
+                let fill_enabled = !self.cloud_sync.test.pending
+                    && !self.cloud_sync.run.pending
+                    && !self.cloud_sync.inspect_pending;
+                body = body.child(
+                    h_flex().w_full().justify_end().child(
+                        self.cloud_hover_button(
+                            s,
+                            fill_id,
+                            SettingsButtonKind::Ghost,
+                            ct("填入占位示例"),
+                            fill_enabled,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            if this.cloud_sync.test.pending
+                                || this.cloud_sync.run.pending
+                                || this.cloud_sync.inspect_pending
+                            {
+                                return;
+                            }
+                            this.cloud_fill_example(window, cx);
+                        })),
+                    ),
+                );
+            }
             match provider {
                 CloudSyncProvider::WebDav => {
                     for (index, (name, url)) in WEBDAV_PRESETS.into_iter().enumerate() {
@@ -568,7 +575,7 @@ impl AppView {
             .child(header)
             .child(self.cloud_local_library_block(s))
             .child(fields)
-            .child(self.cloud_presets_block(s, cx));
+            .child(self.cloud_presets_block(s, !reconnect, cx));
         if reconnect_confirm {
             let cancel_id = "set:conn:cloud:reconnect-secure-cancel";
             let confirm_id = "set:conn:cloud:reconnect-secure-confirm";
