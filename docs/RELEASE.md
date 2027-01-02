@@ -25,7 +25,7 @@
 ## 2. 前置检查（本地）
 
 ```sh
-python3 scripts/check.py --full                     # 全量自检（含发布编排隔离演练、严格矩阵、扩展、wasm 门禁、成品自检）
+python3 scripts/check.py --full                     # 桌面与扩展全量自检（含发布编排隔离演练、严格矩阵、成品自检）
 python3 scripts/check.py --full --gui --allow-focus-steal   # 隔离桌面/VM 上运行必需真机矩阵（Windows 必需）
 python3 scripts/check.py --full --matrix-ci-safe    # 夜间 CI：矩阵按 CI-safe 跑，真机项显式 skip/partial
 python3 scripts/release_ci_gate.py --tag vx.y.z     # 发版前校验待打标签提交的完整 CI（只查询不触发任务）
@@ -38,6 +38,8 @@ python3 scripts/release_features.py                 # 发版特性白名单 + --
 python3 scripts/release_verify.py --self-test       # 成品校验规则自测
 python3 scripts/shared_mock.py --check              # 合成样本库仍合法、≤300 KB
 ```
+
+桌面发版沿用仓库中已验过的 `website/demo/` 静态产物。单独更新网页演示时，先运行 `python3 scripts/check.py --web-demo`，再用 `scripts/build_web_demo.sh` 生成演示并在浏览器验收。
 
 版本与文案同步：
 

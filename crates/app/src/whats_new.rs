@@ -117,6 +117,7 @@ pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 pub const RELEASES: &[Release] = &[
     Release {
         version: "0.1.12",
+        card: None,
         highlights: &[
             Highlight {
                 title: "多设备图库同步",

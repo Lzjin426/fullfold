@@ -11,10 +11,11 @@
              只跑轻检查。
   --full     发版前全量校验：轻检查 + 发布编排隔离演练（假 gh/ssh/scp/npx/pwsh，
              不联网）+ 统一发版前矩阵门禁（默认 --strict）+
-             `cargo test --no-fail-fast --workspace --locked` + wasm 编译门禁
+             `cargo test --no-fail-fast --workspace --locked`
              + 扩展测试/构建/真桥联调 + 本机已打好的 dist 成品自检（存在时）。
              夜间 CI 等无真机 GUI 的环境可加 `--matrix-ci-safe`：矩阵门禁按
              CI-safe 非严格运行（真机项显式 skip/partial 记录，不当作失败）。
+  --web-demo 网页演示更新前的独立 wasm 编译检查。
   --matrix   只运行统一发版前矩阵门禁（`tools/harness/matrix.py --all --ci-safe`）；
              真机 GUI 场景按平台能力显式 skipped，不假装通过。
   --tests    需求完成时按需验证：复用变更影响面，只对受影响 Rust crate 运行
@@ -52,6 +53,7 @@ Windows 上若 %TEMP% 含空格，脚本会自动为子进程挑一个无空格�
   python3 scripts/check.py --tests         # 需求完成：按改动运行受影响 Rust/扩展测试
   python3 scripts/check.py --premerge      # 合入前：本机完整 Rust 单测（隔离环境 + CLI 前置）
   python3 scripts/check.py --full
+  python3 scripts/check.py --web-demo
   python3 scripts/check.py --full --matrix-ci-safe   # 夜间 CI：严格真机项改显式 skip/partial
   python3 scripts/check.py --fast --skip-extension
   python3 scripts/check.py --install
@@ -168,25 +170,6 @@ def clean_temp_dir() -> Path | None:
         except OSError:
             continue
     return None
-
-
-def wasm_target_installed() -> bool:
-    """本机是否装了网页演示所需的 wasm 目标（找不到 rustup 时视为未安装）。"""
-    rustup = shutil.which("rustup")
-    if rustup is None:
-        return False
-    try:
-        result = subprocess.run(
-            [rustup, "target", "list", "--installed"],
-            capture_output=True,
-            text=True,
-            cwd=ROOT,
-        )
-    except OSError:
-        return False
-    if result.returncode != 0:
-        return False
-    return WASM_TARGET in result.stdout.split()
 
 
 # ---------------------------------------------------------------- 变更影响面
@@ -701,6 +684,16 @@ def run_checks(
     root: Path = ROOT,
     env: dict[str, str] | None = None,
 ) -> None:
+    if mode == "web-demo":
+        runner.run(
+            "网页版 wasm 编译检查",
+            [
+                "cargo", "check", "--target", WASM_TARGET, "--profile", "quick",
+                "--locked", "-p", "fullfold-web",
+            ],
+            required=True,
+        )
+        return
     if mode == "matrix":
         runner.run_matrix_gate(
             strict=bool(getattr(runner, "matrix_strict", False)),
@@ -741,21 +734,6 @@ def run_checks(
             perf_report=getattr(runner, "perf_report", None),
         )
         runner.run("Rust 全量测试", cargo_test_command("--workspace", "--locked"))
-        # 网页演示是发版资产：完整体检必须证明最新 main 仍能编出 wasm。
-        if wasm_target_installed():
-            runner.run(
-                "网页版 wasm 编译门禁",
-                [
-                    "cargo", "check", "--target", WASM_TARGET, "--profile", "quick",
-                    "--locked", "-p", "fullfold-web",
-                ],
-            )
-        else:
-            runner.info("网页版 wasm 编译门禁（跳过）")
-            print(
-                f"  本机未安装 {WASM_TARGET}。发版前请先执行："
-                f"rustup target add {WASM_TARGET}"
-            )
         runner.check_extension(mode="full")
         runner.check_artifacts()
     else:
@@ -1133,6 +1111,16 @@ def self_test() -> int:
         full_cmd = next(
             (cmd for cmd in full_preview.commands if cmd[:2] == ["cargo", "test"]), []
         )
+        web_preview = FullPreviewRunner()
+        run_checks(web_preview, "web-demo")
+        expect(
+            "网页演示编译独立于桌面发版检查",
+            all(WASM_TARGET not in cmd for cmd in full_preview.commands)
+            and web_preview.commands == [[
+                "cargo", "check", "--target", WASM_TARGET, "--profile", "quick",
+                "--locked", "-p", "fullfold-web",
+            ]],
+        )
         expect(
             "定向 / 合入前 / 全量 cargo test 均带 --no-fail-fast 且保留 --locked",
             targeted_cmd[:3] == ["cargo", "test", "--no-fail-fast"]
@@ -1252,9 +1240,10 @@ def self_test() -> int:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Fullfold 自检入口（--dev / 推送前 / --tests / --premerge / --full）")
+    parser = argparse.ArgumentParser(description="Fullfold 自检入口（--dev / 推送前 / --tests / --premerge / --full / --web-demo）")
     parser.add_argument("--dev", action="store_true", help="日常开发快检（几十秒）")
     parser.add_argument("--full", action="store_true", help="发版前全量校验（默认严格矩阵；夜间 CI 可加 --matrix-ci-safe）")
+    parser.add_argument("--web-demo", action="store_true", help="只检查网页演示的 wasm 编译")
     parser.add_argument("--matrix", action="store_true", help="只运行统一发版前矩阵门禁（--all --ci-safe）")
     parser.add_argument("--tests", action="store_true", help="需求完成：按改动范围运行受影响 Rust crate 单测与扩展测试（文档改动不编译）")
     parser.add_argument("--premerge", action="store_true", help="合入前：隔离环境下运行本机完整 Rust 单测（含 fullfold-cli 前置构建）")
@@ -1283,6 +1272,7 @@ def main(argv: list[str]) -> int:
         for name, flag in (
             ("dev", dev_mode),
             ("full", args.full),
+            ("web-demo", args.web_demo),
             ("matrix", args.matrix),
             ("tests", args.tests),
             ("premerge", args.premerge),
@@ -1293,7 +1283,7 @@ def main(argv: list[str]) -> int:
         parser.error(f"模式参数互斥：{' / '.join(selected)} 只能选一个")
     if args.matrix_ci_safe and not args.full:
         parser.error("--matrix-ci-safe 仅与 --full 搭配使用")
-    if args.base and selected and selected[0] in ("full", "matrix", "premerge"):
+    if args.base and selected and selected[0] not in ("dev", "tests"):
         parser.error("--base 仅用于 --dev / 默认推送前 / --tests 的变更影响面")
     mode = selected[0] if selected else "push"
 

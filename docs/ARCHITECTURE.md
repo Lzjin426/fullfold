@@ -106,5 +106,5 @@
 
 ## 5. 检查与文档路由
 
-- 三档检查入口 `scripts/check.py`：`--dev`（日常几十秒快检：轻检查 + 受影响 crate 快检）、默认（推送前：轻检查 + 变更影响面及反向依赖 `--all-targets`）、`--full`（发版前：`cargo test --workspace --locked` + wasm 门禁 + 扩展三步 + 本机 dist 成品自检）；`--fast` 为 `--dev` 兼容别名。
+- 三档检查入口 `scripts/check.py`：`--dev`（日常几十秒快检：轻检查 + 受影响 crate 快检）、默认（推送前：轻检查 + 变更影响面及反向依赖 `--all-targets`）、`--full`（发版前：`cargo test --workspace --locked` + 扩展三步 + 本机 dist 成品自检）；`--fast` 为 `--dev` 兼容别名。
 - 文档路由：格式真相源 [FORMAT.md](FORMAT.md)｜发版手册 [RELEASE.md](RELEASE.md)｜核心契约 [CORE-API.md](CORE-API.md)｜设计规范 [design/DESIGN_SYSTEM.md](design/DESIGN_SYSTEM.md)、[design/COMPONENTS.md](design/COMPONENTS.md)、[design/FOCUS_AND_SHORTCUTS.md](design/FOCUS_AND_SHORTCUTS.md)｜构建与门禁 [CONTRIBUTING.md](../CONTRIBUTING.md)｜性能 [PERFORMANCE-BENCH.md](PERFORMANCE-BENCH.md)。

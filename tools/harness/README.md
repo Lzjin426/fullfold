@@ -64,7 +64,7 @@ python tools/harness/fixtures.py --self-test
 
 - `.github/workflows/ci.yml`：
   - `push` / `pull_request` 只跑 `quick` job：安装 `python3-pil` 后执行 `python3 scripts/check.py --dev`（轻检查含 `matrix.py --self-test`；扩展变更时 `npm test`，覆盖真实样本导出测试）；
-  - `schedule`（夜间）/ 手动 `workflow_dispatch` 跑全量：`full-gates` 执行 `python3 scripts/check.py --full --matrix-ci-safe`（轻检查、CI-safe 矩阵、workspace 测试、wasm 门禁、扩展测试/构建/真桥联调；独立检查失败继续收集并汇总），另有 Linux/Windows/macOS 三端 Rust 矩阵（`cargo test --no-fail-fast` 在目标失败后继续并汇总，同时仍跑 `cargo check`）；Windows 严格真机矩阵不在夜间默认路径，只在 `workflow_dispatch` 的 `run_windows_strict_matrix=true` 时与 Full gates/三端同次运行（合入前可在目标分支手动 dispatch；发版可信证据要求该次运行最新 attempt 全部成功，兼容局部重试）。
+  - `schedule`（夜间）/ 手动 `workflow_dispatch` 跑全量：`full-gates` 执行 `python3 scripts/check.py --full --matrix-ci-safe`（轻检查、CI-safe 矩阵、workspace 测试、扩展测试/构建/真桥联调；独立检查失败继续收集并汇总），另有 Linux/Windows/macOS 三端 Rust 矩阵（`cargo test --no-fail-fast` 在目标失败后继续并汇总，同时仍跑 `cargo check`）；Windows 严格真机矩阵不在夜间默认路径，只在 `workflow_dispatch` 的 `run_windows_strict_matrix=true` 时与 Full gates/三端同次运行（合入前可在目标分支手动 dispatch；发版可信证据要求该次运行最新 attempt 全部成功，兼容局部重试）。
 - `.github/workflows/release.yml`（tag 推送 / 手动触发）：
   - `ci-evidence` 只读复用同仓库同 SHA 的 `ci.yml` 完整严格成功记录：同一次手动 `workflow_dispatch`（`run_windows_strict_matrix=true`）运行的最新 attempt 必须同时包含 Full gates + 三端 Rust + 严格 Windows 矩阵且全部成功；兼容局部重试，常规 nightly/非严格 dispatch（仅 strict 正常 skipped）/quick 稍后成功不作废已有完整成功但不能单独作证，外仓 fork PR 与无关 PR 不作证也不误拦；拒绝跨运行聚合、不同 SHA/仓库、quick-only、跳过/失败/运行中、旧成功掩盖新失败与 API 异常；同 SHA 主线临时进行中的 push 快检限时复查（`--wait-quick-seconds 600`），超时/失败/API 异常仍拒绝，手动入口保留复查；缺证据直接阻断并提示先补跑；
   - `hygiene` 保留发布专用校验：`release_online_verify.py --tag "$TAG" --check-repo-sync`（官网/README 未同步明确阻断）、卫生/分层/特性白名单/版本/许可/样本库与 `release_merge.py` / `release_publish.py` 等规则自测；独立校验全部汇总；

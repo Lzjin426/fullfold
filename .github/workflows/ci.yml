@@ -97,10 +97,8 @@ jobs:
             libvulkan-dev \
             libssl-dev
 
-      - name: Setup Rust toolchain and wasm target
-        run: |
-          rustc --version
-          rustup target add wasm32-unknown-unknown
+      - name: Setup Rust toolchain
+        run: rustc --version
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -116,7 +114,7 @@ jobs:
         run: npm ci --prefix extension
 
       # 覆盖全套轻检查、CI-safe 矩阵（真机 GUI 项显式 skip/partial，不计通过）、
-      # cargo test --no-fail-fast --workspace --locked、wasm 门禁与扩展测试/构建/真桥联调。
+      # cargo test --no-fail-fast --workspace --locked 与扩展测试/构建/真桥联调。
       # 独立检查全部执行并汇总，最终非零退出，避免首个失败掩盖其余问题。
       - name: Full checks (release self-tests + scripts/check.py --full --matrix-ci-safe)
         shell: bash
