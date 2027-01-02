@@ -36,7 +36,7 @@
   skills 更新脚本自测 / payload_limits / extension_version / version_assets --check
   / version_assets --self-test / licences --check / release_checklist --self-test
   / macos_release_gate --self-test / release_verify --self-test /
-  release_ci_gate --self-test / artifact_verify --self-test /
+  release_ci_gate --self-test / release_candidate --self-test / artifact_verify --self-test /
   release_online_verify --self-test / release_merge --self-test /
   release_publish --self-test / matrix --self-test。
 
@@ -525,6 +525,7 @@ class Runner:
             ("macOS 发版门禁自测", py + ["scripts/macos_release_gate.py", "--self-test"]),
             ("发版成品自检规则自测", py + ["scripts/release_verify.py", "--self-test"]),
             ("发版提交 CI 校验规则自测", py + ["scripts/release_ci_gate.py", "--self-test"]),
+            ("发布候选原包门禁自测", py + ["scripts/release_candidate.py", "--self-test"]),
             ("打包产物验真规则自测", py + ["scripts/artifact_verify.py", "--self-test"]),
             ("线上产物验真规则自测", py + ["scripts/release_online_verify.py", "--self-test"]),
             ("三端产物合并规则自测", py + ["scripts/release_merge.py", "--self-test"]),

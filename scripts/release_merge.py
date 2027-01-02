@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -168,6 +169,7 @@ def merge_sources(
     notes_file: Path,
     *,
     require_extension: bool = False,
+    expect_linux_sha256: str | None = None,
 ) -> dict:
     """校验并合并三端产物；失败时抛 MergeError 且不触碰已有 out_dir。"""
     normalized_tag = normalize_tag(tag)
@@ -200,6 +202,25 @@ def merge_sources(
         )
         validated[key] = mapping
         errors.extend(source_errors)
+
+    if expect_linux_sha256 is not None:
+        expected = expect_linux_sha256.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected):
+            errors.append(
+                f"--expect-linux-sha256 必须是 64 位 SHA-256，收到：{expect_linux_sha256!r}"
+            )
+        else:
+            linux_names = expected_names_for("linux", normalized_tag)
+            linux_path = validated.get("linux", {}).get(linux_names[0])
+            if linux_path is None:
+                errors.append("缺少 Linux 原包，无法核对候选 SHA-256")
+            else:
+                actual = release_verify.sha256_file(linux_path)
+                if actual != expected:
+                    errors.append(
+                        f"linux 原包 SHA-256 与候选 manifest 不一致（期望候选 {expected}，实际 {actual}）；"
+                        "拒绝合并非候选原包"
+                    )
 
     if errors:
         raise MergeError("\n".join(errors))
@@ -476,6 +497,38 @@ def self_test() -> int:
             ok = marker.is_file() and marker.read_text(encoding="utf-8") == "old-output"
         expect("合并失败不覆盖已有输出目录", ok)
 
+        # 12. 候选 Linux 原包 SHA 匹配放行；篡改/错 SHA 拒绝。
+        cand_root = tmp / "candidate-sha"
+        sources = base_sources(cand_root / "sources")
+        linux_name = f"Fullfold-{tag}-linux-x86_64.tar.gz"
+        linux_sha = release_verify.sha256_file(sources["linux"] / linux_name)
+        try:
+            merge_sources(
+                tag,
+                sources,
+                cand_root / "merged-ok",
+                _make_notes(cand_root, tag),
+                expect_linux_sha256=linux_sha,
+            )
+            ok = True
+        except MergeError:
+            ok = False
+        expect("候选 Linux 原包 SHA 匹配放行", ok)
+        mismatch_root = tmp / "candidate-sha-mismatch"
+        sources = base_sources(mismatch_root / "sources")
+        try:
+            merge_sources(
+                tag,
+                sources,
+                mismatch_root / "merged",
+                _make_notes(mismatch_root, tag),
+                expect_linux_sha256="0" * 64,
+            )
+            ok = False
+        except MergeError as exc:
+            ok = "候选 manifest 不一致" in str(exc)
+        expect("候选 Linux 原包 SHA 不匹配被拦截（拒绝重编/换包）", ok)
+
     failed = [name for name, ok in cases if not ok]
     for name, ok in cases:
         print(("✓ " if ok else "✗ ") + name)
@@ -501,6 +554,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--notes-file", help="GitHub Release 发版说明 Markdown 文件")
     parser.add_argument(
         "--require-extension", action="store_true", help="要求包含扩展离线 zip"
+    )
+    parser.add_argument(
+        "--expect-linux-sha256",
+        help="候选 manifest 记录的 Linux 原包 SHA-256；不一致时拒绝合并（防止重编/换包）",
     )
     args = parser.parse_args(argv)
 
@@ -530,6 +587,7 @@ def main(argv: list[str] | None = None) -> int:
             out_dir,
             Path(args.notes_file),
             require_extension=args.require_extension,
+            expect_linux_sha256=args.expect_linux_sha256,
         )
     except MergeError as exc:
         for line in str(exc).splitlines():

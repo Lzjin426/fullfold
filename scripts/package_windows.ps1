@@ -3,9 +3,11 @@
 构建并打包 Fullfold Windows x64 分发产物（一键安装向导 .exe + 绿色便携压缩包 .zip）。
 
 .EXAMPLE
-pwsh -File scripts/package_windows.ps1 -Tag v0.0.2 -Profile dist
-pwsh -File scripts/package_windows.ps1 -Tag v0.0.2 -Profile release -SkipBuild
+pwsh -File scripts/package_windows.ps1 -Tag vx.y.z -Profile dist -ExpectedCommit <40-char SHA>
+pwsh -File scripts/package_windows.ps1 -Tag vx.y.z -Profile release -ExpectedCommit <40-char SHA>
 pwsh -File scripts/package_windows.ps1 -Trial -Profile dist
+# 正式桌面发布禁止 -SkipBuild，且必须显式传 -ExpectedCommit（与候选完整 SHA 一致）；
+# -Trial 仍保留独立开发试用路径。
 #>
 param(
     [string]$Tag,
@@ -14,6 +16,7 @@ param(
     [switch]$SkipBuild,
     [string]$OutDir,
     [string]$Iscc,
+    [string]$ExpectedCommit,
     [switch]$Trial
 )
 
@@ -83,6 +86,32 @@ if (!$Tag) {
     $Tag = "v$cargoVersion"
 }
 $appVersion = $Tag -replace '^[vV]', ''
+if (!$Trial -and $appVersion -ne $cargoVersion) {
+    throw "Wrong release version: tag $Tag != Cargo.toml workspace version $cargoVersion"
+}
+if (!$Trial) {
+    if ($SkipBuild) {
+        throw 'Formal Windows release packaging cannot use -SkipBuild (cannot prove existing binaries come from the candidate commit); rebuild instead.'
+    }
+    if (!$ExpectedCommit) {
+        throw 'Formal Windows release packaging requires -ExpectedCommit <40-char candidate SHA>.'
+    }
+}
+if ($ExpectedCommit) {
+    if ($ExpectedCommit -notmatch '^[0-9a-f]{40}$') {
+        throw "Invalid -ExpectedCommit (want 40-char lowercase SHA): $ExpectedCommit"
+    }
+    $actualCommit = (& git -C $root rev-parse HEAD 2>$null)
+    if ($LASTEXITCODE -ne 0 -or !$actualCommit) { $actualCommit = '' } else { $actualCommit = $actualCommit.Trim() }
+    if ($actualCommit -ne $ExpectedCommit) {
+        throw "Wrong source commit: HEAD $actualCommit != expected $ExpectedCommit"
+    }
+    $dirtyTracked = @(& git -C $root status --porcelain --untracked-files=no 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify clean tracked workspace for release package build' }
+    if ($dirtyTracked.Count -gt 0) {
+        throw ("Dirty tracked workspace for release package build:`n" + ($dirtyTracked -join "`n"))
+    }
+}
 $packageName = 'Fullfold'
 $checksumsName = 'SHA256SUMS.txt'
 if ($Trial) {

@@ -3,12 +3,15 @@ set -euo pipefail
 
 # Package Fullfold desktop (.dmg on macOS) 或 Chromium MV3 extension (.zip)
 # 两个入口显式分离，必须二选一：
-#   ./scripts/package_release.sh v0.0.1 --only-app
-#   ./scripts/package_release.sh v0.0.1 --only-app --skip-build
-#   ./scripts/package_release.sh v0.0.1 --only-app --target x86_64-apple-darwin --profile release
-#   ./scripts/package_release.sh v0.0.1 --only-ext
-#   ./scripts/package_release.sh v0.0.1 --only-ext --skip-build
-#   （--profile 只接受 dist | release | dev，其他值直接报错）
+#   ./scripts/package_release.sh vx.y.z --only-app --expected-commit <40-char SHA>
+#   ./scripts/package_release.sh vx.y.z --only-app --expected-commit <40-char SHA> --target x86_64-apple-darwin --profile release
+#   ./scripts/package_release.sh vx.y.z --only-ext
+#   ./scripts/package_release.sh vx.y.z --only-ext --skip-build
+#   （--profile 只接受 dist | release | dev，其他值直接报错；tag 必须等于当前 Cargo.toml 版本）
+#
+# 正式桌面发布必须显式传 --expected-commit 证明构建源是候选完整 SHA，且禁止 --skip-build
+# 复用来历不明/旧提交的二进制；开发便携包走 scripts/build_app.sh，Trial 入口不受影响。
+# 扩展独立发布入口保留 --only-ext --skip-build（仅复用已通过 extension_version 校验的 dist）。
 #
 # 桌面端与扩展独立编号：--only-app 只打包桌面端，绝不构建/校验/打包扩展，也不要求
 # 扩展升号；--only-ext 只打正式扩展 zip，要求源码版本恰好是已发布基线的下一号
@@ -25,6 +28,7 @@ SKIP_BUILD=0
 ONLY_APP=0
 ONLY_EXT=0
 RUST_TARGET=""
+EXPECTED_COMMIT=""
 # dist: Cargo.toml 的面向分发瘦身档；--profile release 退回普通 release，dev 仅用于本地验证。
 BUILD_PROFILE="${FULLFOLD_BUILD_PROFILE:-dist}"
 
@@ -47,6 +51,10 @@ while [[ $# -gt 0 ]]; do
       shift
       RUST_TARGET="${1:-}"
       ;;
+    --expected-commit)
+      shift
+      EXPECTED_COMMIT="${1:-}"
+      ;;
     *)
       echo "Unknown option: $1" >&2
       exit 1
@@ -62,6 +70,42 @@ fi
 [[ "$TAG" == v* ]] || TAG="v${TAG}"
 SHORT_VER="${TAG#v}"
 
+# 同版核对：目标 tag 必须等于当前提交 Cargo.toml 的 workspace 版本，避免错版包。
+CARGO_VERSION="$(python3 - "$ROOT_DIR/Cargo.toml" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(r'^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"', text, re.MULTILINE | re.DOTALL)
+print(match.group(1) if match else "")
+PY
+)"
+if [[ -z "$CARGO_VERSION" ]]; then
+  echo "Cannot read workspace version from Cargo.toml" >&2
+  exit 1
+fi
+if [[ "$SHORT_VER" != "$CARGO_VERSION" ]]; then
+  echo "Wrong release version: tag ${TAG} != Cargo.toml workspace version ${CARGO_VERSION}" >&2
+  exit 1
+fi
+
+# 可选同提交核对：发布/编排显式传入候选完整 SHA 时，拒绝错提交或已跟踪改动构建。
+if [[ -n "$EXPECTED_COMMIT" ]]; then
+  if [[ ! "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Invalid --expected-commit (want 40-char lowercase SHA): ${EXPECTED_COMMIT}" >&2
+    exit 1
+  fi
+  ACTUAL_COMMIT="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || true)"
+  if [[ "$ACTUAL_COMMIT" != "$EXPECTED_COMMIT" ]]; then
+    echo "Wrong source commit: HEAD ${ACTUAL_COMMIT:-<unavailable>} != expected ${EXPECTED_COMMIT}" >&2
+    exit 1
+  fi
+  DIRTY_TRACKED="$(git -C "$ROOT_DIR" status --porcelain --untracked-files=no 2>/dev/null || true)"
+  if [[ -n "$DIRTY_TRACKED" ]]; then
+    echo "Dirty tracked workspace for release package build:" >&2
+    printf '%s\n' "$DIRTY_TRACKED" >&2
+    exit 1
+  fi
+fi
+
 if [[ "$ONLY_APP" -eq 1 && "$ONLY_EXT" -eq 1 ]]; then
   echo "Choose exactly one of --only-app or --only-ext" >&2
   exit 1
@@ -69,6 +113,16 @@ fi
 if [[ "$ONLY_APP" -eq 0 && "$ONLY_EXT" -eq 0 ]]; then
   echo "Choose an explicit entry: --only-app (desktop release) or --only-ext (extension release)" >&2
   exit 1
+fi
+if [[ "$ONLY_APP" -eq 1 ]]; then
+  if [[ "$SKIP_BUILD" -eq 1 ]]; then
+    echo "Formal desktop release packaging cannot use --skip-build (cannot prove existing binaries come from the candidate commit); rebuild instead or use scripts/build_app.sh for development." >&2
+    exit 1
+  fi
+  if [[ -z "$EXPECTED_COMMIT" ]]; then
+    echo "Formal desktop release packaging requires --expected-commit <40-char candidate SHA>." >&2
+    exit 1
+  fi
 fi
 
 if [[ -z "$BUILD_PROFILE" ]]; then

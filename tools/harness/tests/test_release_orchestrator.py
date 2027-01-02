@@ -23,6 +23,8 @@ from pathlib import Path
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parents[2]
 REAL_SCRIPTS = ROOT / "scripts"
+CANDIDATE_BUILD_JOB = "Linux candidate build (x86_64)"
+CANDIDATE_VERIFY_JOB = "Linux candidate clean cold start"
 
 
 def strip_ci_github_env(source=None):
@@ -58,11 +60,129 @@ CI_JOBS = [
     "Rust (macos-15-intel)",
     "Real GUI Matrix Gate (Windows, strict, manual)",
 ]
+CANDIDATE_BUILD_JOB = "Linux candidate build (x86_64)"
+CANDIDATE_VERIFY_JOB = "Linux candidate clean cold start"
+CANDIDATE_JOBS = [CANDIDATE_BUILD_JOB, CANDIDATE_VERIFY_JOB]
 EXT_JOB = "Browser Extension (Chromium MV3)"
 LINUX_JOB = "Linux (x86_64)"
+VERIFICATION_CHECKS = [
+    "package_sha256",
+    "extract_clean",
+    "cli_version",
+    "core_library",
+    "cold_start",
+    "window_visible",
+    "restart",
+]
+
+
+def candidate_manifest(state, run):
+    tag = state["tag"]
+    sha = run.get("head_sha") or state["sha"]
+    run_id = int(run["id"])
+    attempt = int(run.get("run_attempt", 1))
+    branch = run.get("head_branch") or "release-candidate"
+    repo = state.get("repo_full_name", "alice/fullfold")
+    linux_name = f"Fullfold-{tag}-linux-x86_64.tar.gz"
+    linux_dir = ARTIFACT_DIR / "release-linux" if ARTIFACT_DIR else None
+    data = b""
+    if linux_dir and (linux_dir / linux_name).is_file():
+        data = (linux_dir / linux_name).read_bytes()
+    if not data:
+        data = f"fixture-linux-{tag}\n".encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()
+    override = control().get("candidate_manifest_sha_override")
+    if override:
+        digest = override
+    verification = {
+        "schema": 1,
+        "passed": True,
+        "tag": tag,
+        "version": tag[1:],
+        "commit": sha,
+        "arch": "x86_64",
+        "platform": "linux",
+        "artifact_name": linux_name,
+        "package_sha256": digest,
+        "package_bytes": len(data),
+        "job": CANDIDATE_VERIFY_JOB,
+        "environment": {
+            "kind": "clean-linux-container",
+            "isolated_home": True,
+            "isolated_xdg": True,
+            "inherited_build_workspace": False,
+            "dev_edition": False,
+        },
+        "checks": {name: {"passed": True, "detail": "fixture clean container check"} for name in VERIFICATION_CHECKS},
+        "observed": {},
+        "started_at": "2026-01-01T00:00:00Z",
+        "completed_at": "2026-01-01T00:00:10Z",
+    }
+    return {
+        "schema": 1,
+        "repository": repo,
+        "workflow": ".github/workflows/ci.yml",
+        "workflow_ref": f"{repo}/.github/workflows/ci.yml@refs/heads/{branch}",
+        "run": {
+            "id": run_id,
+            "attempt": attempt,
+            "event": "workflow_dispatch",
+            "ref": f"refs/heads/{branch}",
+            "head_branch": branch,
+            "head_sha": sha,
+            "path": ".github/workflows/ci.yml",
+            "build_job": CANDIDATE_BUILD_JOB,
+            "verify_job": CANDIDATE_VERIFY_JOB,
+        },
+        "candidate": {
+            "commit": sha,
+            "tag": tag,
+            "version": tag[1:],
+            "arch": "x86_64",
+            "platform": "linux",
+        },
+        "linux": {
+            "artifact_name": linux_name,
+            "artifact_bytes": len(data),
+            "sha256": digest,
+            "checksums_file": "SHA256SUMS.txt",
+            "source_artifact": "release-candidate-linux",
+            "verification": verification,
+        },
+        "generated_at": "2026-01-01T00:00:10Z",
+    }
+
+
+def candidate_artifacts(state, run):
+    manifest = candidate_manifest(state, run)
+    manifest_size = len(json.dumps(manifest, ensure_ascii=False).encode("utf-8"))
+    linux_size = 0
+    if ARTIFACT_DIR:
+        linux_dir = ARTIFACT_DIR / "release-linux"
+        if linux_dir.is_dir():
+            linux_size = sum(p.stat().st_size for p in linux_dir.iterdir() if p.is_file())
+    missing = state.get("candidate_missing_artifact")
+    items = [
+        {
+            "id": int(run["id"]) * 10 + 1,
+            "name": "release-candidate-linux",
+            "expired": bool(state.get("candidate_artifact_expired", False)),
+            "size_in_bytes": linux_size,
+        },
+        {
+            "id": int(run["id"]) * 10 + 2,
+            "name": "release-candidate-manifest",
+            "expired": bool(state.get("candidate_manifest_expired", False)),
+            "size_in_bytes": manifest_size,
+        },
+    ]
+    return [item for item in items if item["name"] != missing]
 
 
 def log(argv, **extra):
+    # 候选 manifest 的内部只读下载不计入发布 artifact 取件日志（既有断言只统计 release-linux/extension）。
+    if len(argv) >= 2 and argv[:2] == ["run", "download"] and "release-candidate-manifest" in argv:
+        return
     entry = {"ts": time.time(), "argv": argv}
     entry.update(extra)
     with LOG.open("a", encoding="utf-8") as handle:
@@ -311,7 +431,7 @@ def create_ci_run(state, ref):
     run_id = int(state["next_run_id"])
     state["next_run_id"] = run_id + 1
     now = time.time()
-    jobs = [{"name": name, "status": "queued", "conclusion": None} for name in CI_JOBS]
+    jobs = [{"name": name, "status": "queued", "conclusion": None} for name in CI_JOBS + CANDIDATE_JOBS]
     run = {
         "id": run_id,
         "head_sha": state["sha"],
@@ -432,7 +552,39 @@ def handle_api(state, endpoint):
         jobs = state.get("jobs_by_attempt", {}).get(f"{run_id}:{attempt}")
         if jobs is None:
             jobs = state.get("jobs_by_run", {}).get(run_id, [])
+        run_match = next(
+            (item for item in state.get("ci_runs", []) if str(item.get("id")) == str(run_id)),
+            None,
+        )
+        if (
+            run_match is not None
+            and run_match.get("event") == "workflow_dispatch"
+            and run_match.get("path") == ".github/workflows/ci.yml"
+        ):
+            present = {job.get("name") for job in jobs if isinstance(job, dict)}
+            for job_name in CANDIDATE_JOBS:
+                if job_name in present:
+                    continue
+                if run_match.get("status") == "completed":
+                    conclusion = "success" if run_match.get("conclusion") == "success" else "failure"
+                    jobs = [*jobs, {"name": job_name, "status": "completed", "conclusion": conclusion}]
+                else:
+                    jobs = [*jobs, {"name": job_name, "status": "queued", "conclusion": None}]
         print(json.dumps({"total_count": len(jobs), "jobs": jobs}, ensure_ascii=False))
+        return 0
+    match = re.search(r"/actions/runs/(\d+)/artifacts", endpoint)
+    if match:
+        ctrl = control()
+        run_id = int(match.group(1))
+        state = refresh(state)
+        run = next((item for item in state.get("ci_runs", []) if item.get("id") == run_id), None)
+        if run is None:
+            print("run not found", file=sys.stderr)
+            return 1
+        if ctrl.get("fail_candidate_artifacts_api"):
+            print("simulated artifacts api failure", file=sys.stderr)
+            return 1
+        print(json.dumps({"artifacts": candidate_artifacts(state, run)}, ensure_ascii=False))
         return 0
     match = re.search(r"/actions/runs/(\d+)/jobs", endpoint)
     if match:
@@ -552,10 +704,19 @@ def main():
             print("release not found", file=sys.stderr)
             return 1
         if "--json" in argv and "assets" in argv[argv.index("--json") + 1]:
+            digests = release.get("digests", {})
             payload = {
                 "isDraft": bool(release.get("isDraft")),
                 "assets": [
-                    {"name": name, "size": size}
+                    {
+                        "name": name,
+                        "size": size,
+                        **(
+                            {"digest": f"sha256:{digests[name]}"}
+                            if name in digests
+                            else {}
+                        ),
+                    }
                     for name, size in sorted(release.get("assets", {}).items())
                 ],
             }
@@ -585,12 +746,14 @@ def main():
             files.append(token)
         cwd = Path(os.getcwd())
         assets = {}
+        digests = {}
         for name in files:
             path = cwd / name
             if not path.is_file():
                 print(f"missing asset: {name}", file=sys.stderr)
                 return 1
             assets[path.name] = path.stat().st_size
+            digests[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
         sums_path = cwd / "SHA256SUMS.txt"
         if not sums_path.is_file():
             print("missing SHA256SUMS.txt", file=sys.stderr)
@@ -598,6 +761,7 @@ def main():
         state.setdefault("releases", {})[tag] = {
             "isDraft": True,
             "assets": assets,
+            "digests": digests,
             "sums_b64": base64.b64encode(sums_path.read_bytes()).decode("ascii"),
         }
         save(state)
@@ -619,14 +783,17 @@ def main():
             files.append(token)
         cwd = Path(os.getcwd())
         assets = {}
+        digests = {}
         for name in files:
             path = cwd / name
             if not path.is_file():
                 print(f"missing asset: {name}", file=sys.stderr)
                 return 1
             assets[path.name] = path.stat().st_size
+            digests[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
         sums_path = cwd / "SHA256SUMS.txt"
         release["assets"] = assets
+        release["digests"] = digests
         release["sums_b64"] = base64.b64encode(sums_path.read_bytes()).decode("ascii")
         save(state)
         print(f"uploaded to {tag}")
@@ -703,6 +870,35 @@ def main():
             print("simulated run download failure", file=sys.stderr)
             return 1
         state = refresh(state)
+        if artifact.startswith("release-candidate-"):
+            run = next(
+                (item for item in state.get("ci_runs", []) if item.get("id") == run_id),
+                None,
+            )
+            if not run or run.get("head_sha") != state["sha"] or run.get("status") != "completed" or run.get("conclusion") != "success":
+                print("candidate run not completed success / wrong sha", file=sys.stderr)
+                return 1
+            target_dir.mkdir(parents=True, exist_ok=True)
+            if artifact == "release-candidate-manifest":
+                manifest = candidate_manifest(state, run)
+                (target_dir / "candidate-manifest.json").write_text(
+                    json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                return 0
+            if artifact == "release-candidate-linux":
+                if not ARTIFACT_DIR:
+                    print("artifact dir not configured", file=sys.stderr)
+                    return 1
+                source = ARTIFACT_DIR / "release-linux"
+                if not source.is_dir():
+                    print("candidate linux artifact missing", file=sys.stderr)
+                    return 1
+                for item in source.iterdir():
+                    if item.is_file():
+                        shutil.copy2(item, target_dir / item.name)
+                return 0
+            print("unknown candidate artifact", file=sys.stderr)
+            return 1
         run = next(
             (item for item in state.get("release_runs", []) if item.get("id") == run_id),
             None,
@@ -1032,6 +1228,11 @@ if "--target" in args:
     index = args.index("--target")
     if index + 1 < len(args):
         target = args[index + 1]
+expected_commit = ""
+if "--expected-commit" in args:
+    index = args.index("--expected-commit")
+    if index + 1 < len(args):
+        expected_commit = args[index + 1]
 if "--only-app" not in args or "--profile" not in args or target not in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
     print(f"bad package_release args: {sys.argv[1:]}", file=sys.stderr)
     sys.exit(2)
@@ -1043,7 +1244,7 @@ if CONTROL and CONTROL.is_file():
     except Exception:
         pass
 arch = "arm64" if target.startswith("aarch64") else "x86_64"
-log({"event": "mac_build_start", "tag": tag, "target": target})
+log({"event": "mac_build_start", "tag": tag, "target": target, "expected_commit": expected_commit})
 barrier_root = os.environ.get("FAKE_PARALLEL_BARRIER_DIR")
 if barrier_root:
     barrier = Path(barrier_root)
@@ -1074,7 +1275,7 @@ for path in sorted(out.glob("*.dmg")):
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     lines.append(f"{digest}  {path.name}")
 (out / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-log({"event": "mac_build_end", "tag": tag, "target": target})
+log({"event": "mac_build_end", "tag": tag, "target": target, "expected_commit": expected_commit})
 print(f"macOS fixture package generated: {out / name}")
 '''
 
@@ -1540,6 +1741,7 @@ class Simulation:
             "release_merge.py",
             "release_ci_gate.py",
             "release_publish.py",
+            "release_candidate.py",
         ):
             shutil.copy2(REAL_SCRIPTS / name, scripts / name)
         shutil.copy2(
@@ -1659,6 +1861,8 @@ class Simulation:
                 {"name": "Rust (windows-2022)", "status": "completed", "conclusion": "success"},
                 {"name": "Rust (macos-15-intel)", "status": "completed", "conclusion": "success"},
                 {"name": "Real GUI Matrix Gate (Windows, strict, manual)", "status": "completed", "conclusion": "success"},
+                {"name": CANDIDATE_BUILD_JOB, "status": "completed", "conclusion": "success"},
+                {"name": CANDIDATE_VERIFY_JOB, "status": "completed", "conclusion": "success"},
             ]
 
         self.update_gh_state(mutator)
@@ -4097,6 +4301,73 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         )
         self.assertFalse(any(e.get("event") == "npx" for e in new_log))
 
+    # ------------------------------------------------------------ 候选原包门禁
+
+    def test_candidate_expired_or_missing_blocks_before_tag_and_release(self):
+        for label, flag in (
+            ("expired", {"candidate_artifact_expired": True}),
+            ("missing", {"candidate_missing_artifact": "release-candidate-linux"}),
+        ):
+            with self.subTest(case=label):
+                sim = self.make_sim()
+                sim.update_gh_state(lambda state, flag=flag: state.update(flag))
+                proc = sim.run(sim.args(execute=True))
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                expected = "过期" if label == "expired" else "缺包"
+                self.assertIn(expected, proc.stderr)
+                self.assertIsNone(sim.git_log_or_ref(f"refs/tags/{sim.tag}"))
+                self.assertFalse(
+                    any(
+                        e.get("argv", [])[:3] == ["workflow", "run", "release.yml"]
+                        for e in sim.log_entries()
+                    )
+                )
+                state = sim.read_state()
+                self.assertFalse(state["candidate"]["verified"])
+                self.assertEqual(state["status"], "failed")
+
+    def test_candidate_linux_sha_mismatch_blocks_cloud_artifact_without_merge_or_release(self):
+        sim = self.make_sim()
+        sim.set_control(candidate_manifest_sha_override="0" * 64)
+        proc = sim.run(sim.args(execute=True))
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("发布 Linux 原包 SHA-256", proc.stderr)
+        self.assertFalse((sim.repo / "dist" / sim.tag).exists())
+        self.assertFalse(sim.read_state()["merge"]["done"])
+        self.assertFalse(
+            any(e.get("argv", [])[:2] == ["release", "create"] for e in sim.log_entries())
+        )
+
+    def test_candidate_trigger_binds_tag_and_package_builds_bind_same_commit(self):
+        sim = self.make_sim(extension=True)
+        proc = sim.run(sim.args(execute=True))
+        self.assertEqual(proc.returncode, 0, proc.stdout + "\n---\n" + proc.stderr)
+        log = sim.log_entries()
+        ci_triggers = [
+            e for e in log if e.get("argv", [])[:3] == ["workflow", "run", "ci.yml"]
+        ]
+        self.assertEqual(len(ci_triggers), 1)
+        self.assertIn(f"candidate_tag={sim.tag}", ci_triggers[0]["argv"])
+        self.assertIn("run_windows_strict_matrix=true", ci_triggers[0]["argv"])
+        mac_entries = [e for e in log if e.get("event") in ("mac_build_start", "mac_build_end")]
+        self.assertTrue(mac_entries)
+        for entry in mac_entries:
+            self.assertEqual(entry.get("expected_commit"), sim.target_sha)
+        pwsh_entries = [e for e in log if e.get("event") == "pwsh"]
+        self.assertTrue(
+            any(
+                "-ExpectedCommit" in e.get("argv", [])
+                and sim.target_sha in e.get("argv", [])
+                for e in pwsh_entries
+            )
+        )
+        state = sim.read_state()
+        self.assertTrue(state["candidate"]["verified"])
+        self.assertEqual(state["candidate"]["run_id"], state["ci"]["trigger_run_id"])
+        self.assertEqual(state["candidate"]["linux_sha256"], state["builds"]["linux"]["files"].get(
+            f"Fullfold-{sim.tag}-linux-x86_64.tar.gz"
+        ))
+
     # ------------------------------------------------------------ 真实 CLI 参数兼容
 
     def test_real_cli_parameter_compatibility(self):
@@ -4125,6 +4396,13 @@ class ReleaseOrchestratorTests(unittest.TestCase):
                 "--out",
                 "--notes-file",
                 "--require-extension",
+                "--expect-linux-sha256",
+            ),
+            "release_candidate.py": (
+                "gate",
+                "resolve-tag",
+                "verify-package",
+                "write-manifest",
             ),
             "release_publish.py": (
                 "--tag",
@@ -4161,10 +4439,10 @@ class ReleaseOrchestratorTests(unittest.TestCase):
                 self.assertIn(flag, proc.stdout, f"{script_name} 缺少 CLI 参数 {flag}")
 
         package_release = (REAL_SCRIPTS / "package_release.sh").read_text(encoding="utf-8")
-        for flag in ("--only-app", "--profile", "--target", "--skip-build"):
+        for flag in ("--only-app", "--profile", "--target", "--skip-build", "--expected-commit"):
             self.assertIn(flag, package_release)
         package_windows = (REAL_SCRIPTS / "package_windows.ps1").read_text(encoding="utf-8")
-        for flag in ("$Tag", "$Profile", "$SkipBuild"):
+        for flag in ("$Tag", "$Profile", "$SkipBuild", "$ExpectedCommit"):
             self.assertIn(flag, package_windows)
         installer_test = (REAL_SCRIPTS / "test_windows_installer.ps1").read_text(encoding="utf-8")
         for flag in ("$Installer", "$SkipGuiLaunch"):
@@ -4172,6 +4450,7 @@ class ReleaseOrchestratorTests(unittest.TestCase):
 
         for script_name in (
             "release_ci_gate.py",
+            "release_candidate.py",
             "release_merge.py",
             "release_publish.py",
             "release_verify.py",

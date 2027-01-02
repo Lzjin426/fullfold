@@ -18,6 +18,10 @@ on:
         description: 'Run the strict Windows real-GUI matrix in this manual run (needed together with Full gates + three Rust jobs for release evidence)'
         type: boolean
         default: false
+      candidate_tag:
+        description: 'Explicit target release tag for the Linux candidate build (must match Cargo.toml at this commit; required to build candidate dist, empty skips candidate jobs)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -72,6 +76,42 @@ jobs:
 
       - name: Quick dev checks (equivalent to scripts/check.py --dev)
         run: python3 scripts/check.py --dev
+
+  linux-compile:
+    # 稳定 job 名（GitHub 必过状态检查）：日常 PR/push 的真实 Linux 编译快检。
+    # 不设路径过滤、不按 diff 跳过、不做软跳过；与 quick 快速分档并存，不跑完整测试矩阵。
+    name: Linux compile check
+    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux compile-check dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libssl-dev
+
+      - name: Setup Rust toolchain
+        run: rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Real Linux compile check (workspace, all targets, quick profile)
+        run: cargo check --profile quick --locked --workspace --all-targets
 
   full-gates:
     name: Full gates (check.py --full, CI-safe matrix)
@@ -140,6 +180,183 @@ jobs:
             exit 1
           fi
           echo "✓ Full gates 全部通过"
+
+  linux-candidate-build:
+    # 候选阶段唯一一次 Linux 正式包构建：仅在显式传入 candidate_tag 的手动候选运行执行；
+    # 与 Full gates / 三端 Rust / 严格 Windows 矩阵作为同一次运行的独立并行 job（无 needs）。
+    name: Linux candidate build (x86_64)
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.candidate_tag != '' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
+      artifact_sha256: ${{ steps.package.outputs.artifact_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GPUI Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libssl-dev
+
+      - name: Setup Rust toolchain
+        run: rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Resolve candidate tag / version / full commit
+        id: resolve
+        env:
+          INPUT_CANDIDATE_TAG: ${{ github.event.inputs.candidate_tag }}
+        run: |
+          set -euo pipefail
+          eval "$(python3 scripts/release_candidate.py resolve-tag --tag "${INPUT_CANDIDATE_TAG}" --commit HEAD --format env)"
+          test -n "${TAG}" && test -n "${VERSION}" && test -n "${COMMIT}"
+          echo "Resolved candidate: tag=${TAG} version=${VERSION} commit=${COMMIT}"
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "commit=${COMMIT}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and package Linux candidate tar.gz (once)
+        id: package
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          COMMIT: ${{ steps.resolve.outputs.commit }}
+          FULLFOLD_DEV_EDITION: "0"
+          FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
+          CANDIDATE_OUT_DIR: ${{ runner.temp }}/release-candidate-linux
+        run: |
+          set -euo pipefail
+          bash scripts/package_linux_release.sh "${TAG}" "${CANDIDATE_OUT_DIR}"
+          ARTIFACT="Fullfold-${TAG}-linux-x86_64.tar.gz"
+          SHA="$(sha256sum "${CANDIDATE_OUT_DIR}/${ARTIFACT}" | awk '{print $1}')"
+          {
+            echo "artifact_name=${ARTIFACT}"
+            echo "artifact_sha256=${SHA}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Candidate Linux package: ${ARTIFACT} sha256=${SHA} commit=${COMMIT}"
+
+      - name: Verify Linux candidate artifact manifest (existing check)
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          CANDIDATE_OUT_DIR: ${{ runner.temp }}/release-candidate-linux
+        run: python3 scripts/release_verify.py --tag "$TAG" --dist "$CANDIDATE_OUT_DIR" --partial --profile dist
+
+      - name: Verify Linux candidate artifact has no build-machine absolute paths
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          CANDIDATE_OUT_DIR: ${{ runner.temp }}/release-candidate-linux
+        run: python3 scripts/scan_build_paths.py --github-roots "$CANDIDATE_OUT_DIR/Fullfold-${TAG}-linux-x86_64.tar.gz"
+
+      - name: Upload candidate Linux package (original bytes only)
+        if: ${{ success() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate-linux
+          path: |
+            ${{ runner.temp }}/release-candidate-linux/Fullfold-*-linux-x86_64.tar.gz
+            ${{ runner.temp }}/release-candidate-linux/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Upload candidate verification tool
+        if: ${{ success() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate-tools
+          path: |
+            scripts/release_candidate.py
+            scripts/release_ci_gate.py
+            scripts/release_verify.py
+          if-no-files-found: error
+
+  linux-candidate-verify:
+    # 独立全新容器 job：不 checkout 源码、不安装 Rust/Node/构建工具，只验原包 SHA 后解包冷启动并重启。
+    name: Linux candidate clean cold start
+    needs: [linux-candidate-build]
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.candidate_tag != '' }}
+    runs-on: ubuntu-22.04
+    container: ubuntu:22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Install clean runtime dependencies only (no build toolchain)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates python3 xvfb xdotool xauth \
+            fontconfig fonts-dejavu-core fonts-liberation x11-apps x11-utils \
+            libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libfreetype6 \
+            libwayland-client0 libwayland-egl1 \
+            libx11-6 libx11-xcb1 libxcb1 libxcb-xkb1 libxcb-render0 libxcb-shm0 libxcb-randr0 libxcb-xfixes0 \
+            libvulkan1 libssl3 libxcursor1 libxi6 libxrandr2 libxfixes3 libxcomposite1 libxdamage1 \
+            libgl1 libegl1 libgl1-mesa-dri mesa-vulkan-drivers libasound2 libdrm2 libgbm1 \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-xinput0 libxcb-cursor0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-candidate-tools
+          path: ${{ runner.temp }}/candidate-tools
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-candidate-linux
+          path: ${{ runner.temp }}/candidate-package
+
+      - name: Verify original package SHA then isolated cold start / window / restart
+        shell: bash
+        env:
+          TAG: ${{ needs.linux-candidate-build.outputs.tag }}
+          VERSION: ${{ needs.linux-candidate-build.outputs.version }}
+          COMMIT: ${{ needs.linux-candidate-build.outputs.commit }}
+          ARTIFACT_NAME: ${{ needs.linux-candidate-build.outputs.artifact_name }}
+          EXPECTED_SHA256: ${{ needs.linux-candidate-build.outputs.artifact_sha256 }}
+        run: |
+          set -euo pipefail
+          WORK="${RUNNER_TEMP}/candidate-verify"
+          mkdir -p "$WORK"
+          # upload-artifact 多路径以公共根 scripts 打包，下载后文件位于 candidate-tools 根目录。
+          TOOL="${RUNNER_TEMP}/candidate-tools/release_candidate.py"
+          test -f "$TOOL"
+          test -f "${RUNNER_TEMP}/candidate-tools/release_ci_gate.py"
+          test -f "${RUNNER_TEMP}/candidate-tools/release_verify.py"
+          python3 "$TOOL" verify-package \
+            --tag "$TAG" --version "$VERSION" --commit "$COMMIT" --arch x86_64 \
+            --package-dir "${RUNNER_TEMP}/candidate-package" --artifact-name "$ARTIFACT_NAME" \
+            --expected-sha256 "$EXPECTED_SHA256" --out "$WORK/verification.json"
+          python3 "$TOOL" write-manifest \
+            --tag "$TAG" --version "$VERSION" --commit "$COMMIT" --arch x86_64 \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" \
+            --head-branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
+            --workflow ".github/workflows/ci.yml" --workflow-ref "$GITHUB_WORKFLOW_REF" \
+            --package-dir "${RUNNER_TEMP}/candidate-package" --artifact-name "$ARTIFACT_NAME" \
+            --verification "$WORK/verification.json" --out "$WORK/candidate-manifest.json"
+
+      - name: Upload candidate manifest
+        if: ${{ success() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate-manifest
+          path: ${{ runner.temp }}/candidate-verify/candidate-manifest.json
+          if-no-files-found: error
 
   rust:
     name: Rust (${{ matrix.os }})
