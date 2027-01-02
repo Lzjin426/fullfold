@@ -5,6 +5,9 @@
 //! - 当前版本按用户可感知的亮点写 3～6 条极简文案，历史版本保留完整记录。跨多版本升级时，侧栏只展示最新一版；
 //! - 触发判定是纯函数，便于覆盖全新安装、升级、重启、降级、非法版本串等边界。
 
+mod trigger;
+pub use trigger::{Trigger, decide, parse_version};
+
 /// 更新大类（固定顺序：新增、改进、修复、移除；无内容的分类不展示）。
 /// 判定口径见 `docs/RELEASE-NOTES.md`：用户以前做不了→新增；以前能做、现在更顺手→改进；
 /// 以前是坏的、现在修好了→修复；真删了能力或入口→移除。
@@ -112,6 +115,36 @@ const CARD_0_1_3: &[&str] = &[
 pub const RELEASES_URL: &str = "https://github.com/Lzjin426/fullfold/releases";
 /// 内置版本亮点；发版前必须为 `Cargo.toml` 的当前版本补一条，`scripts/release_checklist.py` 与 `sh scripts/check.sh` 会自动核对。
 pub const RELEASES: &[Release] = &[
+    Release {
+        version: "0.1.12",
+        highlights: &[
+            Highlight {
+                title: "多设备图库同步",
+                detail: "连接 WebDAV 或 S3 后，可按名称选择云端图库。",
+                kind: Some(ChangeKind::New),
+            },
+            Highlight {
+                title: "阅读器导出 PDF",
+                detail: "macOS 和 Windows 支持 A4 排版导出。",
+                kind: Some(ChangeKind::New),
+            },
+            Highlight {
+                title: "双语阅读",
+                detail: "翻译保留段落结构和正文配图。",
+                kind: Some(ChangeKind::Improved),
+            },
+            Highlight {
+                title: "浏览器剪藏",
+                detail: "改进即刻、Telegram 和 Substack 的剪藏效果。",
+                kind: Some(ChangeKind::Improved),
+            },
+            Highlight {
+                title: "其他",
+                detail: "改进更新弹窗、头像清晰度和图片来源识别。",
+                kind: Some(ChangeKind::Improved),
+            },
+        ],
+    },
     Release { version: "0.1.11", card: None, highlights: &[Highlight { title: "原图收集", detail: "Unsplash 与 Pinterest 页内收图，只收当前作品原图。", kind: Some(ChangeKind::New) }, Highlight { title: "X 长文与评论", detail: "长文完整保留正文配图，评论区回复可一键剪藏。", kind: Some(ChangeKind::New) }, Highlight { title: "X 引用与小红书头像", detail: "推文卡片引用头像与小红书画廊作者头像正确显示。", kind: Some(ChangeKind::Fixed) }, Highlight { title: "双向版本提醒", detail: "桌面端与浏览器插件互相提示更新，状态更清楚。", kind: Some(ChangeKind::New) }, Highlight { title: "图片预览工具栏", detail: "预览图片可切换缩放模式，工具栏操作更顺手。", kind: Some(ChangeKind::Improved) }, Highlight { title: "其他", detail: "离线补存只重试失败图片，修复 X 评论区按钮排版与窄栏显示。", kind: Some(ChangeKind::Fixed) },] },
     Release { version: "0.1.10", card: None, highlights: &[Highlight { title: "AI 对话剪藏", detail: "九个 AI 站点剪藏并保留图片，对话可续存，阅读器清晰呈现。", kind: Some(ChangeKind::New) }, Highlight { title: "外部仓库新入口", detail: "固定入口配品牌图标，Logseq 文件版与思源自动列库。", kind: Some(ChangeKind::New) }, Highlight { title: "剪藏独立阅读窗", detail: "剪藏可拖出独立窗，置顶、标注与主题同步，窄窗收纳。", kind: Some(ChangeKind::New) }, Highlight { title: "阅读与卡片优化", detail: "文章封面更清晰，多图长图可展开滚动阅读。", kind: Some(ChangeKind::Improved) }, Highlight { title: "导入导出更清晰", detail: "导入素材与导出整库拆为独立弹窗，入口更好找。", kind: Some(ChangeKind::Improved) }, Highlight { title: "其他", detail: "修复内嵌视频菜单遮挡、X 提取提示与更新检查等问题。", kind: Some(ChangeKind::Fixed) },] },
     Release { version: "0.1.9", card: None, highlights: &[Highlight { title: "全文双语翻译与划词轻译", detail: "阅读器并排对照全文翻译，选中词句即可轻译。", kind: Some(ChangeKind::New) }, Highlight { title: "页内一键剪藏", detail: "在 X、Unsplash 与小红书直接剪藏，更多站点提取更完整。", kind: Some(ChangeKind::New) }, Highlight { title: "批量导入与整库导出", detail: "文件夹导入保留多层目录，支持 Eagle 迁移与无锁定导出。", kind: Some(ChangeKind::New) }, Highlight { title: "快捷跳转与图标", detail: "按 ⌘J 用拼音直达文件夹和标签，可给文件夹与标签设图标。", kind: Some(ChangeKind::New) }, Highlight { title: "离线视频管理", detail: "可逐条查看与管理离线视频并释放空间，iCloud 日期筛选更顺手。", kind: Some(ChangeKind::New) }, Highlight { title: "其他", detail: "修复灯箱方向键切图、侧栏长图跳动与网页快照顶部留白等问题。", kind: Some(ChangeKind::Fixed) },] },
@@ -726,73 +759,6 @@ pub fn is_fresh_install(recent_is_empty: bool, last: Option<&str>) -> bool {
 /// 渐隐必须消失，不能永久盖住最后一条说明。
 pub fn fade_visible(max_offset_y: f32, offset_y: f32) -> bool {
     max_offset_y > 2.0 && -offset_y < max_offset_y - 2.0
-}
-
-/// 解析 `x.y.z` 形式的版本号；非法字符串返回 `None`。
-pub fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
-    let text = text.trim().trim_start_matches('v');
-    let mut parts = text.split('.');
-    let major = parts.next()?.parse::<u32>().ok()?;
-    let minor = parts.next()?.parse::<u32>().ok()?;
-    let patch = parts.next()?.parse::<u32>().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((major, minor, patch))
-}
-
-/// 本次启动对更新卡片的处理决定。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Trigger {
-    /// 是否在侧栏底部展示更新卡片。
-    pub show: bool,
-    /// 是否静默把当前版本记为已读（不展示）。
-    pub record: bool,
-}
-
-/// 纯触发判定。
-///
-/// - `fresh_install`：全新安装（无历史库）或新手引导正在显示；
-/// - `onboarding`：首次建库引导页可见；
-/// - `perf_mode`：性能基准模式，绝不弹卡片、也不写已读。
-pub fn decide(
-    last_seen: Option<&str>,
-    current: &str,
-    fresh_install: bool,
-    onboarding: bool,
-    perf_mode: bool,
-) -> Trigger {
-    if perf_mode {
-        return Trigger {
-            show: false,
-            record: false,
-        };
-    }
-    // 全新安装 / 引导页：静默记录，绝不和新手引导撞车。
-    if fresh_install || onboarding {
-        return Trigger {
-            show: false,
-            record: true,
-        };
-    }
-    let Some(current_parsed) = parse_version(current) else {
-        // 当前版本号都读不出来时不冒险打扰用户。
-        return Trigger {
-            show: false,
-            record: false,
-        };
-    };
-    match last_seen.and_then(parse_version) {
-        Some(seen) if seen >= current_parsed => Trigger {
-            show: false,
-            record: false,
-        },
-        // 老用户首次引入字段（None）或确实升级：展示一次并立即记已读。
-        _ => Trigger {
-            show: true,
-            record: true,
-        },
-    }
 }
 
 #[cfg(test)]

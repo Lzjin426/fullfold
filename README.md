@@ -178,13 +178,12 @@ The server code, schema, and tests are open source in [`services/telemetry-worke
 
 ## Recent updates
 
-- **0.1.11** (Dec 30, 2026)
-  - **Original image collection.** Collect images directly on Unsplash and Pinterest pages, keeping only the original image from the current work.
-  - **X long posts & replies.** Clip full X long posts with inline images, and save comment replies with one click.
-  - **X quotes & Xiaohongshu avatars.** Author avatars in X quoted cards and Xiaohongshu galleries now display correctly.
-  - **Two-way version notices.** Desktop and browser extension now remind each other about updates with clearer status.
-  - **Image preview toolbar.** Switch zoom modes while previewing images, with an easier-to-use toolbar.
-  - **Other.** Offline saving now retries only failed images, with fixes for X comment button layout and narrow-width display.
+- **0.1.12** (Jan 2, 2027)
+  - **Library sync.** Connect to WebDAV or S3 and pick a cloud library by name.
+  - **PDF export.** Export clips as A4 PDFs on macOS and Windows.
+  - **Bilingual reading.** Translations preserve paragraph structure and inline images.
+  - **Browser clipping.** Improved clipping on Jike, Telegram, and Substack.
+  - **Other.** Improved the update dialog, avatar sharpness, and image source detection.
 
 All past updates are on [Releases](https://github.com/Lzjin426/fullfold/releases).
 
