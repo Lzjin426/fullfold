@@ -336,7 +336,7 @@ fn snapshot_tree(root: &Path) -> Vec<(String, Vec<u8>)> {
     for entry in walkdir::WalkDir::new(root).sort_by_file_name() {
         let entry = entry.unwrap();
         if entry.file_type().is_file() {
-            let rel = entry.path().strip_prefix(root).unwrap().to_string_lossy().to_string();
+            let rel = entry.path().strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
             if rel == ".fullfold/index.db"
                 || rel == ".fullfold/index.db-wal"
                 || rel == ".fullfold/index.db-shm"

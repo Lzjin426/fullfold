@@ -3213,7 +3213,7 @@ fn export_copy_preserves_binary_and_non_utf8_losslessly() {
     nul_file.extend_from_slice(b"\x00head\x00 ");
     nul_file.extend_from_slice(dirty_url.as_bytes());
     nul_file.extend_from_slice(b" \x00tail\x00");
-    let nul_path = files_dir.join("nul.txt");
+    let nul_path = files_dir.join("with-nul.txt");
     fs::write(&nul_path, &nul_file).unwrap();
 
     let mut large = vec![0u8; 8 * 1024 * 1024 + 256];
@@ -3273,7 +3273,7 @@ fn export_copy_preserves_binary_and_non_utf8_losslessly() {
     expected_nul.extend_from_slice(b"\x00head\x00 ");
     expected_nul.extend_from_slice(clean.as_bytes());
     expected_nul.extend_from_slice(b" \x00tail\x00");
-    let out_nul = fs::read(exported_files.join("nul.txt")).unwrap();
+    let out_nul = fs::read(exported_files.join("with-nul.txt")).unwrap();
     assert_eq!(out_nul, expected_nul, "NUL 文本必须保留 NUL 且仅删敏感参数");
 
     let out_large = fs::read(exported_files.join("large.bin")).unwrap();

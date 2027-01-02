@@ -2030,7 +2030,7 @@ it('scrubXhsUrlText round16 深层 fallback 收敛与 fail-closed/第二非 XHS 
 }, 40000);
 
 
-it('scrubXhsUrlText round17 全角标点/普通词 host/分块残余 fail-closed parity', () => {
+describe('scrubXhsUrlText round17', () => {
   const id = '6b2a736d000000000902d745';
   const clean = `https://www.xiaohongshu.com/explore/${id}`;
   const deep = (value: string, layers: number): string => {
@@ -2051,97 +2051,107 @@ it('scrubXhsUrlText round17 全角标点/普通词 host/分块残余 fail-closed
     return out;
   };
 
-  for (const punct of ['。', '！', '）']) {
-    for (const key of ['xsec_token', 'xsec_source']) {
-      const direct = `${clean}?foo=1${punct}${key}=SECRET_R17_Q`;
-      expect(scrubXhsUrlText(direct), direct).toBe(`${clean}?foo=1${punct}`);
-      const prefixed = `${clean}?foo=1${punct}注意${key}=SECRET_R17_Q2`;
-      expect(scrubXhsUrlText(prefixed), prefixed).toBe(`${clean}?foo=1${punct}注意`);
-      const assigned = `${clean}?foo=1${punct}a=${key}=SECRET_R17_Q3`;
-      expect(scrubXhsUrlText(assigned), assigned).toBe(`${clean}?foo=1${punct}a=`);
-    }
-  }
-  expect(scrubXhsUrlText(`${clean}?foo=1。xsec_token=SECRET_R17_Q4&bar=1`)).toBe(
-    `${clean}?foo=1。&bar=1`,
-  );
-  expect(scrubXhsUrlText(`${clean}/x?foo=1。xsec_token=SECRET_R17_Q5`)).toBe(
-    `${clean}/x?foo=1。`,
-  );
-  const frag = scrubXhsUrlText(`${clean}#x?foo=1。xsec_token=SECRET_R17_Q6`);
-  expect(frag).not.toContain('SECRET_R17');
-  expect(frag).toContain('#x?foo=1。');
-
-  for (const word of ['test', 'notes', 'abcd', 'foo1']) {
-    expect(scrubXhsUrlText(`${clean}。${word}?xsec_token=SECRET_R17_W`)).toBe(
-      `${clean}。${word}`,
-    );
-    expect(scrubXhsUrlText(`${clean}?foo=1。${word}?xsec_token=SECRET_R17_WQ`)).toBe(
-      `${clean}?foo=1。${word}`,
-    );
-  }
-  expect(scrubXhsUrlText(`${clean}。请看example.com?xsec_token=SECRET_R17_CN`)).toBe(
-    `${clean}。请看example.com`,
-  );
-  for (const keepInput of [
-    `${clean}。localhost?xsec_token=KEEP_R17_LOCAL`,
-    `${clean}。intranet?xsec_token=KEEP_R17_INTRANET`,
-    `${clean}。例え.中国?xsec_token=KEEP_R17_IDN`,
-    `${clean}。foo/path?xsec_token=KEEP_R17_SLASH`,
-    `${clean}。https://example.com/path?xsec_token=KEEP_R17_QNX`,
-    `${clean}： https://example.com?xsec_token=SECRET_R17_QC7`,
-  ]) {
-    expect(scrubXhsUrlText(keepInput), keepInput).toBe(keepInput);
-  }
-
   const prefix = `https://example.com/page?${deep('xsec_token', 3000)}=KEEP_R17_OVER`;
-  const smallLine = `KEEP_R17_FB_BEFORE ${clean}?foo=1。xsec_token=SECRET_R17_FB1 ${clean}?foo=1！xsec_source=SECRET_R17_FB2 ${clean}。test?xsec_token=SECRET_R17_FB3 ${clean}?foo=1。https://example.com/path?xsec_token=KEEP_R17_FB_QNX`;
-  const smallOut = scrubXhsUrlText(smallLine);
-  expect(smallOut).not.toContain('SECRET_R17');
-  expect(smallOut).toContain('?foo=1。');
-  expect(smallOut).toContain('?foo=1！');
-  expect(smallOut).toContain('KEEP_R17_FB_QNX');
-  expect(smallOut).toContain('。test');
-
   const makeChunk = (name: string, layers: number, target: number, pad: string): string =>
     fillTo(
       deep(`${clean}?foo=1&xsec_token=SECRET_R17_${name}&bar=1`, layers),
       target,
       pad,
     );
-  const singleCases: Array<[string, string]> = [
-    ['B32769', makeChunk('B32769', 50, 32769, 'a')],
-    ['SMALL129', makeChunk('SMALL129', 129, 32000, '7')],
-    ['LARGE13', makeChunk('LARGE13', 13, 32769, 'a')],
+
+  it('处理全角标点并保留合法 host 和参数', () => {
+    for (const punct of ['。', '！', '）']) {
+      for (const key of ['xsec_token', 'xsec_source']) {
+        const direct = `${clean}?foo=1${punct}${key}=SECRET_R17_Q`;
+        expect(scrubXhsUrlText(direct), direct).toBe(`${clean}?foo=1${punct}`);
+        const prefixed = `${clean}?foo=1${punct}注意${key}=SECRET_R17_Q2`;
+        expect(scrubXhsUrlText(prefixed), prefixed).toBe(`${clean}?foo=1${punct}注意`);
+        const assigned = `${clean}?foo=1${punct}a=${key}=SECRET_R17_Q3`;
+        expect(scrubXhsUrlText(assigned), assigned).toBe(`${clean}?foo=1${punct}a=`);
+      }
+    }
+    expect(scrubXhsUrlText(`${clean}?foo=1。xsec_token=SECRET_R17_Q4&bar=1`)).toBe(
+      `${clean}?foo=1。&bar=1`,
+    );
+    expect(scrubXhsUrlText(`${clean}/x?foo=1。xsec_token=SECRET_R17_Q5`)).toBe(
+      `${clean}/x?foo=1。`,
+    );
+    const frag = scrubXhsUrlText(`${clean}#x?foo=1。xsec_token=SECRET_R17_Q6`);
+    expect(frag).not.toContain('SECRET_R17');
+    expect(frag).toContain('#x?foo=1。');
+
+    for (const word of ['test', 'notes', 'abcd', 'foo1']) {
+      expect(scrubXhsUrlText(`${clean}。${word}?xsec_token=SECRET_R17_W`)).toBe(
+        `${clean}。${word}`,
+      );
+      expect(scrubXhsUrlText(`${clean}?foo=1。${word}?xsec_token=SECRET_R17_WQ`)).toBe(
+        `${clean}?foo=1。${word}`,
+      );
+    }
+    expect(scrubXhsUrlText(`${clean}。请看example.com?xsec_token=SECRET_R17_CN`)).toBe(
+      `${clean}。请看example.com`,
+    );
+    for (const keepInput of [
+      `${clean}。localhost?xsec_token=KEEP_R17_LOCAL`,
+      `${clean}。intranet?xsec_token=KEEP_R17_INTRANET`,
+      `${clean}。例え.中国?xsec_token=KEEP_R17_IDN`,
+      `${clean}。foo/path?xsec_token=KEEP_R17_SLASH`,
+      `${clean}。https://example.com/path?xsec_token=KEEP_R17_QNX`,
+      `${clean}： https://example.com?xsec_token=SECRET_R17_QC7`,
+    ]) {
+      expect(scrubXhsUrlText(keepInput), keepInput).toBe(keepInput);
+    }
+  });
+
+  it('触发回退后保留相邻普通链接', () => {
+    const smallLine = `KEEP_R17_FB_BEFORE ${clean}?foo=1。xsec_token=SECRET_R17_FB1 ${clean}?foo=1！xsec_source=SECRET_R17_FB2 ${clean}。test?xsec_token=SECRET_R17_FB3 ${clean}?foo=1。https://example.com/path?xsec_token=KEEP_R17_FB_QNX`;
+    const smallOut = scrubXhsUrlText(smallLine);
+    expect(smallOut).not.toContain('SECRET_R17');
+    expect(smallOut).toContain('?foo=1。');
+    expect(smallOut).toContain('?foo=1！');
+    expect(smallOut).toContain('KEEP_R17_FB_QNX');
+    expect(smallOut).toContain('。test');
+  }, 90000);
+
+  const singleCases: Array<[string, () => string]> = [
+    ['B32769', () => makeChunk('B32769', 50, 32769, 'a')],
+    ['SMALL129', () => makeChunk('SMALL129', 129, 32000, '7')],
+    ['LARGE13', () => makeChunk('LARGE13', 13, 32769, 'a')],
     [
       'LIT',
-      fillTo(`${deep(`${clean}?xsec_token=`, 13)}SECRET_R17_LIT`, 32769, 'a'),
+      () => fillTo(`${deep(`${clean}?xsec_token=`, 13)}SECRET_R17_LIT`, 32769, 'a'),
     ],
-    ['MIX', fillTo(deep(`${clean}?foo=1&注意xsec_token＝SECRET_R17_MIX`, 129), 32000, '中')],
+    ['MIX', () => fillTo(deep(`${clean}?foo=1&注意xsec_token＝SECRET_R17_MIX`, 129), 32000, '中')],
   ];
-  for (const [name, chunk] of singleCases) {
-    const out = scrubXhsUrlText(`${prefix} ${chunk}`);
+  it.each(singleCases)('分别清除分块中的敏感内容（%s）', (name, makeCase) => {
+    const out = scrubXhsUrlText(`${prefix} ${makeCase()}`);
     expect(out, name).toBe(`${prefix} `);
-  }
-  const fwChunk = makeChunk('FW32768', 50, 32768, '中');
-  const fwOut = scrubXhsUrlText(`${prefix} ${fwChunk}`);
-  expect(fwOut.startsWith(prefix)).toBe(true);
-  expect(fwOut).not.toContain('SECRET_R17');
-  let peeled = fwOut;
-  for (let i = 0; i < 80; i += 1) {
-    const next = r17PercentDecodeOnce(peeled);
-    if (next === peeled) break;
-    peeled = next;
-  }
-  expect(peeled).not.toContain('SECRET_R17');
-  expect(scrubXhsUrlText(fwOut)).toBe(fwOut);
+  }, 90000);
 
-  const multiLine = `${prefix} ${makeChunk('MULTI_A', 129, 32000, 'a')} SAFE_R17_MID ${makeChunk('MULTI_B', 130, 32769, '7')} TAIL_R17_END`;
-  const multiOut = scrubXhsUrlText(multiLine);
-  expect(multiOut).not.toContain('SECRET_R17');
-  expect(multiOut).toContain('KEEP_R17_OVER');
-  expect(multiOut).toContain('SAFE_R17_MID');
-  expect(multiOut).toContain('TAIL_R17_END');
-}, 90000);
+  it('清理全角分块并保持重复清理结果一致', () => {
+    const fwChunk = makeChunk('FW32768', 50, 32768, '中');
+    const fwOut = scrubXhsUrlText(`${prefix} ${fwChunk}`);
+    expect(fwOut.startsWith(prefix)).toBe(true);
+    expect(fwOut).not.toContain('SECRET_R17');
+    let peeled = fwOut;
+    for (let i = 0; i < 80; i += 1) {
+      const next = r17PercentDecodeOnce(peeled);
+      if (next === peeled) break;
+      peeled = next;
+    }
+    expect(peeled).not.toContain('SECRET_R17');
+    expect(scrubXhsUrlText(fwOut)).toBe(fwOut);
+  }, 90000);
+
+  it('清理多个分块并保留中间与尾部原文', () => {
+    const multiLine = `${prefix} ${makeChunk('MULTI_A', 129, 32000, 'a')} SAFE_R17_MID ${makeChunk('MULTI_B', 130, 32769, '7')} TAIL_R17_END`;
+    const multiOut = scrubXhsUrlText(multiLine);
+    expect(multiOut).not.toContain('SECRET_R17');
+    expect(multiOut).toContain('KEEP_R17_OVER');
+    expect(multiOut).toContain('SAFE_R17_MID');
+    expect(multiOut).toContain('TAIL_R17_END');
+  }, 90000);
+});
 
 function r17PercentDecodeOnce(input: string): string {
   const bytes = new TextEncoder().encode(input);
