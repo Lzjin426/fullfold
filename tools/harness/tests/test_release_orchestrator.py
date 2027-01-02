@@ -3621,8 +3621,14 @@ class ReleaseOrchestratorTests(unittest.TestCase):
         self.assertEqual(first2.returncode, 0, first2.stdout + first2.stderr)
         self.assertEqual(sim2.read_state()["status"], "draft_ready")
         old_run2 = sim2.read_state()["release_run"]["run_id"]
+        old_created_epoch = next(
+            run["created_epoch"]
+            for run in sim2.read_gh_state()["release_runs"]
+            if run["id"] == old_run2
+        )
+        newer_created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(old_created_epoch + 1))
         release_run_fixture(
-            sim2, 902, created_at="2026-12-31T00:00:00Z",
+            sim2, 902, created_at=newer_created_at,
             event="workflow_dispatch", conclusion="failure",
             jobs=[
                 {"name": "Resolve release tag", "status": "completed", "conclusion": "success"},

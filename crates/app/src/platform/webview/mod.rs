@@ -695,6 +695,12 @@ pub(crate) fn current_raw(
         .map(|handle| handle.as_raw())
 }
 
+/// 没有原生 WebView 的平台无需窗口句柄，由 create 返回降级原因。
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub(crate) fn current_raw(_window: &gpui_kit::Window) -> Option<()> {
+    Some(())
+}
+
 /// Linux / Wasm 等平台：没有可用的原生 WebView，直接给出可读的降级原因。
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(crate) fn create(_raw: (), job: &CreateJob) -> Result<active::Live, String> {

@@ -115,6 +115,7 @@ pub struct ChatArchive {
 
 /// 清洗对话归档内全部结构化文本字段（提问、回答块 text/url/prompt/alt/title 等），
 /// 保留本地图片路径与合法内容；供首存、续存与导出公开投影统一调用。
+#[cfg(not(target_family = "wasm"))]
 pub fn scrub_chat_archive(archive: &mut ChatArchive) {
     let clean = crate::article::scrub_share_token_urls_in_text;
     let clean_opt = |value: &mut Option<String>| {
