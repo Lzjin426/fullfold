@@ -180,6 +180,17 @@ def _default_state(tag: str, sha: str) -> dict:
             "last_gate_status": None,
             "last_gate_at": None,
         },
+        "candidate": {
+            "verified": False,
+            "run_id": None,
+            "run_attempt": None,
+            "artifact_name": None,
+            "linux_sha256": None,
+            "linux_bytes": None,
+            "manifest": None,
+            "verified_at": None,
+            "reverified_at": None,
+        },
         "tagging": {
             "main_pushed": False,
             "remote_main_sha": None,
@@ -779,9 +790,16 @@ class Orchestrator:
             )
         else:
             planned.append("CI 已通过，状态命中后跳过")
+        if not state.get("candidate", {}).get("verified"):
+            planned.append(
+                "候选原包短校验（release_candidate.py gate）：要求同一可信 ci.yml run/attempt 含完整严格 CI 与"
+                "候选 build/verify job、manifest/干净容器冷启动验证/原包 SHA 一致；缺失/过期/错来源即阻断"
+            )
+        else:
+            planned.append("候选原包已验证，状态命中后跳过（发布前仍复查未过期/未变化）")
         if not state["tagging"].get("pushed") and not state["tagging"].get("remote_exists"):
             planned.append(
-                f"CI 通过后如需快进主线 {opts.main_branch}（禁止 force）：普通快进 → "
+                f"CI 与候选通过后如需快进主线 {opts.main_branch}（禁止 force）：普通快进 → "
                 f"限时核对本次 main push 的 ci.yml 快检（{QUICK_JOB_NAME}，不引用历史快检）→ "
                 f"复查严格证据/主线/标签 → 创建或推送顺序标签 {opts.tag}"
             )
@@ -917,6 +935,7 @@ class Orchestrator:
                 self.opts.tag,
                 "--commit",
                 self.sha,
+                "--candidate-mode",
                 "--json",
             ],
             timeout=300,
@@ -937,48 +956,50 @@ class Orchestrator:
             "timed_out": False,
         }
 
-    def _parse_gate_result(self, result: CommandResult) -> dict:
-        """严格解析 release_ci_gate --json；任何结构异常都归为 api_error（绝不触发）。"""
+    def _parse_gate_result(
+        self,
+        result: CommandResult,
+        *,
+        tool: str = "release_ci_gate.py",
+        trigger_note: str = "不据此触发 CI",
+    ) -> dict:
+        """严格解析统一 gate --json；任何结构异常都归为 api_error（绝不触发）。"""
         if result.timed_out:
-            return self._gate_api_error_payload(
-                "release_ci_gate.py 查询超时（不据此触发 CI）"
-            )
+            return self._gate_api_error_payload(f"{tool} 查询超时（{trigger_note}）")
         try:
             payload = json.loads(result.stdout)
         except (TypeError, json.JSONDecodeError):
             detail = (result.stderr or result.stdout).strip()
             return self._gate_api_error_payload(
-                f"release_ci_gate.py 未返回可解析 JSON（退出码 {result.returncode}）："
+                f"{tool} 未返回可解析 JSON（退出码 {result.returncode}）："
                 f"{detail[:500] or '空输出'}"
             )
         if not isinstance(payload, dict):
-            return self._gate_api_error_payload("release_ci_gate.py 返回的 JSON 不是对象")
+            return self._gate_api_error_payload(f"{tool} 返回的 JSON 不是对象")
         status = payload.get("status")
         if status not in GATE_STATUSES:
-            return self._gate_api_error_payload(
-                f"release_ci_gate.py 返回未知状态 {status!r}"
-            )
+            return self._gate_api_error_payload(f"{tool} 返回未知状态 {status!r}")
         if not isinstance(payload.get("ok"), bool) or not isinstance(
             payload.get("problems"), list
         ):
             return self._gate_api_error_payload(
-                "release_ci_gate.py JSON 缺少 ok/problems 字段或类型异常"
+                f"{tool} JSON 缺少 ok/problems 字段或类型异常"
             )
         if payload.get("may_trigger") is not (status == "missing"):
             return self._gate_api_error_payload(
-                "release_ci_gate.py JSON 的 may_trigger 与 status 不一致"
+                f"{tool} JSON 的 may_trigger 与 status 不一致"
             )
         if payload.get("exit_code") != result.returncode:
             return self._gate_api_error_payload(
-                "release_ci_gate.py JSON 的 exit_code 与进程退出码不一致"
+                f"{tool} JSON 的 exit_code 与进程退出码不一致"
             )
         if (status == "ok") != (payload.get("ok") is True):
             return self._gate_api_error_payload(
-                "release_ci_gate.py JSON 的 ok 与 status 不一致"
+                f"{tool} JSON 的 ok 与 status 不一致"
             )
         if (status == "ok") != (result.returncode == 0):
             return self._gate_api_error_payload(
-                "release_ci_gate.py JSON 的 status 与进程退出码不一致"
+                f"{tool} JSON 的 status 与进程退出码不一致"
             )
         return payload
 
@@ -990,9 +1011,9 @@ class Orchestrator:
         for problem in payload.get("problems") or []:
             print(f"  - {problem}", file=sys.stderr)
 
-    def _record_gate_payload(self, payload: dict) -> None:
-        self.state["ci"]["last_gate_status"] = payload.get("status")
-        self.state["ci"]["last_gate_at"] = _now_iso()
+    def _record_gate_payload(self, payload: dict, *, bucket: str = "ci") -> None:
+        self.state[bucket]["last_gate_status"] = payload.get("status")
+        self.state[bucket]["last_gate_at"] = _now_iso()
 
     @staticmethod
     def _gate_problem_detail(payload: dict) -> str:
@@ -1012,7 +1033,7 @@ class Orchestrator:
         return f"release_ci_gate 未通过（status={status}）：{detail}"
 
     def _gate_with_wait(self, label: str, *, wait_running: bool) -> dict:
-        """查询结构化 gate 结果；status=running 时有界轮询等待，不触发任何新运行。"""
+        """查询 release_ci_gate；status=running 时有界轮询等待，不触发任何新运行。"""
         deadline = time.time() + self.opts.ci_timeout
         while True:
             result = self._run_ci_gate()
@@ -1036,6 +1057,114 @@ class Orchestrator:
                     "不会重复触发，稍后重跑续等",
                 )
             time.sleep(min(self.opts.poll_interval, remaining))
+
+    # ------------------------------------------------------------ 候选原包门禁
+
+    def _run_candidate_gate(self) -> CommandResult:
+        return self._run(
+            [
+                self.py,
+                "scripts/release_candidate.py",
+                "gate",
+                "--tag",
+                self.opts.tag,
+                "--commit",
+                self.sha,
+                "--json",
+            ],
+            timeout=300,
+        )
+
+    def _candidate_failure_message(self, payload: dict) -> str:
+        status = payload.get("status")
+        detail = "；".join(str(item) for item in (payload.get("problems") or [])[:5]) or "（无详细原因）"
+        return f"release_candidate_gate 未通过（status={status}）：{detail}"
+
+    def _apply_candidate_payload(self, payload: dict) -> None:
+        cand = payload.get("candidate") or {}
+        if not isinstance(cand, dict):
+            raise Failure("候选门禁响应缺少 candidate 对象", phase="ci")
+        run_id = cand.get("run_id")
+        if not isinstance(run_id, int) or isinstance(run_id, bool):
+            raise Failure("候选门禁响应缺少有效 run_id", phase="ci")
+        manifest = cand.get("manifest")
+        linux_sha = cand.get("linux_sha256")
+        artifact_name = cand.get("artifact_name")
+        if not isinstance(manifest, dict) or not isinstance(linux_sha, str) or not isinstance(artifact_name, str):
+            raise Failure("候选门禁响应缺少 manifest/linux_sha256/artifact_name", phase="ci")
+        self.state["candidate"].update(
+            {
+                "verified": True,
+                "run_id": run_id,
+                "run_attempt": cand.get("run_attempt"),
+                "artifact_name": artifact_name,
+                "linux_sha256": linux_sha,
+                "linux_bytes": cand.get("linux_bytes"),
+                "manifest": manifest,
+                "verified_at": self.state["candidate"].get("verified_at") or _now_iso(),
+                "reverified_at": _now_iso(),
+            }
+        )
+
+    def _candidate_gate_once(self, label: str) -> dict:
+        result = self._run_candidate_gate()
+        payload = self._parse_gate_result(
+            result,
+            tool="release_candidate.py",
+            trigger_note="不据此触发候选构建",
+        )
+        print(f"\n▶ {label}")
+        print(f"  gate 状态：{payload.get('status')}（退出码 {result.returncode}）")
+        for problem in payload.get("problems") or []:
+            print(f"  - {problem}", file=sys.stderr)
+        return payload
+
+    def _ensure_candidate_verified(self) -> None:
+        """直接复用统一短校验，不维护第二套候选搜索/触发/等待状态机。"""
+        if self.state["candidate"].get("verified"):
+            print("  ✓ 候选原包已验证（状态命中，跳过闸门与触发）")
+            return
+        payload = self._candidate_gate_once(
+            "候选原包短校验（同一可信 ci.yml run/attempt，缺包/过期/来源/验证/字节不符均阻断）"
+        )
+        if payload.get("status") != "ok":
+            raise Failure(self._candidate_failure_message(payload), phase="ci")
+        self._apply_candidate_payload(payload)
+        self._record(
+            "candidate_verified",
+            f"run #{self.state['candidate'].get('run_id')} sha256={self.state['candidate'].get('linux_sha256')}",
+        )
+        self._save()
+        print(
+            f"  ✓ 候选原包通过门禁（run #{self.state['candidate'].get('run_id')}，"
+            f"sha256={str(self.state['candidate'].get('linux_sha256'))[:12]}…）"
+        )
+
+    def _verify_candidate_still_valid(self, context: str) -> None:
+        if not self.state["candidate"].get("verified"):
+            self._ensure_candidate_verified()
+        payload = self._candidate_gate_once(
+            f"{context}：复查候选原包未过期/未被替换/验证仍有效"
+        )
+        if payload.get("status") != "ok":
+            raise Failure(
+                f"{context}：候选原包门禁未通过（{self._candidate_failure_message(payload)}）；拒绝继续",
+                phase="tag" if context != "草稿/公开前" else "publish",
+            )
+        cand = payload.get("candidate") or {}
+        run_id = cand.get("run_id")
+        linux_sha = cand.get("linux_sha256")
+        expected_run = self.state["candidate"].get("run_id")
+        expected_sha = self.state["candidate"].get("linux_sha256")
+        if run_id != expected_run or linux_sha != expected_sha:
+            raise Failure(
+                f"{context}：候选运行或原包 SHA 已变化（此前 #{expected_run}/{str(expected_sha)[:12]}，"
+                f"当前 #{run_id}/{str(linux_sha)[:12]}），旧候选记录已过期；拒绝继续",
+                phase="tag",
+            )
+        self.state["candidate"]["reverified_at"] = _now_iso()
+        self._record("candidate_reverified", f"{context} run #{run_id}")
+        self._save()
 
     def _verify_ci_run_identity(self, run: dict, sha: str) -> None:
         if run.get("head_sha") != sha:
@@ -1108,6 +1237,7 @@ class Orchestrator:
         self._record("ci_verified", f"run #{run_id}")
         self._save()
         print(f"  ✓ 同 SHA 完整严格 CI 通过（run #{run_id}）")
+        self._ensure_candidate_verified()
 
     def _trigger_ci_and_wait(self, all_ci_runs: list[dict]) -> None:
         ci_ref = self._resolve_ci_ref()
@@ -1134,8 +1264,13 @@ class Orchestrator:
             ci_ref,
             "-f",
             "run_windows_strict_matrix=true",
+            "-f",
+            f"candidate_tag={self.opts.tag}",
         ]
-        print(f"\n▶ 触发候选 CI（ci.yml --ref {ci_ref}，开启严格 Windows 矩阵）")
+        print(
+            f"\n▶ 触发候选完整 CI 与 Linux dist 单次构建（ci.yml --ref {ci_ref}，"
+            f"严格 Windows 矩阵 + candidate_tag={self.opts.tag}，同一运行独立并行）"
+        )
         result = self._run(cmd, timeout=180)
         if result.returncode != 0:
             _print_result("触发 ci.yml 失败", result, stream=sys.stderr)
@@ -1180,9 +1315,11 @@ class Orchestrator:
     def phase_ci(self) -> None:
         self._set_phase("ci")
         self.verify_workspace_matches_target("CI 校验前")
-        if self.state["ci"].get("verified"):
-            print("  ✓ CI 已验证（状态命中，跳过闸门与触发）")
+        if self.state["ci"].get("verified") and self.state["candidate"].get("verified"):
+            print("  ✓ CI 与候选原包已验证（状态命中，跳过闸门与触发）")
             return
+        if self.state["ci"].get("verified"):
+            print("  ! 已有 CI 成功但候选原包尚未验证；复用既有 CI 门禁/触发/等待路径补齐候选")
         payload = self._gate_with_wait(
             "发版 CI 完整度校验（release_ci_gate）", wait_running=True
         )
@@ -1199,6 +1336,7 @@ class Orchestrator:
                 detail = "release_ci_gate 直接通过"
             self._record("ci_verified", detail)
             self._save()
+            self._ensure_candidate_verified()
             return
         if status in ("api_error", "failed", "usage_error"):
             raise Failure(self._gate_failure_message(payload), phase="ci")
@@ -1629,6 +1767,7 @@ class Orchestrator:
         self.state["ci"]["reverified_at"] = _now_iso()
         self._record("ci_reverified_before_tag", "release_ci_gate")
         self._save()
+        self._verify_candidate_still_valid("创建标签前")
 
         heads_after = self.remote_heads()
         main_after = heads_after.get(opts.main_branch)
@@ -1825,7 +1964,8 @@ class Orchestrator:
                 for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
                     command = (
                         f"cd {_posix_quote(remote_dir)} && ./scripts/package_release.sh "
-                        f"{_posix_quote(opts.tag)} --only-app --profile dist --target {target}"
+                        f"{_posix_quote(opts.tag)} --only-app --profile dist --target {target} "
+                        f"--expected-commit {self.sha}"
                     )
                     print(f"\n▶ macOS 远端打包（{target}）：ssh {host}")
                     self._ssh_run(
@@ -1851,6 +1991,8 @@ class Orchestrator:
                             "dist",
                             "--target",
                             target,
+                            "--expected-commit",
+                            self.sha,
                         ],
                         timeout=opts.build_timeout,
                     )
@@ -1873,7 +2015,7 @@ class Orchestrator:
                 script_path = _join_remote(remote_dir, "scripts", "package_windows.ps1", sep="/")
                 command = (
                     f"pwsh -NoProfile -ExecutionPolicy Bypass -File {_win_quote(script_path)} "
-                    f"-Tag {_win_quote(opts.tag)} -Profile dist"
+                    f"-Tag {_win_quote(opts.tag)} -Profile dist -ExpectedCommit {self.sha}"
                 )
                 print(f"\n▶ Windows 远端打包：ssh {host}")
                 self._ssh_run(
@@ -1914,6 +2056,8 @@ class Orchestrator:
                         opts.tag,
                         "-Profile",
                         "dist",
+                        "-ExpectedCommit",
+                        self.sha,
                     ],
                     timeout=opts.build_timeout,
                 )
@@ -2332,6 +2476,27 @@ class Orchestrator:
                 f"云端 {key} artifact 来源/内容校验失败（拒绝旧包/旧 tag/错误 SHA）：\n"
                 + "\n".join(errors or ["没有校验到资产"])
             )
+        if key == "linux":
+            expected_sha = self.state.get("candidate", {}).get("linux_sha256")
+            linux_name = release_verify.expected_asset_names(self.opts.tag)["linux"][0]
+            linux_file = dest / linux_name
+            if not isinstance(expected_sha, str) or not expected_sha:
+                raise Failure(
+                    "发布 Linux 原包前缺少候选 manifest 原包 SHA，拒绝未验证发布",
+                    phase="build_cloud",
+                )
+            actual_sha = release_verify.sha256_file(linux_file)
+            if actual_sha != expected_sha:
+                raise Failure(
+                    f"发布 Linux 原包 SHA-256 {actual_sha} 与候选原包 {expected_sha} 不一致；"
+                    "拒绝重编/换包发布",
+                    phase="build_cloud",
+                )
+            if linux_name != self.state["candidate"].get("artifact_name"):
+                raise Failure(
+                    "发布 Linux 产物名与候选记录不一致，拒绝继续",
+                    phase="build_cloud",
+                )
         info = {
             "done": True,
             "sha": self.sha,
@@ -2651,6 +2816,12 @@ class Orchestrator:
             return
         opts = self.opts
         exchange = opts.exchange_dir / opts.tag
+        expected_linux_sha = self.state.get("candidate", {}).get("linux_sha256")
+        if not isinstance(expected_linux_sha, str) or not expected_linux_sha:
+            raise Failure(
+                "缺少候选 manifest 记录的 Linux 原包 SHA-256，拒绝合并/发布（禁止重编绕道）",
+                phase="merge",
+            )
         cmd = [
             self.py,
             "scripts/release_merge.py",
@@ -2662,6 +2833,8 @@ class Orchestrator:
             f"macos={exchange / 'macos'}",
             "--source",
             f"linux={exchange / 'linux'}",
+            "--expect-linux-sha256",
+            expected_linux_sha,
         ]
         if self.state.get("require_extension"):
             cmd += ["--source", f"extension={exchange / 'extension'}", "--require-extension"]
@@ -2781,6 +2954,7 @@ class Orchestrator:
         if self.state["publish"].get("released"):
             print("  ✓ Release 已公开（状态命中，跳过重复上传/公开）")
             return False
+        self._verify_candidate_still_valid("草稿/公开前")
         if self.state["draft"].get("verified") and not opts.publish:
             print("  ✓ 草稿已核对（状态命中），等待显式 --publish 授权公开；未重复上传")
             return True

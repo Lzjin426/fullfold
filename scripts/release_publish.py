@@ -9,13 +9,18 @@ Ubuntu 云端打包上传 artifact，合并后的完整 `dist/<tag>/` 在本机�
      version_assets --check、licences --check、release_features、shared_mock --check、
      artifact_verify/release_verify/release_online_verify 规则自测、
      `release_online_verify.py --tag TAG --check-repo-sync`（离线阻断官网/README 漂移）、
-     `release_ci_gate.py --tag TAG --commit TAG`（要求待发布提交已有完整 CI：Full gates、
+     `release_ci_gate.py --tag TAG --commit COMMIT`（要求待发布提交已有完整 CI：Full gates、
      三端 Rust 与手动 ci.yml 严格 Windows 矩阵全部成功且 SHA 匹配）、
+     `release_candidate.py gate --tag TAG --commit COMMIT --verify-linux-file ...`（默认
+     与 release.yml/编排器共用同一短校验（复用 release_ci_gate 选定的可信 run/attempt）：
+     干净冷启动验证记录/未过期/原包 SHA-256 逐字节一致，缺包/过期/错版本/错来源/篡改/
+     验证不符均阻断，禁止本机重编绕道）、
      `release_verify.py --tag TAG --dist DIST --profile dist --platforms all --notes-file ...`
      （含扩展升号红线、发版说明、资产命名/数量与 SHA256SUMS 逐项校验）；
   2. 先草稿后公开：创建或续传草稿 Release，上传全部资产；
-  3. 远端核对：远端资产清单与本地逐项一致（名称 + 字节数），且远端
-     `SHA256SUMS.txt` 与本地逐字节一致，任一不符立即中止、不公开；
+  3. 远端核对：远端资产清单与本地逐项一致（名称 + 字节数），`gh release view --json
+     assets` 返回的资产 `digest` 与本地一致（Linux 原包必须等于本地/候选原包 SHA-256），
+     且远端 `SHA256SUMS.txt` 与本地逐字节一致，任一不符立即中止、不公开；
   4. `gh release edit <tag> --draft=false` 公开；
   5. 发布后线上验真：`release_online_verify.py --tag TAG --online --website
      website/index.html --check-repo-sync [--require-extension]`，失败打印回滚提示并非零退出。
@@ -26,6 +31,9 @@ Ubuntu 云端打包上传 artifact，合并后的完整 `dist/<tag>/` 在本机�
   python3 scripts/release_publish.py --self-test
   python3 scripts/release_publish.py --tag vx.y.z --dist dist/vx.y.z \\
       --notes-file <发版说明.md> [--require-extension] [--draft-only] [--dry-run]
+  # 无正式标签/草稿的只读预演：显式传完整 40 位候选提交 SHA（--commit 仅允许与 --dry-run 同用）
+  python3 scripts/release_publish.py --tag vx.y.z --dist dist/vx.y.z \\
+      --notes-file <发版说明.md> --dry-run --commit <完整 40 位候选 SHA>
   # 交给上层编排在官网/更新中转同步后再验真时追加 --defer-online-verify
   python3 scripts/release_publish.py --tag vx.y.z --dist dist/vx.y.z \\
       --notes-file <发版说明.md> [--require-extension] [--defer-online-verify]
@@ -37,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -94,7 +103,10 @@ def preflight_commands(
     dist: Path,
     notes_file: Path,
     require_extension: bool,
+    *,
+    commit: str | None = None,
 ) -> list[tuple[str, list[str]]]:
+    commit_ref = commit or tag
     py = sys.executable
     verify_cmd = [
         py,
@@ -142,7 +154,21 @@ def preflight_commands(
                 "--tag",
                 tag,
                 "--commit",
+                commit_ref,
+            ],
+        ),
+        (
+            "候选原包与干净冷启动验证校验（同一提交/版本/原包 SHA）",
+            [
+                py,
+                "scripts/release_candidate.py",
+                "gate",
+                "--tag",
                 tag,
+                "--commit",
+                commit_ref,
+                "--verify-linux-file",
+                str(dist / release_verify.expected_asset_names(tag)["linux"][0]),
             ],
         ),
         ("发版产物完整校验（release_verify）", verify_cmd),
@@ -180,6 +206,7 @@ def run_publish(
     draft_only: bool = False,
     dry_run: bool = False,
     defer_online_verify: bool = False,
+    commit_raw: str | None = None,
     runner=run_command,
     root: Path = ROOT,
 ) -> int:
@@ -187,6 +214,15 @@ def run_publish(
     if tag is None:
         print(f"✗ 非法版本标签：{tag_raw!r}（示例：v0.1.8）", file=sys.stderr)
         return 2
+    commit: str | None = None
+    if commit_raw is not None:
+        if not dry_run:
+            print("✗ --commit 只允许与只读预演 --dry-run 一起使用；正式发布必须以本地 tag 提交为准。", file=sys.stderr)
+            return 2
+        if not re.fullmatch(r"[0-9a-f]{40}", commit_raw):
+            print(f"✗ --commit 必须是完整 40 位小写提交 SHA：{commit_raw!r}", file=sys.stderr)
+            return 2
+        commit = commit_raw
     dist = Path(dist_raw).resolve()
     notes_file = Path(notes_raw).resolve()
     if not notes_file.is_file():
@@ -197,7 +233,7 @@ def run_publish(
         print(f"✗ {asset_error}", file=sys.stderr)
         return 1
 
-    for label, cmd in preflight_commands(tag, dist, notes_file, require_extension):
+    for label, cmd in preflight_commands(tag, dist, notes_file, require_extension, commit=commit):
         print(f"\n▶ 前置门禁：{label}")
         result = runner(cmd, cwd=root)
         if result.stdout:
@@ -217,7 +253,8 @@ def run_publish(
     online_cmd = online_verify_command(tag, require_extension)
 
     if dry_run:
-        print(f"\n[dry-run] 前置门禁全部通过，tag={tag}，将按以下顺序操作：")
+        commit_label = commit or tag
+        print(f"\n[dry-run] 前置门禁全部通过，tag={tag}，commit={commit_label}，将按以下顺序操作：")
         print(f"  - 检查 gh release view {tag}（非草稿则拒绝；已有草稿则续传）")
         print(f"  - gh release create/upload（--draft，资产 {len(asset_names)} 个）")
         print(f"  - 核对远端资产清单/字节数与 {CHECKSUM_FILE} 内容")
@@ -331,6 +368,7 @@ def run_publish(
         if not isinstance(remote_list, list):
             raise ValueError("缺少 assets 数组")
         remote_sizes: dict[str, int] = {}
+        remote_digests: dict[str, str] = {}
         for item in remote_list:
             if not isinstance(item, dict) or not isinstance(item.get("name"), str):
                 raise ValueError("资产条目缺少 name")
@@ -338,6 +376,11 @@ def run_publish(
             if not isinstance(size, int) or isinstance(size, bool):
                 raise ValueError(f"资产 {item['name']} 缺少整数 size")
             remote_sizes[item["name"]] = size
+            digest = item.get("digest")
+            if isinstance(digest, str) and digest.strip():
+                remote_digests[item["name"]] = digest.strip()
+            elif digest is not None and not isinstance(digest, str):
+                raise ValueError(f"资产 {item['name']} 的 digest 字段类型非法")
     except (json.JSONDecodeError, ValueError) as exc:
         print(f"✗ 无法解析远端资产清单：{exc}", file=sys.stderr)
         return 1
@@ -366,7 +409,33 @@ def run_publish(
     if CHECKSUM_FILE not in remote_sizes:
         print(f"✗ 草稿 Release {tag} 缺少远端 {CHECKSUM_FILE}。", file=sys.stderr)
         return 1
-    print(f"  ✓ 远端资产清单一致：{len(expected_names)} 个文件，字节数全部匹配")
+    linux_asset = release_verify.expected_asset_names(tag)["linux"][0]
+    digest_problems: list[str] = []
+    for name in expected_names:
+        raw_digest = remote_digests.get(name)
+        if raw_digest is None:
+            if name == linux_asset:
+                digest_problems.append(f"{name}（远端缺少 digest，无法确认与候选原包 SHA-256 一致）")
+            continue
+        normalized = (
+            raw_digest[7:].lower()
+            if raw_digest.lower().startswith("sha256:") and len(raw_digest) == 71
+            else raw_digest.lower()
+        )
+        local_sha = release_verify.sha256_file(local_files[name])
+        if normalized != local_sha:
+            digest_problems.append(
+                f"{name}（远端 digest={raw_digest}，本地 SHA-256={local_sha}）"
+            )
+    if digest_problems:
+        print(f"✗ 草稿 Release {tag} 远端资产 SHA-256 与本地不一致，拒绝公开：", file=sys.stderr)
+        for item in digest_problems:
+            print(f"  - {item}", file=sys.stderr)
+        return 1
+    print(
+        f"  ✓ 远端资产清单一致：{len(expected_names)} 个文件，字节数全部匹配，"
+        f"Linux 原包及已有 digest 的 SHA-256 全部一致"
+    )
 
     # 下载远端 SHA256SUMS.txt 与本地逐字节比对。
     print(f"▶ 核对远端 {CHECKSUM_FILE} 内容")
@@ -506,7 +575,11 @@ def _fake_runner(
 
     def remote_assets() -> list[dict]:
         assets = [
-            {"name": path.name, "size": path.stat().st_size}
+            {
+                "name": path.name,
+                "size": path.stat().st_size,
+                "digest": f"sha256:{_sha256(path.read_bytes())}",
+            }
             for path in sorted(dist.iterdir(), key=lambda item: item.name)
             if path.is_file()
         ]
@@ -602,6 +675,15 @@ def self_test() -> int:
             "前置门禁包含待发布提交完整 CI 校验（匹配标签提交）",
             any(
                 "scripts/release_ci_gate.py --tag v1.2.3 --commit v1.2.3" in cmd
+                for cmd in joined
+            ),
+        )
+        expect(
+            "前置门禁包含候选原包 SHA/来源校验（禁止本机重编绕道）",
+            any(
+                "scripts/release_candidate.py gate --tag v1.2.3 --commit v1.2.3" in cmd
+                and "--verify-linux-file" in cmd
+                and "Fullfold-v1.2.3-linux-x86_64.tar.gz" in cmd
                 for cmd in joined
             ),
         )
@@ -713,6 +795,20 @@ def self_test() -> int:
         expect(
             "完整 CI 校验失败阻断且不调用 gh",
             code == 1 and "完整 CI 校验" in err and all(cmd[0] != "gh" for cmd in calls),
+        )
+
+        # 5c. 候选原包/干净验证校验失败不得调用 gh。
+        case = tmp / "candidate-fail"
+        dist, notes, sums = prepare(case)
+        runner, calls = _fake_runner(dist, sums, preflight_fail="scripts/release_candidate.py")
+        code, _out, err = _capture(
+            lambda: run_publish(tag, dist, notes, runner=runner, root=case)
+        )
+        expect(
+            "候选原包校验失败阻断且不调用 gh",
+            code == 1
+            and "候选原包与干净冷启动验证校验" in err
+            and all(cmd[0] != "gh" for cmd in calls),
         )
 
         # 6. 远端缺资产。
@@ -924,6 +1020,89 @@ def self_test() -> int:
             and not any("--online" in cmd for cmd in calls),
         )
 
+        # 16b. 远端 Linux 原包 digest 必须与本地/候选一致；缺 digest 或篡改 digest 均阻断公开。
+        case = tmp / "digest-mismatch"
+        dist, notes, sums = prepare(case)
+        linux_name = release_verify.expected_asset_names(tag)["linux"][0]
+        def _bad_digest(assets):
+            out = []
+            for item in assets:
+                if item["name"] == linux_name:
+                    item = dict(item, digest="sha256:" + "0" * 64)
+                out.append(item)
+            return out
+        runner, calls = _fake_runner(dist, sums, remote_mutator=_bad_digest)
+        code, _out, err = _capture(
+            lambda: run_publish(tag, dist, notes, runner=runner, root=case)
+        )
+        expect(
+            "远端 Linux 资产 digest 不一致拒绝公开",
+            code == 1
+            and "SHA-256 与本地不一致" in err
+            and not any("--draft=false" in cmd for cmd in calls),
+        )
+        case = tmp / "digest-missing"
+        dist, notes, sums = prepare(case)
+        def _missing_digest(assets):
+            out = []
+            for item in assets:
+                if item["name"] == linux_name:
+                    item = {k: v for k, v in item.items() if k != "digest"}
+                out.append(item)
+            return out
+        runner, calls = _fake_runner(dist, sums, remote_mutator=_missing_digest)
+        code, _out, err = _capture(
+            lambda: run_publish(tag, dist, notes, runner=runner, root=case)
+        )
+        expect(
+            "远端 Linux 资产缺 digest 拒绝公开",
+            code == 1
+            and "缺少 digest" in err
+            and not any("--draft=false" in cmd for cmd in calls),
+        )
+
+        # 16c. 只读预演可显式传完整 40 位提交 SHA；正式发布不允许 --commit。
+        full_sha = "a" * 40
+        case = tmp / "dry-run-commit"
+        dist, notes, sums = prepare(case)
+        runner, calls = _fake_runner(dist, sums)
+        code, out, _err = _capture(
+            lambda: run_publish(
+                tag, dist, notes, dry_run=True, commit_raw=full_sha, runner=runner, root=case
+            )
+        )
+        joined = [" ".join(cmd) for cmd in calls]
+        expect(
+            "只读预演显式传完整提交 SHA 时 CI/候选门禁均按该 SHA 校验",
+            code == 0
+            and all(cmd[0] != "gh" for cmd in calls)
+            and any(
+                f"scripts/release_ci_gate.py --tag {tag} --commit {full_sha}" in cmd
+                for cmd in joined
+            )
+            and any(
+                f"scripts/release_candidate.py gate --tag {tag} --commit {full_sha}" in cmd
+                for cmd in joined
+            ),
+        )
+        case = tmp / "commit-without-dryrun"
+        dist, notes, sums = prepare(case)
+        runner, calls = _fake_runner(dist, sums)
+        code, _out, err = _capture(
+            lambda: run_publish(tag, dist, notes, commit_raw=full_sha, runner=runner, root=case)
+        )
+        expect(
+            "正式发布禁止 --commit（只允许只读预演）",
+            code == 2 and "--dry-run" in err and not calls,
+        )
+        case = tmp / "bad-commit"
+        dist, notes, sums = prepare(case)
+        runner, calls = _fake_runner(dist, sums)
+        code, _out, err = _capture(
+            lambda: run_publish(tag, dist, notes, dry_run=True, commit_raw="abc", runner=runner, root=case)
+        )
+        expect("只读预演非法完整提交被挡", code == 2 and "40 位" in err and not calls)
+
         # 17. 非法 tag。
         case = tmp / "bad-tag"
         dist, notes, sums = prepare(case)
@@ -953,6 +1132,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--draft-only", action="store_true", help="只上传草稿并核对远端，不公开")
     parser.add_argument("--dry-run", action="store_true", help="只运行前置门禁并打印计划，不调用 gh")
     parser.add_argument(
+        "--commit",
+        help="只读预演（--dry-run）时显式指定完整 40 位候选提交 SHA；正式发布不可用",
+    )
+    parser.add_argument(
         "--defer-online-verify",
         action="store_true",
         help="公开后不立即执行线上验真（由上层编排在官网部署与更新中转刷新后统一验真）",
@@ -971,6 +1154,7 @@ def main(argv: list[str] | None = None) -> int:
         draft_only=args.draft_only,
         dry_run=args.dry_run,
         defer_online_verify=args.defer_online_verify,
+        commit_raw=args.commit,
     )
 
 

@@ -3,8 +3,9 @@ name: Release
 # 长期发版规范（自 v0.1.9 起）：
 #   - macOS dmg 在 Mac 本机用 scripts/package_release.sh 编打；
 #   - Windows 安装器/zip 在 Windows 本机用 scripts/package_windows.ps1 编打；
-#   - 本 workflow 只负责 Linux（与扩展）云端编译并把带 SHA256SUMS.txt 片段的
-#     artifact 上传，不再云端编打 macOS / Windows，也不直接创建 GitHub Release；
+#   - 本 workflow 的 Linux 发布环节不再编译：只校验并消费同仓同 SHA 手动 ci.yml 候选运行
+#     产出的已验证原包（Linux dist 仅构建一次）与带 SHA256SUMS.txt 片段的 artifact；
+#     扩展仍按独立版本需要云端构建；不再云端编打 macOS / Windows，也不直接创建 GitHub Release；
 #   - 三端产物在本机合并校验后用 scripts/release_publish.py 走「先草稿后公开」直发，
 #     并用 release_online_verify.py 做发布后线上验真。
 # 发版预检：
@@ -17,7 +18,8 @@ name: Release
 #   - hygiene：release 专用校验（卫生、分层、版本/资产/许可、特性白名单、样本库、
 #     官网/README 同步预检与各发布规则自测）；
 #   - 不再重复执行 ci.yml 全量或已覆盖的 CI-safe / Windows 严格矩阵；
-#   - 校验通过后 linux 与 extension 并行构建上传，失败不产出也不上传 artifact。
+#   - 校验通过后 linux 只取用候选原包并上传（无编译步骤），extension 仍并行构建上传；
+#     缺候选包/错 SHA/错版本/过期/篡改/来源或验证不符均阻断，失败不产出也不上传 artifact。
 # 手动触发可用 verify_published 只跑发布后线上验真。
 run-name: Release ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
@@ -169,6 +171,7 @@ jobs:
           run_check "三端产物合并规则自测" python3 scripts/release_merge.py --self-test
           run_check "本机直发编排规则自测" python3 scripts/release_publish.py --self-test
           run_check "发版提交 CI 校验规则自测" python3 scripts/release_ci_gate.py --self-test
+          run_check "发布候选原包门禁规则自测" python3 scripts/release_candidate.py --self-test
           run_check "官网/README 同步预检" python3 scripts/release_online_verify.py --tag "$TAG" --check-repo-sync
           set -e
           if [ "${#failures[@]}" -gt 0 ]; then
@@ -231,88 +234,30 @@ jobs:
     needs: [meta, hygiene, ci-evidence]
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.verify_published) }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.meta.outputs.commit }}
 
-      - name: Install GPUI Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libfontconfig1-dev \
-            libfreetype6-dev \
-            libwayland-dev \
-            libx11-xcb-dev \
-            libvulkan-dev \
-            libssl-dev
-
-      - name: Setup Rust toolchain
-        run: rustc --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-
-      - name: Build and package Linux x86_64 tar.gz
+      - name: Verify trusted candidate record and fetch the exact original package (no compile)
         env:
           TAG: ${{ needs.meta.outputs.tag }}
-          # 正式产物固定正式版身份（Fullfold），不因构建环境变量变成 Fullfold Dev。
-          FULLFOLD_DEV_EDITION: "0"
-          FULLFOLD_FEEDBACK_ENDPOINT: ${{ vars.FULLFOLD_FEEDBACK_ENDPOINT }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CANDIDATE_DIR: ${{ runner.temp }}/release-candidate-linux
         run: |
           set -euo pipefail
-          REMAP_FLAGS=()
-          add_remap() {
-            local target="$1"
-            local from="${2%/}"
-            if [ -n "${from}" ]; then
-              REMAP_FLAGS+=("--remap-path-prefix=${from}=${target}")
-            fi
-          }
-          # 先父目录后更具体前缀；Rust 后匹配优先，更具体映射覆盖父目录映射。
-          add_remap "/build/home" "${HOME:-}"
-          add_remap "/build/workspace" "${GITHUB_WORKSPACE:-}"
-          add_remap "/build/cargo" "${CARGO_HOME:-${HOME:-}/.cargo}"
-          add_remap "/build/rustup" "${RUSTUP_HOME:-${HOME:-}/.rustup}"
-          add_remap "/build/runner-temp" "${RUNNER_TEMP:-}"
-          # 统一用编码后的 flags 组合，保留已有参数（CARGO_ENCODED_RUSTFLAGS 优先于 RUSTFLAGS）。
-          ENCODED_FLAGS="${CARGO_ENCODED_RUSTFLAGS:-}"
-          if [ -z "${ENCODED_FLAGS}" ] && [ -n "${RUSTFLAGS:-}" ]; then
-            read -r -a EXISTING_RUSTFLAGS <<< "${RUSTFLAGS}"
-            for flag in "${EXISTING_RUSTFLAGS[@]}"; do
-              ENCODED_FLAGS+="${ENCODED_FLAGS:+$'\x1f'}${flag}"
-            done
-          fi
-          for flag in "${REMAP_FLAGS[@]}"; do
-            ENCODED_FLAGS+="${ENCODED_FLAGS:+$'\x1f'}${flag}"
-          done
-          export CARGO_ENCODED_RUSTFLAGS="${ENCODED_FLAGS}"
-          unset RUSTFLAGS
-          echo "Linux source commit: $(git rev-parse HEAD)"
-          echo "Build-machine path remap enabled for workspace/home/cargo/rustup/runner-temp"
-          cargo build --profile dist --locked -p fullfold-app -p fullfold-cli
+          python3 scripts/release_candidate.py gate \
+            --tag "$TAG" --commit "$COMMIT" --repo "$GITHUB_REPOSITORY" \
+            --artifact-dir "$CANDIDATE_DIR" \
+            --manifest-out "${RUNNER_TEMP}/validated-candidate-manifest.json"
+          mkdir -p "dist/${TAG}"
+          cp "${CANDIDATE_DIR}/Fullfold-${TAG}-linux-x86_64.tar.gz" \
+            "${CANDIDATE_DIR}/SHA256SUMS.txt" "dist/${TAG}/"
 
-          OUT_DIR="dist/${TAG}"
-          STAGE="${RUNNER_TEMP}/fullfold-linux-${TAG}/fullfold-${TAG}-linux-x86_64"
-          mkdir -p "${OUT_DIR}" "${STAGE}"
-          cp target/dist/fullfold "${STAGE}/fullfold"
-          cp target/dist/fullfold-cli "${STAGE}/fullfold-cli"
-          chmod +x "${STAGE}/fullfold" "${STAGE}/fullfold-cli"
-          test -x "${STAGE}/fullfold-cli"
-          cp assets/icons/fullfold-512.png "${STAGE}/fullfold.png"
-          cp LICENSE "${STAGE}/LICENSE"
-          tar -czf "${OUT_DIR}/Fullfold-${TAG}-linux-x86_64.tar.gz" -C "${RUNNER_TEMP}/fullfold-linux-${TAG}" "fullfold-${TAG}-linux-x86_64"
-
-          # 该端 SHA256SUMS.txt 片段：本机 release_merge.py 会与 macOS/Windows 片段汇合重算总表。
-          (cd "${OUT_DIR}" && sha256sum "Fullfold-${TAG}-linux-x86_64.tar.gz" > SHA256SUMS.txt)
-          cat "${OUT_DIR}/SHA256SUMS.txt"
-
-      - name: Verify Linux artifact manifest
+      - name: Verify Linux artifact manifest (reuse existing checks, no rebuild)
         env:
           TAG: ${{ needs.meta.outputs.tag }}
         run: python3 scripts/release_verify.py --tag "$TAG" --dist "dist/${TAG}" --partial --profile dist

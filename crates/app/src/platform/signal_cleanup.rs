@@ -16,7 +16,7 @@ mod imp {
     mod sys {
         use std::ffi::c_int;
 
-        pub(super) fn install(sig: c_int, handler: extern "C" fn(c_int)) -> bool {
+        pub(super) fn missing_install_probe(sig: c_int, handler: extern "C" fn(c_int)) -> bool {
             unsafe {
                 libc::signal(sig, handler as libc::sighandler_t) != libc::SIG_ERR
             }

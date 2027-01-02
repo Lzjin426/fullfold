@@ -68,6 +68,8 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import release_verify  # noqa: E402
 
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
+CANDIDATE_BUILD_JOB = "Linux candidate build (x86_64)"
+CANDIDATE_VERIFY_JOB = "Linux candidate clean cold start"
 RELEVANT_EVENTS = ("schedule", "workflow_dispatch")
 DEFAULT_BRANCH = "main"
 MAX_API_PAGES = 20
@@ -84,7 +86,7 @@ APPROVED_RUN_HINT = (
     "请先在同一仓库、同一提交上运行一次完整严格 CI（Full gates、三端 Rust 与严格 Windows 矩阵"
     "必须同属一次成功运行，局部失败可重试并等待最新 attempt 成功）："
 )
-RUN_HINT_CMD = "gh workflow run ci.yml --ref <包含目标提交的分支或标签> -f run_windows_strict_matrix=true"
+RUN_HINT_CMD = "gh workflow run ci.yml --ref <包含目标提交的分支或标签> -f run_windows_strict_matrix=true -f candidate_tag=<目标标签>"
 
 
 class GateError(RuntimeError):
@@ -280,6 +282,9 @@ def fetch_ci_runs(
         head_branch = run.get("head_branch")
         if head_branch is not None and not isinstance(head_branch, str):
             raise GateApiError(f"CI 运行 #{run_id} 的 head_branch 字段类型异常")
+        run_ref = run.get("ref")
+        if run_ref is not None and not isinstance(run_ref, str):
+            raise GateApiError(f"CI 运行 #{run_id} 的 ref 字段类型异常")
         head_repository = run.get("head_repository")
         if head_repository is None:
             head_repo_name = None
@@ -343,6 +348,7 @@ def fetch_ci_runs(
                 "repository": repo_name,
                 "head_repository": head_repo_name,
                 "head_branch": head_branch,
+                "ref": run_ref,
                 "html_url": run.get("html_url"),
                 "created_at": run.get("created_at"),
                 "updated_at": run.get("updated_at"),
@@ -487,6 +493,16 @@ def _nonstrict_success_problems(run: dict) -> list[str]:
                 f"严格 Windows 矩阵非正常 skipped（status={job.get('status')}，conclusion={job.get('conclusion')}）"
             )
             break
+    for candidate_name in (CANDIDATE_BUILD_JOB, CANDIDATE_VERIFY_JOB):
+        for job in jobs:
+            if job.get("name") != candidate_name:
+                continue
+            if job.get("status") != "completed" or job.get("conclusion") != "skipped":
+                problems.append(
+                    f"非严格/常规 CI 不应运行候选 job：{candidate_name}"
+                    f"（status={job.get('status')}，conclusion={job.get('conclusion')}）"
+                )
+                break
     return problems
 
 
@@ -534,11 +550,28 @@ def _required_job_outcome(run: dict) -> tuple[list[str], list[str], list[str]]:
     return failed, missing, running
 
 
+def _is_candidate_attempt(run: dict) -> bool:
+    """实际候选尝试：出现候选 build/verify job 且至少一个不是正常 skipped。"""
+    jobs = [job for job in run.get("jobs", []) if isinstance(job, dict)]
+    matched = [
+        job
+        for job in jobs
+        if job.get("name") in (CANDIDATE_BUILD_JOB, CANDIDATE_VERIFY_JOB)
+    ]
+    if not matched:
+        return False
+    return not all(
+        job.get("status") == "completed" and job.get("conclusion") == "skipped"
+        for job in matched
+    )
+
+
 def _evaluate_ci_runs(
     sha: str,
     runs: list[dict],
     *,
     repo: str | None = None,
+    candidate_mode: bool = False,
 ) -> dict:
     """返回结构化判定（status: ok/missing/running/failed/api_error）。
 
@@ -547,7 +580,10 @@ def _evaluate_ci_runs(
     - 完整证据 = 同一次运行（最新 attempt）Full gates、三端 Rust、严格 Windows 全部成功；
     - 较新的常规 nightly / 非严格 dispatch（仅 strict 正常 skipped）或 quick 成功不作废完整成功，
       也不能单独作证；较新的可信失败/未完成/异常缺 job 仍阻断；
-    - 只有“完整证据已存在且唯一待定项是同 SHA 主线 push quick 进行中”才可 waitable。
+    - 只有“完整证据已存在且唯一待定项是同 SHA 主线 push quick 进行中”才可 waitable；
+    - candidate_mode 只从实际候选尝试（候选 build/verify 非 skipped）选择同一次严格完整成功 run；
+      更晚的普通严格成功（候选 job skipped）不覆盖旧有效候选，较新实际候选失败/运行中及必要 CI
+      失败仍阻断；没有任何实际候选尝试且只有普通严格成功时返回 missing。
     """
     empty = {
         "ok": False,
@@ -588,15 +624,75 @@ def _evaluate_ci_runs(
             ],
         }
 
+    candidate_attempts: list[dict] = []
+    if candidate_mode:
+        candidate_attempts = [
+            run
+            for run in trusted
+            if run.get("event") == "workflow_dispatch" and _is_candidate_attempt(run)
+        ]
+        if not candidate_attempts:
+            # 没有实际候选尝试：保留普通 CI 的失败/运行中/API 异常判定；仅普通严格成功时改报 missing。
+            normal = _evaluate_ci_runs(sha, runs, repo=repo, candidate_mode=False)
+            if normal.get("status") != GATE_STATUS_OK:
+                return normal
+            return {
+                **empty,
+                "status": GATE_STATUS_MISSING,
+                "problems": [
+                    f"提交 {sha[:12]} 只有普通严格 CI 成功记录（未传 candidate_tag，候选 build/verify 为 skipped/缺失）；"
+                    "请用 candidate_tag 重跑一次 ci.yml 产出候选原包"
+                ],
+            }
+
     relevant = [run for run in trusted if run.get("event") in RELEVANT_EVENTS]
+    candidate_source = candidate_attempts if candidate_mode else relevant
     candidates = [
         run
-        for run in relevant
+        for run in candidate_source
         if run.get("status") == "completed"
         and run.get("conclusion") == "success"
         and not _required_job_problems(run)
     ]
     if not candidates:
+        if candidate_mode and candidate_attempts:
+            newest_attempt = max(candidate_attempts, key=_run_recency_key)
+            attempt_id = newest_attempt.get("id", "?")
+            attempt_no = newest_attempt.get("run_attempt", "?")
+            if newest_attempt.get("status") != "completed":
+                return {
+                    **empty,
+                    "status": GATE_STATUS_RUNNING,
+                    "problems": [
+                        f"实际候选运行 #{attempt_id}（attempt {attempt_no}）仍在运行或未完成"
+                        f"（status={newest_attempt.get('status')}）"
+                    ],
+                    "candidate": _run_summary(newest_attempt),
+                    "active_runs": [_run_summary(newest_attempt)],
+                }
+            job_failed, job_missing, job_running = _required_job_outcome(newest_attempt)
+            problems: list[str] = []
+            if newest_attempt.get("conclusion") != "success":
+                problems.append(
+                    f"实际候选运行 #{attempt_id}（attempt {attempt_no}）未成功"
+                    f"（conclusion={newest_attempt.get('conclusion')}）"
+                )
+            problems.extend(
+                f"实际候选运行 #{attempt_id}（attempt {attempt_no}）未满足同次严格完整成功：{item}"
+                for item in [*job_failed, *job_missing, *job_running]
+            )
+            if not problems:
+                problems.append(f"实际候选运行 #{attempt_id}（attempt {attempt_no}）未提供同次严格完整成功记录")
+            status = GATE_STATUS_RUNNING if job_running and not job_failed and not job_missing and newest_attempt.get("conclusion") == "success" else GATE_STATUS_FAILED
+            result = {
+                **empty,
+                "status": status,
+                "problems": problems,
+                "candidate": _run_summary(newest_attempt),
+            }
+            if status == GATE_STATUS_RUNNING:
+                result["active_runs"] = [_run_summary(newest_attempt)]
+            return result
         unfinished = [run for run in trusted if run.get("status") != "completed"]
         if not relevant:
             if unfinished:
@@ -709,6 +805,13 @@ def _evaluate_ci_runs(
             continue
         if run.get("event") == "push":
             # 稍后成功的主线 quick 不作废已有完整成功，也不能单独作证。
+            continue
+        if (
+            candidate_mode
+            and not _is_candidate_attempt(run)
+            and not _required_job_problems(run)
+        ):
+            # 较后的普通严格成功（候选 job 为 skipped）不覆盖也不作废旧的有效候选原包。
             continue
         nonstrict_problems = _nonstrict_success_problems(run)
         if nonstrict_problems:
@@ -861,6 +964,7 @@ def run_gate(
     clock=time.monotonic,
     sleeper=time.sleep,
     json_output: bool = False,
+    candidate_mode: bool = False,
 ) -> int:
     tag = release_verify.normalize_tag(tag_raw)
     if tag is None:
@@ -953,7 +1057,9 @@ def run_gate(
                 ),
                 json_output=json_output,
             )
-        evaluation = _evaluate_ci_runs(sha, runs, repo=repo_slug)
+        evaluation = _evaluate_ci_runs(
+            sha, runs, repo=repo_slug, candidate_mode=candidate_mode
+        )
         status = evaluation["status"]
         common = {
             "tag": tag,
@@ -1011,8 +1117,52 @@ def check_repo_workflow_contract(ci_text: str, release_text: str) -> list[str]:
         problems.append("ci.yml 不得保留 workflow_call（release 不再重复执行全量 CI）")
     if "scripts/check.py --dev" not in ci_text:
         problems.append("ci.yml 缺少日常轻检 scripts/check.py --dev")
-    if "if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}" not in ci_text:
-        problems.append("ci.yml quick job 必须只由 push/PR 触发（日常轻检成本不变）")
+    push_pr_cond = "if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}"
+    if ci_text.count(push_pr_cond) < 2:
+        problems.append(
+            "ci.yml quick 与 Linux compile check 都必须由 push/PR 无条件触发（日常轻检与必过编译快检）"
+        )
+    if "continue-on-error" in ci_text:
+        problems.append("ci.yml 不得用 continue-on-error 软跳过必过检查")
+    if "name: Linux compile check" not in ci_text:
+        problems.append("ci.yml 缺少固定稳定 job 名 Linux compile check（PR 必过 Linux 真实编译快检）")
+    if "cargo check --profile quick --locked --workspace --all-targets" not in ci_text:
+        problems.append("ci.yml 的 Linux compile check 必须真实编译 workspace/all-targets（--profile quick --locked）")
+    if "paths:" in ci_text:
+        problems.append("ci.yml 不得用 paths 路径过滤跳过必过编译快检")
+    if "name: Linux candidate build (x86_64)" not in ci_text or "name: Linux candidate clean cold start" not in ci_text:
+        problems.append("ci.yml 缺少候选 Linux 构建/干净冷启动 job")
+    if "scripts/package_linux_release.sh" not in ci_text:
+        problems.append("ci.yml 候选 Linux 构建必须复用 scripts/package_linux_release.sh")
+    if "release-candidate-linux" not in ci_text or "release-candidate-manifest" not in ci_text:
+        problems.append("ci.yml 候选构建必须上传原包与 manifest artifact")
+    if "container: ubuntu:22.04" not in ci_text:
+        problems.append("ci.yml 候选干净冷启动 job 必须在独立干净容器运行")
+
+    def _job_block(text: str, job_id: str) -> str:
+        match = re.search(rf"(?ms)^  {re.escape(job_id)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text)
+        return match.group(1) if match else ""
+
+    candidate_block = _job_block(ci_text, "linux-candidate-build")
+    if not candidate_block or "needs:" in candidate_block:
+        problems.append("Linux candidate build 必须与其他完整 CI job 独立并行（无 needs）")
+    if (
+        "if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.candidate_tag != '' }}"
+        not in candidate_block
+    ):
+        problems.append("Linux candidate build 必须仅在显式 candidate_tag 的手动 workflow_dispatch 候选运行执行")
+    if "cargo build" in candidate_block:
+        problems.append("Linux candidate build 应复用 scripts/package_linux_release.sh 而非内联重复构建")
+    clean_block = _job_block(ci_text, "linux-candidate-verify")
+    if not clean_block or "actions/checkout" in clean_block:
+        problems.append("Linux candidate clean cold start 不得 checkout 源码/继承构建目录")
+    if clean_block and re.search(r"\bcargo\b|\brustc\b|\bnpm\b", clean_block):
+        problems.append("Linux candidate clean cold start 不得安装/调用 Rust 或 Node 构建工具")
+    if clean_block and "shell: bash" not in clean_block:
+        problems.append("Linux candidate clean cold start 含 pipefail 的步骤必须显式 shell: bash")
+    for dep in ("fonts-dejavu-core", "fontconfig", "xauth", "x11-apps"):
+        if dep not in ci_text:
+            problems.append(f"Linux candidate clean cold start 缺少字体/X11 运行时依赖声明：{dep}")
     full_if = "if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}"
     if ci_text.count(full_if) < 2:
         problems.append("ci.yml Full gates 与三端 Rust 必须支持 schedule 与手动 workflow_dispatch（合入前可触发）")
@@ -1068,8 +1218,18 @@ def check_repo_workflow_contract(ci_text: str, release_text: str) -> list[str]:
         problems.append("release.yml 不得重复执行 CI-safe 矩阵（已由 ci.yml Full gates 覆盖）")
     if "--check-repo-sync" not in release_text or "verify_published" not in release_text:
         problems.append("release.yml 必须保留发布专用同步预检与 verify_published 手动验证入口")
-    if "cargo build --profile dist --locked" not in release_text:
-        problems.append("release.yml Linux 构建必须保留 --locked")
+    if re.search(r"(?m)^\s*(?:-\s*)?.*\bcargo\s+(?:build|check|test)\b", release_text):
+        problems.append("release.yml Linux 发布环节不得编译（必须消费候选阶段唯一一次构建的原包）")
+    if "scripts/release_candidate.py" not in release_text:
+        problems.append("release.yml Linux 发布环节必须用 release_candidate.py 校验并取用同一候选原包")
+    if "scripts/release_candidate.py --self-test" not in release_text:
+        problems.append("release.yml hygiene 自测清单必须包含 release_candidate.py --self-test")
+    if "release-candidate-linux" in release_text and "gh run download" in release_text:
+        problems.append("release.yml 不得自行下载候选 artifact（由 release_candidate.py 统一校验来源/SHA）")
+    if "secrets." in ci_text:
+        problems.append("ci.yml 构建/PR 阶段不得使用正式发布凭据（secrets.*）")
+    if "contents: write" in ci_text or "contents: write" in release_text:
+        problems.append("ci.yml/release.yml 不得声明 contents: write")
     return problems
 
 
@@ -1427,6 +1587,39 @@ def self_test() -> int:
                     48,
                     sha,
                     overrides={strict_name: {"conclusion": "skipped"}},
+                    updated_at="2026-12-01T03:00:00Z",
+                ),
+            ],
+            expect_ok=True,
+        )
+        run_case(
+            "较新非严格运行实际执行了候选 job 被拒绝（候选运行缺严格检查）",
+            [
+                _make_run(47, sha, updated_at="2026-12-01T00:00:00Z"),
+                _make_run(
+                    48,
+                    sha,
+                    overrides={strict_name: {"conclusion": "skipped"}},
+                    extra_jobs=[
+                        {"name": CANDIDATE_BUILD_JOB, "status": "completed", "conclusion": "success"},
+                        {"name": CANDIDATE_VERIFY_JOB, "status": "completed", "conclusion": "success"},
+                    ],
+                    updated_at="2026-12-01T03:00:00Z",
+                ),
+            ],
+        )
+        run_case(
+            "较新普通手动 CI 候选 job 正常 skipped 不作废完整成功",
+            [
+                _make_run(47, sha, updated_at="2026-12-01T00:00:00Z"),
+                _make_run(
+                    48,
+                    sha,
+                    overrides={strict_name: {"conclusion": "skipped"}},
+                    extra_jobs=[
+                        {"name": CANDIDATE_BUILD_JOB, "status": "completed", "conclusion": "skipped"},
+                        {"name": CANDIDATE_VERIFY_JOB, "status": "completed", "conclusion": "skipped"},
+                    ],
                     updated_at="2026-12-01T03:00:00Z",
                 ),
             ],
@@ -1985,6 +2178,7 @@ def self_test() -> int:
             expect_exit: int,
             expect_status: str,
             check=None,
+            candidate_mode: bool = False,
         ) -> None:
             runner, _calls = _fake_gh(
                 runs,
@@ -2002,6 +2196,7 @@ def self_test() -> int:
                     root=root,
                     repo="alice/fullfold",
                     json_output=True,
+                    candidate_mode=candidate_mode,
                 )
             try:
                 payload = json.loads(out.getvalue())
@@ -2040,6 +2235,33 @@ def self_test() -> int:
             [_make_run(91, sha, "schedule", missing=(strict_name,))],
             expect_exit=1,
             expect_status=GATE_STATUS_MISSING,
+        )
+        candidate_jobs_ok = [
+            {"name": CANDIDATE_BUILD_JOB, "status": "completed", "conclusion": "success"},
+            {"name": CANDIDATE_VERIFY_JOB, "status": "completed", "conclusion": "success"},
+        ]
+        candidate_jobs_skipped = [
+            {"name": CANDIDATE_BUILD_JOB, "status": "completed", "conclusion": "skipped"},
+            {"name": CANDIDATE_VERIFY_JOB, "status": "completed", "conclusion": "skipped"},
+        ]
+        json_case(
+            "候选模式回归：较新普通严格 CI（候选 skipped）不覆盖旧有效候选",
+            [
+                _make_run(93, sha, extra_jobs=candidate_jobs_ok, updated_at="2026-01-01T00:00:00Z"),
+                _make_run(94, sha, extra_jobs=candidate_jobs_skipped, updated_at="2026-01-02T00:00:00Z"),
+            ],
+            expect_exit=0,
+            expect_status=GATE_STATUS_OK,
+            check=lambda p: (p.get("candidate") or {}).get("id") == 93,
+            candidate_mode=True,
+        )
+        json_case(
+            "候选模式回归：只有普通严格成功（候选 skipped）返回 missing",
+            [_make_run(95, sha, extra_jobs=candidate_jobs_skipped)],
+            expect_exit=1,
+            expect_status=GATE_STATUS_MISSING,
+            check=lambda p: any("candidate_tag" in item for item in p.get("problems") or []),
+            candidate_mode=True,
         )
         json_case(
             "JSON running：主线 push 快检进行中且已有完整证据",
@@ -2191,6 +2413,39 @@ def self_test() -> int:
                 "release.yml 去掉上传 success 守卫被拦下",
                 check_repo_workflow_contract(ci_text, release_text.replace("if: ${{ success() }}", "if: always()")) != [],
             )
+            expect(
+                "ci.yml 必过编译快检软跳过 continue-on-error 被拦下",
+                check_repo_workflow_contract(
+                    ci_text.replace("  linux-compile:\n", "  linux-compile:\n    continue-on-error: true\n", 1),
+                    release_text,
+                ) != [],
+            )
+            expect(
+                "ci.yml 候选构建未要求显式 candidate_tag 被拦下",
+                check_repo_workflow_contract(
+                    ci_text.replace(
+                        "if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.candidate_tag != '' }}",
+                        "if: ${{ github.event_name == 'workflow_dispatch' }}",
+                    ),
+                    release_text,
+                ) != [],
+            )
+            expect(
+                "ci.yml 去掉 Linux compile check 被拦下",
+                check_repo_workflow_contract(ci_text.replace("name: Linux compile check", "name: other"), release_text) != [],
+            )
+            expect(
+                "ci.yml 给必过编译快检加 paths 过滤被拦下",
+                check_repo_workflow_contract(ci_text.replace("  pull_request:\n    branches: [main]", "  pull_request:\n    branches: [main]\n    paths: ['docs/**']"), release_text) != [],
+            )
+            expect(
+                "release.yml 重新加入 Linux 编译步骤被拦下",
+                check_repo_workflow_contract(ci_text, release_text.replace("--manifest-out", "--manifest-out\n      - run: cargo build --profile dist --locked -p fullfold-app")) != [],
+            )
+            expect(
+                "release.yml 去掉候选原包校验被拦下",
+                check_repo_workflow_contract(ci_text, release_text.replace("scripts/release_candidate.py", "scripts/other.py")) != [],
+            )
 
     failed = [name for name, ok in cases if not ok]
     for name, ok in cases:
@@ -2219,6 +2474,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="stdout 仅输出机器可读 JSON（status=ok/missing/running/failed/api_error/usage_error）",
     )
+    parser.add_argument(
+        "--candidate-mode",
+        action="store_true",
+        help="候选模式：只从实际候选尝试（候选 build/verify 非 skipped）选同次严格完整成功运行；仅普通严格成功时返回 missing",
+    )
     args = parser.parse_args(argv)
 
     if args.self_test:
@@ -2233,6 +2493,7 @@ def main(argv: list[str] | None = None) -> int:
         repo=args.repo,
         wait_quick_seconds=args.wait_quick_seconds,
         json_output=args.json,
+        candidate_mode=args.candidate_mode,
     )
 
 
