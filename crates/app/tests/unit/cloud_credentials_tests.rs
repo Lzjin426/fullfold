@@ -620,11 +620,12 @@ fn credential_files_never_log_and_ui_keeps_secret_inputs_masked() {
     }
     let ui = include_str!("../../src/ui/settings/cloud_sync.rs");
     let onboarding = include_str!("../../src/ui/settings/cloud_sync_onboarding.rs");
+    let form_controls = include_str!("../../src/ui/settings/cloud_sync_form_controls.rs");
     let library = include_str!("../../src/ui/settings/cloud_sync_library.rs");
     assert!(ui.contains("state = state.masked(true)"));
     assert!(ui.contains("secret: make_input!(secret_value, p_secret, true)"));
     assert!(ui.contains("session_token: make_input!(token_value, p_token, true)"));
-    assert!(onboarding.contains(".appearance(false)"));
+    assert!(form_controls.contains("Input::new(input).appearance(false)"));
     assert!(onboarding.contains("cloud_secret_field"));
     assert!(library.contains("系统安全保存"));
     assert!(library.contains("允许系统在本机保存凭据，重启后仍能自动连接。"));

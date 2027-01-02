@@ -1402,6 +1402,8 @@ fn x_post_meta_only_hides_generated_prefix_and_preserves_offsets() {
     assert_eq!(display.matches(meta).count(), 1);
     let at = display.find("第一句。").unwrap();
     assert_eq!(&raw[map.to_source(at..at+"第一句。".len())], "第一句。");
+    let source_start = raw.find("第一句。").unwrap();
+    assert_eq!(map.to_source(at..at), source_start..source_start);
     assert!(!should_hide_duplicate_title(&item, "<!--fullfold-x-article-->\n\n第一句。"));
     let other = raw.replace("Alice", "Bob");
     assert!(crate::AppView::build_reader_display(Some(&item), &other, false).0.contains("Bob"));

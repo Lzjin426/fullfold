@@ -152,6 +152,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("打开日志文件夹", "Open logs folder"),
     ("打开快捷键", "Open shortcuts"),
     ("打开离线网页快照", "Open offline snapshot"),
+    ("摘要", "Summary"),
     ("打开视频", "Open video"),
     ("打开设置", "Open settings"),
     ("打开阅读", "Open to read"),

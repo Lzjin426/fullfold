@@ -434,6 +434,7 @@ fn video_and_live_photo_originals_stay_on_demand_while_identity_and_local_files_
             expected_bytes: Some(123_456),
             tags: vec!["视频标签".to_string()],
             folders: Vec::new(),
+            private_url: None,
         })
         .unwrap()
         .id;

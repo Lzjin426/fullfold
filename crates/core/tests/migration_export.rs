@@ -733,11 +733,15 @@ fn export_options_can_disable_markdown_and_redaction() {
         .unwrap();
     assert_eq!(report.markdown_files, 0);
     assert!(!report.output_dir.join("markdown").exists());
-    let item_json = report
-        .output_dir
-        .join("library/2026/2026-12")
-        .join(&id)
-        .join("item.json");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(report.output_dir.join("manifest.json")).unwrap()).unwrap();
+    let entry = manifest["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap();
+    let item_json = report.output_dir.join(entry["item_json"].as_str().unwrap());
     let value: Value = serde_json::from_slice(&fs::read(&item_json).unwrap()).unwrap();
     assert_eq!(
         value["source_path"].as_str(),

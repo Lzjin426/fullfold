@@ -332,6 +332,7 @@ fn read_only_recent_catalog_reads_only_needed_pages_previews_and_verifies_on_dem
             expected_bytes: Some(1000),
             tags: Vec::new(),
             folders: Vec::new(),
+            private_url: None,
         })
         .unwrap()
         .id;

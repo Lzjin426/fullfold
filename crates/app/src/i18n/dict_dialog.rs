@@ -522,6 +522,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("写入 PDF 失败：{e}", "Failed to write PDF: {e}"),
     ("读取生成的 PDF 失败：{e}", "Failed to read the generated PDF: {e}"),
     ("生成的 PDF 文件无效", "The generated PDF file is invalid"),
+    ("生成的 PDF 没有有效页面", "The generated PDF contains no valid pages"),
     ("无法写入「下载」文件夹：{e}", "Can't write to the Downloads folder: {e}"),
     ("无法创建「下载」文件夹：{e}", "Can't create the Downloads folder: {e}"),
     ("无法定位系统「下载」文件夹", "Can't locate the system Downloads folder"),

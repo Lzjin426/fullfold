@@ -626,14 +626,19 @@ impl IndentMap {
 
     /// 展示偏移 → 原文偏移。落在缩进空格内部的边界夹回段落起点。
     pub(crate) fn to_source(&self, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
-        self.unmap_point(range.start, Edge::Start)..self.unmap_point(range.end, Edge::End)
+        let start = self.unmap_point(range.start, Edge::Start);
+        let end = self.unmap_point(range.end, Edge::End);
+        // 空选区恰好落在隐藏段处时，两端会贴住不同边界。
+        start..end.max(start)
     }
 
     fn unmap_point(&self, at: usize, edge: Edge) -> usize {
         let mut shift: isize = 0;
         for e in &self.edits {
-            // 恰好落在下一条编辑起点：属于前一条区间的结尾，不能误归到后一条区间。
-            if at <= e.dst.start {
+            // 隐去的内容没有展示宽度；选区起点贴隐藏段之后，终点贴隐藏段之前。
+            if at < e.dst.start
+                || (at == e.dst.start && (edge == Edge::End || !e.dst.is_empty()))
+            {
                 break;
             }
             if at < e.dst.end {
